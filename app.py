@@ -191,7 +191,7 @@ if "result" in st.session_state:
     B, paths = st.session_state["result"]
     buf = io.BytesIO()
     output.make_zip(paths, buf)      # ファイル名は Shift-JIS（Windowsで文字化けしない）
-    st.download_button("成果物をまとめてダウンロード（DXF・PNG・計算書）", buf.getvalue(), "設備自動作図.zip",
+    st.download_button("成果物をまとめてダウンロード（DXF・PNG・計算書・材料拾い表）", buf.getvalue(), "設備自動作図.zip",
                        type="primary")
     if B.spec:
         st.subheader("特記仕様書からの読取り")

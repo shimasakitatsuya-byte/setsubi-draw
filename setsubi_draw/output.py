@@ -490,6 +490,10 @@ def export_all(B, out_dir: str) -> list:
     path = os.path.join(out_dir, "設計計算書.md")
     write_building_report(B, path)
     files.append(path)
+    from . import takeoff
+    path = os.path.join(out_dir, "材料拾い表.xlsx")
+    takeoff.write_xlsx(B, path)
+    files.append(path)
     return files
 
 
