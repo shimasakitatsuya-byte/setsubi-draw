@@ -274,7 +274,7 @@ def _add_kitchen(R, plan, ksh, terms, opt):
         terms[c.kind].append(Terminal(c.kind, x, y, rid, load, note, c.size))
         n[c.kind] += 1
     R.kitchens.append(dict(path=path, page=page + 1, room=label, n=n,
-                                                       rotation=tf[0] * 90, score=round(tf[3], 2),
+                                                       rotation=tf[0] * 90, score=round(float(tf[3]), 2),
                                                        indirect=sum(c.indirect for c in ks.connections),
                             no_leader=sum(not c.found_leader for c in ks.connections)))
     if tf[3] < 0.4:
