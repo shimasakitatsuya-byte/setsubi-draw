@@ -213,6 +213,9 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
 
 
     tank_room = next((r for r in plan.rooms if "受水槽" in (r.name or "")), None)
+    fire_tank = any("消火水槽" in t.text for t in plan.texts + getattr(plan, "other_texts", []))
+    pump_room = next((r for r in plan.rooms if "消火ポンプ" in (r.name or "")
+                      or ("ポンプ室" in (r.name or "") and fire_tank)), None)
     for sysk in PIPE_SYSTEMS:
         ts = terms.get(sysk) or []
         if not ts:
@@ -240,6 +243,12 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
                     R.routes[sysk] = [rt for rt in R.routes[sysk] if rt.source != src] + \
                         [_label_route(sysk, src, ts, parent, cells)]
                 R._cw_relabel = _relabel
+            continue
+        elif sysk in ("SP", "FH") and pump_room is not None:
+            # 消火ポンプ室（消火水槽・加圧送水装置）がある場合はそこを起点にする
+            c = pump_room.poly.representative_point()
+            _route_pipe(sysk, (c.x, c.y), ts, False, "消火ポンプ（" + pump_room.name + "）")
+            R.warnings.append(f"{sysk} は{pump_room.name}（消火水槽・加圧送水装置）を起点としました。")
             continue
         else:
             src = ps_xy if (ps_xy and sysk not in ("SP", "FH")) else _pick_shaft(plan, ts, R.warnings)
