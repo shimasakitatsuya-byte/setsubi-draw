@@ -265,7 +265,7 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
         if notes:
             R.warnings.append("油脂を含む排水はグリース阻集器（床埋込型）を経由させました: " + "・".join(notes) +
                               "。阻集器は最終の排水器具から3m以内とし、容量は SHASE-S217 により器具・使用状況から選定"
-                              "（特記: トラップジーラは支給品）。")
+                              "。")
         return out
 
     tank_room = next((r for r in plan.rooms if "受水槽" in (r.name or "")), None)
@@ -277,22 +277,35 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
         if not ts:
             continue
         R.floor_loads[sysk] = sum(t.load for t in ts)
-        if sysk == "D" and food_ids:
+        gt_out = rules.GT_MODE == "outdoor" and buried
+        if sysk == "D" and food_ids and not gt_out:
             ts = _grease_traps(ts)
         if sysk == "D" and buried:
             R.floor_loads[sysk] = 0       # 最下階は単独排水（立管に負荷をかけない）
             if cond.floors_above == 1 and cond.floors_below == 0:
                 # 平屋: 器具群ごとに最寄りの外壁から屋外へ出し、建物外周の屋外排水管（桝でつなぐ）で放流先へ
-                cl = _cluster(ts, rules.PERIM_CLUSTER * 1000)
+                if gt_out and food_ids:     # 油脂系統と一般系統は別々にまとめる（汚水を阻集器に通さない）
+                    cl = _cluster([t for t in ts if t.room_id in food_ids], rules.PERIM_CLUSTER * 1000) + \
+                        _cluster([t for t in ts if t.room_id not in food_ids], rules.PERIM_CLUSTER * 1000)
+                else:
+                    cl = _cluster(ts, rules.PERIM_CLUSTER * 1000)
                 groups = [(_outfall_clear(plan, g), g, True) for g in cl]
                 grid.cold_pen = 60.0
                 for src, g, outside in groups:
                     _route_pipe(sysk, src, g, outside, "外壁貫通")
                 grid.cold_pen = 0.0
-                _perimeter_drain(R, plan, [(src, sum(t.load for t in g)) for src, g, _ in groups])
+                _perimeter_drain(R, plan, [(src, sum(t.load for t in g)) for src, g, _ in groups],
+                                 grease=[any(t.room_id in food_ids for t in g) for _, g, _ in groups] if gt_out else None)
                 continue
             groups = [(_outfall_clear(plan, g), g, True) for g in _cluster(ts, rules.OUTFALL_CLUSTER * 1000)]
             grid.cold_pen = 60.0
+            if gt_out and food_ids:
+                gl = [src for src, g, _ in groups if any(t.room_id in food_ids for t in g)]
+                for xy in gl:
+                    R.sources.setdefault(xy, []).append("GT グリース阻集器（屋外・この桝の下流）")
+                if gl:
+                    R.warnings.append(f"油脂を含む排水の系統（{len(gl)} 箇所）は屋外の桝の下流にグリース阻集器を設けます"
+                                      "（昭50建告1597号第2第四号、容量は SHASE-S217 により選定）。")
             R.warnings.append(f"最下階のため排水は床下埋設とし、屋外桝 {len(groups)} 箇所へ単独排水としました。")
         elif sysk == "CW" and tank_room is not None:
             # 受水槽のある階: 受水槽（加圧給水ポンプ）から給水し、上階へは立管で送る
@@ -436,7 +449,7 @@ def _outfall_clear(plan, ts):
     return _outfall(plan, ts)
 
 
-def _perimeter_drain(R, plan, outlets):
+def _perimeter_drain(R, plan, outlets, grease=None):
     """平屋の屋外排水: 各出口を建物外周（外壁から1m外）の排水管でつなぎ、放流先（道路側）の最終桝へ流す。
 
     桝は起点・合流点・屈曲点と、直線部で管径の120倍以内ごとに設ける（下水道法施行令8条の考え方）。
@@ -511,6 +524,30 @@ def _perimeter_drain(R, plan, outlets):
         size, slope = sizing.drain_size(w, 75)
         segs.append((xy, (q.x, q.y), f"D {size}A {slope}"))
     pD = ring.interpolate(sD)
+    gt_note = ""
+    if grease and any(grease):
+        # 屋外グリース阻集器: 流れの向き（最終桝へ時計回り/反時計回り）ごとに、最も下流の油脂系統の出口の
+        # すぐ下流へ1台。油脂系統はすべてこの阻集器を通ってから最終桝へ流れる。
+        gts = []
+        for fwd in (True, False):
+            gs = [s for (s, _), g in zip(pos, grease) if g and _dirs(s) == fwd]
+            if not gs:
+                continue
+            rem = (lambda s: (sD - s) % L) if fwd else (lambda s: (s - sD) % L)
+            s_last = min(gs, key=rem)
+            step = min(rules.GT_OUT_OFFSET * 1000, rem(s_last))
+            s_gt = (s_last + step) % L if fwd else (s_last - step) % L
+            q = ring.interpolate(s_gt)
+            gts.append((q.x, q.y))
+            # 阻集器より上流で合流する油脂を含まない系統（便所等の汚水）
+            up = [i for i, ((s, _), g) in enumerate(zip(pos, grease)) if not g and _dirs(s) == fwd and rem(s) > rem(s_gt)]
+            if up:
+                R.warnings.append(f"屋外グリース阻集器の上流に油脂を含まない系統が {len(up)} 箇所合流します。"
+                                  "汚水（便所）は阻集器を通さないよう別系統の桝で最終桝へつないでください。")
+        for xy in gts:
+            R.sources.setdefault((round(xy[0]), round(xy[1])), []).append("GT グリース阻集器（屋外・埋込形）")
+        gt_note = (f"油脂を含む排水（{sum(grease)} 系統）は屋外のグリース阻集器 {len(gts)} 台にまとめて通しました"
+                   "（昭50建告1597号第2第四号、容量は SHASE-S217 により器具・使用状況から選定）。")
     for xy in pits:
         R.sources.setdefault(xy, []).append("屋外桝")
     R.sources.setdefault((pD.x, pD.y), []).append("最終桝→公共汚水桝へ")
@@ -519,6 +556,8 @@ def _perimeter_drain(R, plan, outlets):
     R.warnings.append(f"排水は平屋のため器具群ごとに最寄りの外壁から屋外へ出し（外壁貫通 {len(outlets)} 箇所、"
                       f"冷凍庫・冷蔵庫の下は通さない）、外周の屋外排水管（{rules.PERIM_MIN}A以上・桝 {len(pits) + 1} 箇所）で"
                       f"{why}の最終桝へ集めました（合計 {tot:.0f} DFU）。公共汚水桝の位置・放流先は配置図で確認してください。")
+    if gt_note:
+        R.warnings.append(gt_note)
 
 
 def _cluster(ts, dmax):
