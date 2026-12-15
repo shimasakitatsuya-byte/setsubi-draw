@@ -9,6 +9,7 @@ CDataBlock(ブロック挿入) CDataSunpou(寸法) と、ブロック定義 CDat
 座標は実寸 [mm]（図面の縮尺によらない）。
 """
 from __future__ import annotations
+import re
 import math
 import struct
 from dataclasses import dataclass, field
@@ -395,9 +396,11 @@ def build_dxf(doc: JwwDoc, dx: float = 0.0, dy: float = 0.0, color: int | None =
 
     def lay(e):
         g, l = e.group, e.layer
-        gn = doc.group_names.get(g) or f"{g:X}"
-        ln = doc.layer_names.get((g, l)) or f"{g:X}-{l:X}"
-        name = ("JW_" + f"{gn}_{ln}").replace("/", "_")[:80]
+        gn = doc.group_names.get(g) or ""
+        ln = doc.layer_names.get((g, l)) or ""
+        gn = gn if gn.strip("*") else f"{g:X}"           # 「*」だけの名前は DXF で使えないので番号に
+        ln = ln if ln.strip("*") else f"{g:X}-{l:X}"
+        name = re.sub(r'[<>/\\":;?*|=`]', "_", "JW_" + f"{gn}_{ln}")[:80]
         if name not in d.layers:
             d.layers.add(name)
         return name

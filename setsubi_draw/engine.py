@@ -100,6 +100,12 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
     is_cad = plan.source_type == "jww"
     analyze.detect_rooms(plan, default_use=None if is_cad else MAIN_USE.get(cond.fire_use),
                          door_max=2400.0 if is_cad else 2100.0)
+    if is_cad and MAIN_USE.get(cond.fire_use):
+        # 室名のない大きな領域（例: 売場。室名が面積表側にしか書かれていない図面）は主用途とみなす
+        mname, muse = MAIN_USE[cond.fire_use]
+        for r in plan.rooms:
+            if r.use == "unknown" and not r.name and r.area_m2 >= 300:
+                r.name, r.use = mname, muse
     plan.ps_hints = list(getattr(cond, "_ps_hints", []))
     finish_notes = []
     if getattr(cond, "_finish", None) is not None:
