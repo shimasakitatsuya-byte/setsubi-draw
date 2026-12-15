@@ -1,0 +1,139 @@
+"""平面図の解析: 壁線 → 室ポリゴン、室名 → 用途、器具 → 室への割当て。"""
+from __future__ import annotations
+
+from shapely.geometry import Point, Polygon, LineString
+from shapely.ops import unary_union
+
+from .model import Plan, Room
+from . import rules
+
+
+def classify_use(name: str) -> str:
+    for use in rules.USE_ORDER:
+        for kw in rules.ROOM_USES[use]:
+            if kw in name:
+                # "PS" が "EPS" に誤マッチしないよう、短い英字キーワードは厳密寄りに判定
+                if use == "ps" and "EPS" in name:
+                    continue
+                return use
+    return "unknown"
+
+
+def _bridge_openings(walls, min_gap=500.0, max_gap=2100.0, max_thk=400.0):
+    """扉・開口部を閉じる線分を追加する。
+
+    (1) 壁の小口（短い線分）同士が平行・同一直線上に向かい合う場合、壁面を延長してつなぐ
+    (2) 小口のない端点（どの線にもつながらない端点）同士が同一直線上で向かい合う場合につなぐ
+    """
+    import math
+    from collections import Counter
+    key = lambda p: (round(p[0]), round(p[1]))
+    deg = Counter()
+    for w in walls:
+        for p in (w.coords[0], w.coords[-1]):
+            deg[key(p)] += 1
+    caps, free = [], []
+    for w in walls:
+        (x1, y1), (x2, y2) = w.coords[0], w.coords[-1]
+        L = w.length
+        if L <= max_thk and deg[key((x1, y1))] > 1 and deg[key((x2, y2))] > 1:
+            caps.append(((x1, y1), (x2, y2)))
+        for p, q in (((x1, y1), (x2, y2)), ((x2, y2), (x1, y1))):
+            if deg[key(p)] == 1 and L > max_thk:
+                u = ((p[0] - q[0]) / L, (p[1] - q[1]) / L)   # 端点から外向き
+                free.append((p, u))
+    add = []
+    # (1) 小口ペア
+    used = set()
+    for i, (a1, a2) in enumerate(caps):
+        m1 = ((a1[0] + a2[0]) / 2, (a1[1] + a2[1]) / 2)
+        c1 = (a2[0] - a1[0], a2[1] - a1[1])
+        best = None
+        for j, (b1, b2) in enumerate(caps):
+            if j <= i or j in used:
+                continue
+            m2 = ((b1[0] + b2[0]) / 2, (b1[1] + b2[1]) / 2)
+            d = math.dist(m1, m2)
+            if not (min_gap <= d <= max_gap):
+                continue
+            c2 = (b2[0] - b1[0], b2[1] - b1[1])
+            v = (m2[0] - m1[0], m2[1] - m1[1])
+            par = abs(c1[0] * c2[1] - c1[1] * c2[0]) < 1e-3 * (math.hypot(*c1) * math.hypot(*c2) + 1)
+            perp = abs(c1[0] * v[0] + c1[1] * v[1]) < 0.02 * math.hypot(*c1) * d
+            if par and perp and (best is None or d < best[0]):
+                best = (d, j, b1, b2)
+        if best:
+            _, j, b1, b2 = best
+            used.add(j)
+            # 対応する端点を結ぶ（近い方同士）
+            if math.dist(a1, b1) + math.dist(a2, b2) <= math.dist(a1, b2) + math.dist(a2, b1):
+                add += [LineString([a1, b1]), LineString([a2, b2])]
+            else:
+                add += [LineString([a1, b2]), LineString([a2, b1])]
+    # (2) 自由端点ペア
+    for i, (p, u) in enumerate(free):
+        best = None
+        for j, (q, w) in enumerate(free):
+            if j == i:
+                continue
+            v = (q[0] - p[0], q[1] - p[1])
+            d = math.hypot(*v)
+            if not (min_gap <= d <= max_gap):
+                continue
+            if (v[0] * u[0] + v[1] * u[1]) / d > 0.995 and (w[0] * u[0] + w[1] * u[1]) < -0.995:
+                if best is None or d < best[0]:
+                    best = (d, q)
+        if best:
+            add.append(LineString([p, best[1]]))
+    return add
+
+
+def detect_rooms(plan: Plan, wall_half: float = 60.0, gap_close: float = 150.0,
+                 min_room_m2: float = 0.5, outline_close: float = 3000.0) -> Plan:
+    """壁線から室を抽出する。扉開口は小口/端点の対応で閉じ、窓など外壁の開口は
+    建物外形（大きなクロージング）で閉じる。"""
+    if not plan.walls:
+        raise ValueError("壁線が見つかりません。--wall-layers で壁レイヤを指定してください。")
+    bridges = _bridge_openings(plan.walls)
+    lines = plan.walls + bridges
+    wall_u = unary_union([w.buffer(wall_half, cap_style=2) for w in lines])
+    walls_c = wall_u.buffer(gap_close, join_style=2).buffer(-gap_close, join_style=2)
+    walls_c = unary_union([wall_u, walls_c])
+    env = wall_u.buffer(outline_close, join_style=2).buffer(-outline_close, join_style=2)
+    if env.geom_type == "MultiPolygon":
+        env = max(env.geoms, key=lambda g: g.area)
+    env = Polygon(env.exterior)
+    space = env.difference(walls_c)
+    polys = list(space.geoms) if space.geom_type == "MultiPolygon" else [space]
+    rooms = []
+    for p in polys:
+        if p.area / 1e6 < min_room_m2:
+            continue
+        # 極端に細長いもの（壁の間の隙間）は除外
+        if p.area / (p.length / 2) < 400:
+            continue
+        rooms.append(Room(id=len(rooms), poly=p))
+
+    # 建物外形
+    plan.outline = unary_union([walls_c] + [r.poly for r in rooms]).buffer(1).buffer(-1)
+    if plan.outline.geom_type == "MultiPolygon":
+        plan.outline = max(plan.outline.geoms, key=lambda g: g.area)
+    plan.outline = type(plan.outline)(plan.outline.exterior)  # 中庭等の穴は無視
+
+    # 室名: 室内の文字のうち用途判定できたものを優先
+    for r in rooms:
+        inside = [tx.text for tx in plan.texts if r.poly.contains(Point(tx.x, tx.y))]
+        known = [(t, classify_use(t)) for t in inside if classify_use(t) != "unknown"]
+        if known:
+            r.name, r.use = known[0]
+        elif inside:
+            r.name = inside[0]
+    # 器具
+    for f in plan.fixtures:
+        pt = Point(f.x, f.y)
+        for r in rooms:
+            if r.poly.buffer(wall_half * 2).contains(pt):
+                r.fixtures.append(f)
+                break
+    plan.rooms = rooms
+    return plan

@@ -1,0 +1,67 @@
+from __future__ import annotations
+from dataclasses import dataclass, field
+from shapely.geometry import Polygon, LineString
+
+
+@dataclass
+class Text:
+    x: float
+    y: float
+    text: str
+
+
+@dataclass
+class FixtureInsert:
+    """平面図上の衛生器具（ブロック挿入や文字）"""
+    kind: str          # rules.FIXTURES のキー
+    x: float
+    y: float
+    source: str = ""
+
+
+@dataclass
+class Room:
+    id: int
+    poly: Polygon
+    name: str = ""
+    use: str = "unknown"      # rules.ROOM_USES のキー
+    fixtures: list = field(default_factory=list)
+    ceiling_h: float = 2.7    # m
+
+    @property
+    def area_m2(self) -> float:
+        return self.poly.area / 1e6
+
+
+@dataclass
+class Plan:
+    walls: list[LineString]
+    texts: list[Text]
+    fixtures: list[FixtureInsert]
+    rooms: list[Room] = field(default_factory=list)
+    outline: Polygon | None = None
+    source_path: str = ""
+    source_type: str = "dxf"
+    raw_lines: list[LineString] = field(default_factory=list)  # PDF入力時の背景描画用
+
+
+@dataclass
+class Terminal:
+    """配管・ダクトの末端（器具・吹出口・ヘッドなど）"""
+    system: str
+    x: float
+    y: float
+    room_id: int
+    load: float = 0.0      # 系統ごとの負荷（給水負荷単位/排水負荷単位/風量m3h/個数/kW）
+    label: str = ""
+    min_size: int = 0
+
+
+@dataclass
+class Route:
+    system: str
+    source: tuple
+    terminals: list[Terminal]
+    # 区間: (p0, p1, 下流負荷, 口径表示)
+    segments: list = field(default_factory=list)
+    notes: list = field(default_factory=list)
