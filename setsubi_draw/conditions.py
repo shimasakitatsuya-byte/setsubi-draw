@@ -63,6 +63,12 @@ class BuildingConditions:
     outdoor_unit_xy: tuple | None = None  # 屋外機位置 [mm]（未指定なら外壁上に自動）
     floors: list = field(default_factory=lambda: [FloorInfo()])
     force: dict = field(default_factory=dict)   # 判定の上書き {"SP": True, ...}
+    force_basis: dict = field(default_factory=dict)   # 上書きの根拠（特記仕様書・設計者指定など）
+    # 条例・行政指導・施主標準・令32条特例など、法令の一般規定以外の追加ルール
+    #   {"key": "SP", "required": true, "basis": "○○市火災予防条例 第○条"}
+    local_rules: list = field(default_factory=list)
+    spec_pdf: str = ""                  # 特記仕様書PDF（指定すると設備の有無を自動で読み取る）
+    spec_pages: list = field(default_factory=list)
 
     @property
     def special_building(self) -> bool:

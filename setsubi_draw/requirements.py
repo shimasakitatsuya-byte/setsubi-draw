@@ -23,27 +23,36 @@ def _in(use, *keys):
 
 
 def sprinkler(c: BuildingConditions, f: FloorInfo, floor_area: float) -> Judgement:
+    """消防法施行令12条1項（e-Gov 現行条文の構成に準拠）"""
     u, A = c.fire_use, c.total_area
     one_story = c.floors_above <= 1 and c.floors_below == 0
+    SP_USES = ("1", "2", "3", "4", "5イ", "6", "9イ")
     r = []
     if _in(u, "6イ", "6ロ"):
-        r.append("令12条1項1号: (6)項イ・ロ（病院・入所施設等）は原則全部（一部除外規定あり）")
-    if _in(u, "4") and A >= 3000 and not one_story:
-        r.append(f"令12条1項4号: (4)項 平屋以外で延べ{A:.0f}m2≧3000m2")
-    if _in(u, "1", "2", "3", "5イ", "6", "9イ") and A >= 6000 and not one_story:
-        r.append(f"令12条1項3号: 特定用途 平屋以外で延べ{A:.0f}m2≧6000m2")
+        r.append("令12条1項1号: (6)項イ(1)(2)・ロ（病院・入所施設等）は原則全部（延焼抑制構造等の除外あり）")
+    if u == "1イ" or u == "1ロ":
+        r.append("令12条1項2号: (1)項の舞台部（地階・無窓階・4階以上300m2、その他500m2以上）は要確認")
+    if (_in(u, *SP_USES) or u == "16イ") and c.floors_above >= 11:
+        r.append("令12条1項3号: 地階を除く階数11以上（全階）")
+    elif _in(u, *SP_USES) and not one_story:
+        lim = 3000 if (_in(u, "4") or u == "6イ") else 6000
+        if A >= lim:
+            r.append(f"令12条1項4号: 平屋建以外で床面積合計{A:.0f}m2≧{lim}m2")
+    if _in(u, "14") and c.ceiling_h > 10 and A >= 700:
+        r.append("令12条1項5号: ラック式倉庫 天井高10m超・延べ700m2以上")
     if u == "16イ" and A >= 3000:
-        r.append("令12条1項10号: (16)項イ 特定用途部分3000m2以上（部分の床面積で要確認）")
-    if (f.level < 0 or f.windowless) and _in(u, "1", "2", "3", "4", "5イ", "6", "9イ") and floor_area >= 1000:
+        r.append("令12条1項10号: (16)項イ 特定用途部分3000m2以上の階（部分の床面積で要確認）")
+    if _in(u, *SP_USES) and (f.level < 0 or f.windowless) and floor_area >= 1000:
         r.append(f"令12条1項11号: 地階・無窓階で床面積{floor_area:.0f}m2≧1000m2")
-    if 4 <= f.level <= 10 and _in(u, "1", "2", "3", "4", "5イ", "6", "9イ"):
+    if _in(u, *SP_USES) and 4 <= f.level <= 10:
         lim = 1000 if _in(u, "2", "4") else 1500
         if floor_area >= lim:
             r.append(f"令12条1項11号: 4〜10階の階で床面積{floor_area:.0f}m2≧{lim}m2")
     if f.level >= 11:
-        r.append("令12条1項12号: 地階を除く階数11以上の建築物の11階以上の階")
-    if u == "14" and c.ceiling_h > 10 and A >= 700:
-        r.append("令12条1項5号: ラック式倉庫 天井高10m超・延べ700m2以上")
+        r.append("令12条1項12号: 11階以上の階")
+    if not r and _in(u, "4") and one_story and A >= 3000:
+        return Judgement("SP", "スプリンクラー設備", False,
+                         f"令12条1項4号は平屋建を除くため法令上は不要（延べ{A:.0f}m2）。条例・行政指導・施主標準で設置する場合あり")
     return Judgement("SP", "スプリンクラー設備", bool(r), " / ".join(r) or "令12条の設置基準に該当しない")
 
 
@@ -126,8 +135,21 @@ def judge(c: BuildingConditions, f: FloorInfo, floor_area: float, has_hot_fixtur
                         c.hot_water != "none" and (c.hot_water != "auto" or has_hot_fixtures),
                         "洗面器・流し等の湯栓のある器具を検出" if has_hot_fixtures else "湯栓のある器具なし"),
     }
-    for k, v in c.force.items():   # 入力画面からの上書き
+    # 条例・行政指導・施主標準・令32条特例（一般規定の判定を上書き）
+    for rule in c.local_rules:
+        k = rule.get("key")
         if k in out:
+            out[k].required = bool(rule.get("required", True))
+            out[k].basis += f" → 【追加ルール】{rule.get('basis', '')}"
+    # 特記仕様書・設計者指定（最優先）
+    for k, v in c.force.items():
+        if k in out:
+            prev = out[k].required
             out[k].required = bool(v)
-            out[k].basis += "（設計者指定により上書き）"
+            why = c.force_basis.get(k, "設計者指定")
+            out[k].basis += f" → 【{why}】により{'必要' if v else '不要'}" + ("" if prev == bool(v) else "（法令判定と異なる）")
+    # SP設置で屋内消火栓免除（令11条4項）を、上書き後の結果で再評価
+    if out["SP"].required and out["FH"].required and "FH" not in c.force:
+        out["FH"].required = False
+        out["FH"].basis += " → 令11条4項: スプリンクラー有効範囲内は設置免除"
     return out

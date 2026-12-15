@@ -114,26 +114,52 @@ def load_dxf(path: str, wall_layers: list[str] | None = None) -> Plan:
                 fire_lines=fire_lines, beam_lines=beam_lines)
 
 
-def load_pdf(path: str, scale: float = 100.0, page: int = 0, min_width: float = 0.0) -> Plan:
+def _color_key(d):
+    return tuple(round(v, 2) for v in (d.get("color") or ()))
+
+
+def load_pdf(path: str, scale: float = 100.0, page: int = 0, min_width: float = 0.0,
+             wall_color: tuple | None = None, wall_min_width: float | None = None) -> Plan:
     """ベクターPDFを読み込む。scale=縮尺の分母（1/100なら100）。
 
-    スキャン画像のPDFはベクター線を持たないため対象外（要: CAD化またはベクター化）。
+    - ページの回転を反映して、図面の見た目どおりの向きで取り込む
+    - 線の色で分類する: 黒=壁・柱（既定）、赤=防火区画、緑=防煙区画、その他=背景（家具・什器等）
+      ※色分けのない図面では、線幅 min_width 以上をすべて壁として扱う
+    - 図枠・表題欄は、建物本体から離れた線のかたまりとして自動除外する
+    スキャン画像のPDFはベクター線を持たないため対象外。
     """
     import pymupdf
+    from shapely.ops import unary_union
+    from shapely.strtree import STRtree
 
     doc = pymupdf.open(path)
     pg = doc[page]
     pt2mm = 25.4 / 72.0 * scale
+    M = pg.rotation_matrix
     H = pg.rect.height
-    walls, texts, raw = [], [], []
+    drawings = pg.get_drawings()
+    if not drawings and pg.get_images():
+        raise ValueError("このPDFはスキャン画像でベクター線がありません。CADデータ(DXF)かベクターPDFを指定してください。")
 
     def tr(p):
-        return (p.x * pt2mm, (H - p.y) * pt2mm)
+        q = pymupdf.Point(p) * M
+        return (q.x * pt2mm, (H - q.y) * pt2mm)
 
-    for d in pg.get_drawings():
+    colors = {}
+    for d in drawings:
+        colors[_color_key(d)] = colors.get(_color_key(d), 0) + 1
+    colored = len(colors) > 1
+    BLACK, RED, GREEN = (0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0)
+    wc = tuple(wall_color) if wall_color else BLACK
+    wmin = wall_min_width if wall_min_width is not None else (0.3 if colored else min_width)
+    pw, ph = pg.rect.width * pt2mm, pg.rect.height * pt2mm
+
+    walls, raw, fire, smoke = [], [], [], []
+    for d in drawings:
         w = d.get("width") or 0
+        ck = _color_key(d)
+        segs = []
         for it in d["items"]:
-            segs = []
             if it[0] == "l":
                 segs.append((it[1], it[2]))
             elif it[0] == "re":
@@ -144,27 +170,48 @@ def load_pdf(path: str, scale: float = 100.0, page: int = 0, min_width: float = 
                 q = it[1]
                 c = [q.ul, q.ur, q.lr, q.ll, q.ul]
                 segs += list(zip(c, c[1:]))
-            for a, b in segs:
-                ls = LineString([tr(a), tr(b)])
-                if ls.length < 1:
-                    continue
+        for a, b in segs:
+            ls = LineString([tr(a), tr(b)])
+            if ls.length < 1:
+                continue
+            # 図枠（用紙幅の6割を超える線）は除外
+            if ls.length > 0.6 * min(pw, ph):
+                continue
+            if colored and ck == RED:
+                fire.append(ls)
+            elif colored and ck == GREEN:
+                smoke.append(ls)
+            elif (not colored or ck == wc) and w >= wmin:
+                walls.append(ls)
+            elif w >= 0.3 or not colored:
                 raw.append(ls)
-                if w >= min_width:
-                    walls.append(ls)
-    if not raw and pg.get_images():
-        raise ValueError("このPDFはスキャン画像でベクター線がありません。CADデータ(DXF)かベクターPDFを指定してください。")
 
+    # 建物本体の抽出: 壁線を 1.5m 太らせて連結したかたまりのうち、最大のものだけを残す
+    if walls:
+        blobs = unary_union([w.buffer(1500) for w in walls])
+        if blobs.geom_type == "MultiPolygon":
+            main = max(blobs.geoms, key=lambda g: g.area)
+            walls = [w for w in walls if main.contains(w)]
+            box_ = main.buffer(3000)
+            raw = [w for w in raw if box_.intersects(w)]
+            fire = [w for w in fire if box_.intersects(w)]
+            smoke = [w for w in smoke if box_.intersects(w)]
+
+    texts = []
     for b in pg.get_text("words"):
         x0, y0, x1, y1, word = b[:5]
-        texts.append(Text((x0 + x1) / 2 * pt2mm, (H - (y0 + y1) / 2) * pt2mm, word))
+        x, y = tr(((x0 + x1) / 2, (y0 + y1) / 2))
+        texts.append(Text(x, y, word))
 
     fixtures = []
     for tx in texts:
         kind = classify_fixture(tx.text, is_text=True)
         if kind and len(tx.text) <= 6:
             fixtures.append(FixtureInsert(kind, tx.x, tx.y, "text:" + tx.text))
-    return Plan(walls=walls, texts=texts, fixtures=fixtures, source_path=path,
-                source_type="pdf", raw_lines=raw)
+    plan = Plan(walls=walls + [], texts=texts, fixtures=fixtures, source_path=path,
+                source_type="pdf", raw_lines=raw + walls, fire_lines=fire)
+    plan.smoke_lines = smoke
+    return plan
 
 
 def load(path: str, **kw) -> Plan:
@@ -172,7 +219,8 @@ def load(path: str, **kw) -> Plan:
     if ext == ".dxf":
         return load_dxf(path, kw.get("wall_layers"))
     if ext == ".pdf":
-        return load_pdf(path, kw.get("scale", 100.0), kw.get("page", 0), kw.get("min_width", 0.0))
+        return load_pdf(path, kw.get("scale", 100.0), kw.get("page", 0), kw.get("min_width", 0.0),
+                        kw.get("wall_color"), kw.get("wall_min_width"))
     if ext == ".dwg":
         raise ValueError("DWGは直接読めません。CAD側でDXFに書き出すか、ODA File Converter で変換してください。")
     raise ValueError(f"未対応の形式: {ext}")

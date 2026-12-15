@@ -45,6 +45,7 @@ class Plan:
     raw_lines: list[LineString] = field(default_factory=list)  # PDF入力時の背景描画用
     fire_lines: list[LineString] = field(default_factory=list)  # 防火区画線
     beam_lines: list[LineString] = field(default_factory=list)  # 梁（破線）
+    smoke_lines: list[LineString] = field(default_factory=list)  # 防煙区画（垂れ壁）
 
 
 @dataclass

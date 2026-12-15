@@ -23,6 +23,9 @@ def main(argv=None):
     ap.add_argument("--area", type=float, help="延べ面積 [m2]")
     ap.add_argument("--floors-above", type=int)
     ap.add_argument("--structure", choices=["fireproof", "quasi", "other"])
+    ap.add_argument("--spec", help="特記仕様書PDF（設備工事の●印・延床面積・構造などを自動で読み取る）")
+    ap.add_argument("--spec-pages", type=int, nargs="*", help="特記仕様書のページ番号（1始まり）")
+    ap.add_argument("--page", type=int, default=1, help="平面図PDFのページ番号（1始まり）")
     ap.add_argument("--grid", type=float, default=200, help="ルーティング格子 [mm]")
     a = ap.parse_args(argv)
 
@@ -39,10 +42,15 @@ def main(argv=None):
         cond.floors_above = a.floors_above
     if a.structure:
         cond.structure = a.structure
+    if a.spec:
+        cond.spec_pdf = a.spec
+        cond.spec_pages = a.spec_pages or []
     if not any(f.path for f in cond.floors):
         ap.error("平面図を指定してください")
     t0 = time.time()
-    B = engine.run_building(cond, res=a.grid, scale=a.scale, wall_layers=a.wall_layers)
+    B = engine.run_building(cond, res=a.grid, scale=a.scale, page=a.page - 1, wall_layers=a.wall_layers)
+    if B.spec:
+        print(f"特記仕様書の読取り: {B.spec.flags} / {B.spec.info}")
     files = output.export_all(B, a.out)
     for r in B.floors:
         need = [j.name for j in r.judgements.values() if j.required]

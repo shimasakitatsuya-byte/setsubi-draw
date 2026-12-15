@@ -288,7 +288,19 @@ def write_building_report(B, out_path: str):
          f"- 用途: ({c.fire_use}) {FIRE_USES.get(c.fire_use, '')} / 延べ面積 {c.total_area:.0f} m² / "
          f"地上{c.floors_above}階 地下{c.floors_below}階 / 構造 {c.structure}", "",
          "> 自動判定は主要条文による一次判定です。実施設計では所轄行政庁/消防との協議を行ってください。", "",
-         "## 立管サイズ（上階からの累計）", ""]
+         ]
+    if getattr(B, "spec", None):
+        sp = B.spec
+        L += ["## 特記仕様書からの読取り", "",
+              f"- 読取りページ: {sp.pages}（{'OCR' if sp.ocr_used else '文字情報'}）",
+              f"- 建物概要: {sp.info}", "", "| 設備 | ●印 | 読み取った行 |", "|---|---|---|"]
+        L += [f"| {k} | {'●' if v else '－'} | {sp.evidence.get(k, '')[:60]} |" for k, v in sp.flags.items()]
+        L += [""]
+    if c.local_rules:
+        L += ["## 追加ルール（条例・行政指導・施主標準・令32条特例）", ""]
+        L += [f"- {r.get('key')}: {'必要' if r.get('required', True) else '不要'} … {r.get('basis', '')}" for r in c.local_rules]
+        L += [""]
+    L += ["## 立管サイズ（上階からの累計）", ""]
     if B.risers:
         keys = list(dict.fromkeys(k for r in B.risers for k in r))
         L += ["| " + " | ".join(keys) + " |", "|" + "---|" * len(keys)]

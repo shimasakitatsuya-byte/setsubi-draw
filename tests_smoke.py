@@ -9,7 +9,7 @@ subprocess.check_call([sys.executable, "samples/make_sample.py", f"{d}/s.dxf"])
 
 # 1フロア・小規模事務所: SP/消火栓/排煙は不要
 r = engine.run(f"{d}/s.dxf")
-assert len(r.plan.rooms) == 11, len(r.plan.rooms)
+assert len(r.plan.rooms) == 12, len(r.plan.rooms)  # 防火区画線で事務室が2分割
 assert {"CW", "HW", "D", "V", "R", "OA", "EA"} <= set(r.routes)
 assert not r.judgements["SP"].required and not r.judgements["SE"].required
 assert not [w for w in r.warnings if "経路" in w]

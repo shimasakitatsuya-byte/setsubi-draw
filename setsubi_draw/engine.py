@@ -16,6 +16,10 @@ from . import io_input, analyze, design, router, sizing, rules, requirements
 from .conditions import BuildingConditions, FloorInfo
 from .model import Plan, Route
 
+# 名前のない大きな室に当てはめる主用途（消防法施行令別表第一の項 → 室名・室用途）
+MAIN_USE = {"4": ("売場", "shop"), "3ロ": ("客席", "shop"), "15": ("事務室", "office"),
+            "5ロ": ("住戸", "living"), "7": ("教室", "meeting"), "12イ": ("作業場", "workroom")}
+
 PIPE_SYSTEMS = ["D", "CW", "HW", "V", "DR", "SP", "FH"]
 DUCT_SYSTEMS = ["SE", "EA", "OA"]
 
@@ -81,7 +85,7 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
     cond = cond or BuildingConditions()
     floor = floor or (cond.floors[0] if cond.floors else FloorInfo())
     plan = io_input.load(path, **load_kw)
-    analyze.detect_rooms(plan)
+    analyze.detect_rooms(plan, default_use=MAIN_USE.get(cond.fire_use))
     floor_area = sum(r.area_m2 for r in plan.rooms)
     if not cond.total_area:
         cond.total_area = floor_area * max(1, cond.total_floors)
@@ -306,21 +310,28 @@ class BuildingResult:
     floors: list            # list[Result]（上階→下階の順）
     risers: list = field(default_factory=list)   # 階ごとの立管サイズ
     warnings: list = field(default_factory=list)
+    spec: object = None
 
 
 def run_building(cond: BuildingConditions, res: float = 200.0, **load_kw) -> BuildingResult:
+    spec = None
+    if cond.spec_pdf:
+        from . import spec_reader
+        spec = spec_reader.read_spec(cond.spec_pdf, [p - 1 for p in cond.spec_pages] or None)
+        spec_reader.apply_to_conditions(spec, cond)
     floors = sorted([f for f in cond.floors if f.path], key=lambda f: -f.level)
     if not cond.total_area:
         # 延べ面積の推定には全階の床面積が必要なので、先に室認識だけ行う
         tot = 0
         for f in floors:
             p = io_input.load(f.path, **load_kw)
-            analyze.detect_rooms(p)
+            analyze.detect_rooms(p, default_use=MAIN_USE.get(cond.fire_use))
             tot += sum(r.area_m2 for r in p.rooms)
         n_missing = max(0, cond.total_floors - len(floors))
         cond.total_area = tot + (tot / max(1, len(floors))) * n_missing
     results = [run_floor(f.path, cond, f, res=res, **load_kw) for f in floors]
     B = BuildingResult(cond, results)
+    B.spec = spec
     xs = [r.stack_xy for r in results if r.stack_xy]
     for r in results[1:]:
         if xs and r.stack_xy and math.dist(r.stack_xy, xs[0]) > 1500:

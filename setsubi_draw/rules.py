@@ -23,13 +23,17 @@ ROOM_USES = {
     "eps":       ["EPS"],
     "machine":   ["機械室", "設備室", "ポンプ室"],
     "bath":      ["浴室", "シャワー", "脱衣", "洗面所"],
+    "workroom":  ["作業室", "作業場", "加工室", "調理室", "惣菜", "ベーカリー"],
+    "cold":      ["冷蔵庫", "冷凍庫", "冷蔵室", "冷凍室", "プレハブ"],
+    "rest":      ["休憩", "管理室", "事務", "更衣"],
+    "outdoor":   ["トラックヤード", "荷受", "ポーチ", "駐車", "犬走"],
 }
 # 判定順（長い・特殊なものを優先）
-USE_ORDER = ["eps", "ps", "ds", "toilet", "pantry", "kitchen", "bath", "meeting", "office",
-             "living", "shop", "machine", "storage", "stair", "corridor"]
+USE_ORDER = ["eps", "ps", "ds", "toilet", "pantry", "cold", "workroom", "kitchen", "bath", "meeting",
+             "rest", "office", "living", "shop", "machine", "storage", "stair", "outdoor", "corridor"]
 
 # 居室（建築基準法 2条4号）扱いの用途
-HABITABLE = {"office", "meeting", "living", "shop", "kitchen"}
+HABITABLE = {"office", "meeting", "living", "shop", "kitchen", "workroom", "rest"}
 
 # ---------------------------------------------------------------- 換気
 # 建築基準法施行令 第20条の2（機械換気）: V = 20*Af/N
@@ -37,7 +41,8 @@ HABITABLE = {"office", "meeting", "living", "shop", "kitchen"}
 # 建築基準法施行令 第20条の8（シックハウス対策）: V = n*A*h
 #   n: 住宅等の居室 0.5回/h、その他の居室 0.3回/h
 # 火気使用室（令20条の3, 昭45建告1826）: V = 40KQ（排気フードなし）等
-OCCUPANT_AREA_N = {"office": 5.0, "meeting": 2.0, "shop": 3.0, "living": 10.0, "kitchen": 3.0}
+OCCUPANT_AREA_N = {"office": 5.0, "meeting": 2.0, "shop": 3.0, "living": 10.0, "kitchen": 3.0,
+                   "workroom": 5.0, "rest": 3.0}
 SICKHOUSE_N = {"living": 0.5}            # それ以外の居室は 0.3
 SICKHOUSE_N_DEFAULT = 0.3
 # 非居室の排気（慣用値, 建築設備設計マニュアル等）
@@ -47,7 +52,8 @@ FIRE_ROOM_COEF = 40         # フードなし 40KQ / フードI型 30KQ / フー
 
 # ---------------------------------------------------------------- 空調
 # 冷房負荷の概算原単位 [W/m2]（概算用。正式には熱負荷計算を行う）★
-COOLING_W_PER_M2 = {"office": 150, "meeting": 200, "shop": 220, "living": 120, "kitchen": 300}
+COOLING_W_PER_M2 = {"office": 150, "meeting": 200, "shop": 220, "living": 120, "kitchen": 300,
+                    "workroom": 250, "rest": 180}
 # ビル用マルチ室内機（天井カセット4方向）標準能力 [kW]
 INDOOR_UNIT_KW = [2.2, 2.8, 3.6, 4.5, 5.6, 7.1, 8.0, 9.0, 11.2, 14.0]
 INDOOR_UNIT_MAX_AREA = 50.0   # 1台あたり受持ち面積の上限 [m2]（気流分布上の目安）
@@ -122,7 +128,7 @@ TERMINAL_MAX_M3H = 300  # 吹出口/吸込口 1個あたりの最大風量 [m3/h
 #   耐火建築物 2.3m（高感度型 2.6m）、その他 2.1m、ラック式倉庫等 2.5m 等
 SP_RADIUS = {"fireproof": 2.3, "fireproof_hs": 2.6, "other": 2.1}
 # 消防法施行規則 第13条 第3項: ヘッド設置を要しない部分（便所・浴室・階段等）
-SP_EXEMPT_USES = {"toilet", "bath", "stair", "ps", "ds", "eps"}
+SP_EXEMPT_USES = {"toilet", "bath", "stair", "ps", "ds", "eps", "machine", "outdoor"}
 # 配管口径とヘッド個数（閉鎖型, 慣用表 / 給排水設計実務の知識 表7・7）★
 SP_PIPE = [(25, 2), (32, 3), (40, 5), (50, 10), (65, 20), (80, 40), (100, 9999)]
 

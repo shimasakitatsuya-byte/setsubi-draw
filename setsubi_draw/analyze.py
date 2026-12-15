@@ -89,18 +89,70 @@ def _bridge_openings(walls, min_gap=500.0, max_gap=2100.0, max_thk=400.0):
     return add
 
 
+def _drop_islands(walls, link=300.0, keep_ratio=0.02):
+    """壁ネットワークから孤立した線のかたまり（売場の天井表示・什器の外形など）を除く。
+
+    最大の壁ネットワーク（外壁と、それにつながる間仕切り）と、それに近接するものだけを残す。
+    """
+    if len(walls) < 50:
+        return walls
+    from shapely.strtree import STRtree
+    u = unary_union([w.buffer(link) for w in walls])
+    if u.geom_type != "MultiPolygon":
+        return walls
+    comps = sorted(u.geoms, key=lambda g: -g.area)
+    main = comps[0]
+    keep = [main] + [g for g in comps[1:] if g.area > main.area * keep_ratio and not
+                     any(Polygon(main.exterior).contains(g) for _ in [0]) ]
+    k = unary_union(keep)
+    return [w for w in walls if k.contains(w)]
+
+
+def _is_name(t: str) -> bool:
+    """室名になり得る文字列か（寸法値・記号・英数字の羅列を除く）"""
+    return bool(re.search(r"[\u3040-\u30ff\u4e00-\u9fff]", t)) and len(t) <= 15
+
+
+def _merge_islands(rooms, wall_half):
+    """名前のない室で、周囲がただ一つの室に囲まれているもの（天井表示・什器の外形で
+    区切られただけの領域）を、囲んでいる室に統合する。"""
+    changed = True
+    while changed:
+        changed = False
+        for r in sorted(rooms, key=lambda r: r.area_m2):
+            if r.name or r.use != "unknown":
+                continue
+            ring = r.poly.buffer(wall_half * 2 + 400, join_style=2).difference(r.poly.buffer(wall_half * 2))
+            nb = [o for o in rooms if o is not r and o.poly.intersects(ring)]
+            nb = [o for o in nb if o.poly.intersection(ring).area > ring.area * 0.05]
+            if len(nb) == 1:
+                o = nb[0]
+                o.poly = unary_union([o.poly, r.poly.buffer(wall_half * 2 + 100, join_style=2)])
+                if o.poly.geom_type == "MultiPolygon":
+                    o.poly = max(o.poly.geoms, key=lambda g: g.area)
+                rooms.remove(r)
+                changed = True
+                break
+    return rooms
+
+
 def detect_rooms(plan: Plan, wall_half: float = 60.0, gap_close: float = 150.0,
-                 min_room_m2: float = 0.5, outline_close: float = 3000.0) -> Plan:
+                 min_room_m2: float = 0.5, outline_close: float = 3000.0,
+                 default_use: tuple | None = None) -> Plan:
     """壁線から室を抽出する。扉開口は小口/端点の対応で閉じ、窓など外壁の開口は
     建物外形（大きなクロージング）で閉じる。"""
     if not plan.walls:
         raise ValueError("壁線が見つかりません。--wall-layers で壁レイヤを指定してください。")
+    plan.walls = _drop_islands(plan.walls)
     bridges = _bridge_openings(plan.walls)
-    lines = plan.walls + bridges
+    lines = plan.walls + bridges + list(plan.fire_lines)   # 防火区画線も壁として扱う
     wall_u = unary_union([w.buffer(wall_half, cap_style=2) for w in lines])
     walls_c = wall_u.buffer(gap_close, join_style=2).buffer(-gap_close, join_style=2)
     walls_c = unary_union([wall_u, walls_c])
-    env = wall_u.buffer(outline_close, join_style=2).buffer(-outline_close, join_style=2)
+    # 外形: PDFでは外壁が壁以外の色で描かれることがあるため、背景線も含めて外形を求める
+    env_src = wall_u if not plan.raw_lines else unary_union(
+        [wall_u] + [l.buffer(wall_half) for l in plan.raw_lines])
+    env = env_src.buffer(outline_close, join_style=2).buffer(-outline_close, join_style=2)
     if env.geom_type == "MultiPolygon":
         env = max(env.geoms, key=lambda g: g.area)
     env = Polygon(env.exterior)
@@ -131,8 +183,17 @@ def detect_rooms(plan: Plan, wall_half: float = 60.0, gap_close: float = 150.0,
                 r.ceiling_h = float(m.group(1).replace(",", "")) / 1000
         if known:
             r.name, r.use = known[0]
-        elif inside:
-            r.name = inside[0]
+        else:
+            names = [t for t in inside if _is_name(t)]
+            r.name = names[0] if names else ""
+    rooms = _merge_islands(rooms, wall_half)
+    # 名前のない大きな室は建物の主用途（例: 物販店舗なら売場）とみなす
+    if default_use:
+        for r in rooms:
+            if r.use == "unknown" and not r.name and r.area_m2 >= 100:
+                r.name, r.use = default_use
+    for i, r in enumerate(rooms):
+        r.id = i
     # 器具
     for f in plan.fixtures:
         pt = Point(f.x, f.y)

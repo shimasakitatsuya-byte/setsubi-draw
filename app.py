@@ -36,7 +36,11 @@ with st.sidebar:
 st.header("1. 各階の平面図")
 files = st.file_uploader("平面図（DXF または ベクターPDF）。複数階をまとめて選択できます", type=["dxf", "pdf"],
                          accept_multiple_files=True)
-scale = st.number_input("PDFの縮尺（1/○○ の分母）", value=100, step=50)
+c1, c2 = st.columns(2)
+scale = c1.number_input("PDFの縮尺（1/○○ の分母。A3縮小版なら A1縮尺の2倍）", value=100, step=50)
+pdf_page = c2.number_input("PDFの平面図のページ番号（1始まり）", value=1, step=1)
+spec_file = st.file_uploader("特記仕様書（PDF・任意）: ●印の設備工事・延床面積・構造を自動で読み取ります", type=["pdf"])
+spec_pages = st.text_input("特記仕様書のページ（例: 1 または 1,2）", value="1")
 floors = []
 if files:
     st.write("各ファイルの階を指定してください（地下は B1 → 階 -1）")
@@ -85,6 +89,18 @@ c1, c2 = st.columns(2)
 ou = c1.text_input("屋外機の位置 x,y [mm]（空欄なら外壁上に自動配置）",
                    value=",".join(f"{v:.0f}" for v in base.outdoor_unit_xy) if base.outdoor_unit_xy else "")
 
+st.subheader("追加ルール（条例・行政指導・施主標準・令32条特例）")
+st.caption("法令の一般規定と違う扱いをする場合に追加します。例: SP / 必要 / ○○市火災予防条例第○条")
+rules_df = st.data_editor(
+    pd.DataFrame(base.local_rules or [], columns=["key", "required", "basis"]),
+    num_rows="dynamic", column_config={
+        "key": st.column_config.SelectboxColumn("設備", options=["SP", "FH", "SE", "HW", "AC", "VENT"]),
+        "required": st.column_config.CheckboxColumn("必要"),
+        "basis": st.column_config.TextColumn("根拠（条例名・条文・協議記録など）", width="large")},
+    key="rules")
+local_rules = [dict(key=r["key"], required=bool(r["required"]), basis=r["basis"] or "")
+               for r in rules_df.to_dict("records") if r.get("key")]
+
 st.subheader("判定の上書き（通常は「自動」のまま）")
 force = {}
 cols = st.columns(4)
@@ -98,7 +114,7 @@ cond = BuildingConditions(
     fire_use=fire_use, total_area=total_area, floors_above=int(floors_above), floors_below=int(floors_below),
     height_m=height, structure=structure, interior_finish=interior, hs_sprinkler=hs, ceiling_h=ceiling,
     slab_t=slab, beam_depth=beam, smoke_natural=smoke_nat, kitchen_kw=kitchen_kw, hood_coef=hood,
-    hot_water=hot, force=force,
+    hot_water=hot, force=force, local_rules=local_rules,
     outdoor_unit_xy=tuple(float(v) for v in ou.split(",")) if ou.strip() else None,
     floors=[fi for _, fi in floors] or [FloorInfo()],
 )
@@ -116,9 +132,15 @@ if st.button("自動作図を実行", type="primary", disabled=not floors):
         with open(p, "wb") as w:
             w.write(f.getbuffer())
         fi.path = p
+    if spec_file:
+        sp = os.path.join(work, "spec_" + spec_file.name)
+        with open(sp, "wb") as w:
+            w.write(spec_file.getbuffer())
+        cond.spec_pdf = sp
+        cond.spec_pages = [int(x) for x in spec_pages.replace("，", ",").split(",") if x.strip().isdigit()]
     with st.spinner("室の認識・設備判定・ルーティング中..."):
         try:
-            B = engine.run_building(cond, scale=scale)
+            B = engine.run_building(cond, scale=scale, page=int(pdf_page) - 1, res=400 if scale >= 300 else 200)
             out_dir = os.path.join(work, "out")
             paths = output.export_all(B, out_dir)
         except Exception as e:
@@ -134,6 +156,11 @@ if "result" in st.session_state:
             z.write(p, os.path.basename(p))
     st.download_button("成果物をまとめてダウンロード（DXF・PNG・計算書）", buf.getvalue(), "設備自動作図.zip",
                        type="primary")
+    if B.spec:
+        st.subheader("特記仕様書からの読取り")
+        st.write(B.spec.info)
+        st.dataframe(pd.DataFrame([{"設備": k, "●": "●" if v else "", "読み取った行": B.spec.evidence.get(k, "")[:60]}
+                                   for k, v in B.spec.flags.items()]), hide_index=True)
     if B.risers:
         st.subheader("立管サイズ（系統図）")
         st.dataframe(pd.DataFrame(B.risers).fillna(""), hide_index=True)
