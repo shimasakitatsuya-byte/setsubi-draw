@@ -158,6 +158,8 @@ def _save(doc, out_path):
     msp = doc.modelspace()
     ext = bbox.extents(msp, fast=True)
     if ext.has_data:
+        msp.dxf.extmin = ext.extmin      # ezdxf は保存時にレイアウトの範囲でヘッダを上書きする
+        msp.dxf.extmax = ext.extmax
         doc.header["$EXTMIN"] = ext.extmin
         doc.header["$EXTMAX"] = ext.extmax
         doc.header["$LIMMIN"] = (ext.extmin.x, ext.extmin.y)
