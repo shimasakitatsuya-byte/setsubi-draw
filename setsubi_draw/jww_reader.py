@@ -352,6 +352,16 @@ def to_dxf(doc: JwwDoc, out_path: str):
     d.saveas(out_path)
 
 
+def new_dxf():
+    """DXF の新規図面。Jw_cad など日本語CADで文字化けしないよう R2000・Shift-JIS（ANSI_932）で書く。"""
+    import ezdxf
+    d = ezdxf.new("R2000", setup=True)
+    d.encoding = "cp932"
+    d.header["$DWGCODEPAGE"] = "ANSI_932"
+    d.header["$INSUNITS"] = 4
+    return d
+
+
 def build_dxf(doc: JwwDoc, dx: float = 0.0, dy: float = 0.0, color: int | None = None, d=None):
     """JWW の全図形を ezdxf の図面に書き出す（レイヤ名は「グループ_レイヤ名」、名前がなければ番号）。
 
@@ -359,8 +369,7 @@ def build_dxf(doc: JwwDoc, dx: float = 0.0, dy: float = 0.0, color: int | None =
     """
     import ezdxf
     if d is None:
-        d = ezdxf.new("R2018", setup=True)
-        d.header["$INSUNITS"] = 4
+        d = new_dxf()
     if "JP" not in d.styles:
         d.styles.add("JP", font="msgothic.ttc")
     msp = d.modelspace()

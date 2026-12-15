@@ -14,7 +14,7 @@ from shapely.geometry import Point, LineString
 
 from . import io_input, analyze, design, router, sizing, rules, requirements
 from .conditions import BuildingConditions, FloorInfo
-from .model import Plan, Route
+from .model import Plan, Route, Terminal
 
 # 名前のない大きな室に当てはめる主用途（消防法施行令別表第一の項 → 室名・室用途）
 MAIN_USE = {"4": ("売場", "shop"), "3ロ": ("客席", "shop"), "15": ("事務室", "office"),
@@ -179,14 +179,19 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
     drain_len = []
     buried = floor.level == min(f.level for f in cond.floors) and cond.floors_below == 0
 
-    def _route_pipe(sysk, src, ts, outside):
+    def _route_pipe(sysk, src, ts, outside, src_name=None):
         nonlocal drain_len
-        R.sources.setdefault(src, []).append("屋外桝" if outside else sysk)
+        R.sources.setdefault(src, []).append(src_name or ("屋外桝" if outside else sysk))
         parent, cells = tree(sysk, src, ts, root_is_outside=outside)
-        load = router.accumulate(parent, cells, ts)
-        mins = router.accumulate(parent, cells, [type(t)(t.system, t.x, t.y, t.room_id, t.min_size) for t in ts], "max")
+        route = _label_route(sysk, src, ts, parent, cells)
         if sysk == "D":
             drain_len += list(zip(ts, router.path_lengths(grid, parent, cells)))
+        R.routes.setdefault(sysk, []).append(route)
+        return parent, cells
+
+    def _label_route(sysk, src, ts, parent, cells):
+        load = router.accumulate(parent, cells, ts)
+        mins = router.accumulate(parent, cells, [type(t)(t.system, t.x, t.y, t.room_id, t.min_size) for t in ts], "max")
 
         def label(c, sysk=sysk, load=load, mins=mins):
             L, m = load.get(c, 0), int(mins.get(c, 0))
@@ -203,9 +208,10 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
                 return f"SP {sizing.sprinkler_size(int(L))}A"
             if sysk == "FH":
                 return f"FH {rules.FH_RISER_MIN[opt.hydrant_type] if L > 1 else rules.FH_BRANCH[opt.hydrant_type]}A"
-        R.routes.setdefault(sysk, []).append(Route(sysk, src, ts, router.segments(grid, parent, label)))
+        return Route(sysk, src, ts, router.segments(grid, parent, label))
 
 
+    tank_room = next((r for r in plan.rooms if "受水槽" in (r.name or "")), None)
     for sysk in PIPE_SYSTEMS:
         ts = terms.get(sysk) or []
         if not ts:
@@ -215,6 +221,25 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
             R.floor_loads[sysk] = 0       # 最下階は単独排水（立管に負荷をかけない）
             groups = [(_outfall(plan, g), g, True) for g in _cluster(ts, rules.OUTFALL_CLUSTER * 1000)]
             R.warnings.append(f"最下階のため排水は床下埋設とし、屋外桝 {len(groups)} 箇所へ単独排水としました。")
+        elif sysk == "CW" and tank_room is not None:
+            # 受水槽のある階: 受水槽（加圧給水ポンプ）から給水し、上階へは立管で送る
+            c = tank_room.poly.representative_point()
+            src = (c.x, c.y)
+            upper = [f for f in cond.floors if f.path and f.level > floor.level]
+            riser = None
+            if upper and ps_xy:
+                riser = Terminal("CW", ps_xy[0], ps_xy[1], -1, 0.0, "給水立管（上階へ）", 20)
+                ts = ts + [riser]
+            parent, cells = _route_pipe(sysk, src, ts, False, "受水槽・加圧給水ポンプ")
+            R.warnings.append(f"給水は{tank_room.name}（受水槽・加圧給水ポンプ）を起点としました"
+                              + ("。上階へは立管で送ります。" if riser else "。"))
+            if riser:
+                def _relabel(upper_fu, sysk=sysk, src=src, ts=ts, parent=parent, cells=cells, riser=riser):
+                    riser.load = upper_fu
+                    R.routes[sysk] = [rt for rt in R.routes[sysk] if rt.source != src] + \
+                        [_label_route(sysk, src, ts, parent, cells)]
+                R._cw_relabel = _relabel
+            continue
         else:
             src = ps_xy if (ps_xy and sysk not in ("SP", "FH")) else _pick_shaft(plan, ts, R.warnings)
             groups = [(src, ts, False)]
@@ -562,6 +587,11 @@ def run_building(cond: BuildingConditions, res: float = 200.0, **load_kw) -> Bui
             cond._ps_hints.append(r.stack_xy)
         results.append(r)
     results.sort(key=lambda r: -r.floor.level)
+    # 受水槽階の給水: 上階の給水負荷が出そろってから、立管までの給水管径を決め直す
+    for r in results:
+        fn = getattr(r, "_cw_relabel", None)
+        if fn:
+            fn(sum(x.floor_loads.get("CW", 0) for x in results if x.floor.level > r.floor.level))
     B = BuildingResult(cond, results)
     B.warnings[:0] = align_notes
     B.spec = spec

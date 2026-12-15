@@ -190,9 +190,7 @@ if st.button("自動作図を実行", type="primary", disabled=not floors):
 if "result" in st.session_state:
     B, paths = st.session_state["result"]
     buf = io.BytesIO()
-    with zipfile.ZipFile(buf, "w") as z:
-        for p in paths:
-            z.write(p, os.path.basename(p))
+    output.make_zip(paths, buf)      # ファイル名は Shift-JIS（Windowsで文字化けしない）
     st.download_button("成果物をまとめてダウンロード（DXF・PNG・計算書）", buf.getvalue(), "設備自動作図.zip",
                        type="primary")
     if B.spec:

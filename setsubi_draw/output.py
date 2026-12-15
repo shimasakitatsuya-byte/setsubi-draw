@@ -2,6 +2,7 @@
 from __future__ import annotations
 import os
 import math
+import re
 
 from . import rules, sizing
 from .engine import Result
@@ -43,7 +44,7 @@ def write_dxf(res: Result, out_path: str, systems=None):
         doc = jr.build_dxf(jr.read(res.plan.source_path), off[0], off[1], color=8)
         msp = doc.modelspace()
     else:
-        doc = ezdxf.new("R2018", setup=True)
+        doc = _new_dxf()
         msp = doc.modelspace()
         doc.layers.add("A-建築", color=8)
         if res.plan.source_type == "jww":
@@ -75,12 +76,18 @@ def write_dxf(res: Result, out_path: str, systems=None):
         for rt in routes:
             for a, b, lab in rt.segments:
                 a2, b2 = _off(a, s), _off(b, s)
-                msp.add_line(a2, b2, dxfattribs={"layer": layer})
+                w = _duct_w(lab) if s in DUCTS else 0
+                if w:
+                    for p, q in _duct_outline(a2, b2, w):      # ダクトは実寸幅の2本線
+                        msp.add_line(p, q, dxfattribs={"layer": layer})
+                else:
+                    msp.add_line(a2, b2, dxfattribs={"layer": layer})
                 if math.dist(a, b) >= 1500:
                     mx, my = (a2[0] + b2[0]) / 2, (a2[1] + b2[1]) / 2
                     ang = 90 if abs(a[0] - b[0]) < 1 else 0
+                    o = w / 2 + 60
                     msp.add_text(lab, dxfattribs={**txt, "layer": layer + "-文字", "rotation": ang,
-                                                  "height": 150}).set_placement((mx + 60, my + 60))
+                                                  "height": 150}).set_placement((mx + (o if ang else 60), my + (60 if ang else o)))
             # 末端記号
             for t in rt.terminals:
                 p = _off((t.x, t.y), s) if s in ("CW", "HW", "D", "V", "DR") else (t.x, t.y)
@@ -161,6 +168,36 @@ def write_dxf(res: Result, out_path: str, systems=None):
     _save(doc, out_path)
 
 
+def _new_dxf():
+    from .jww_reader import new_dxf
+    return new_dxf()
+
+
+DUCTS = ("OA", "EA", "SE", "SA", "RA")
+
+
+def _duct_w(lab: str) -> float:
+    """ダクト表示（φ150 / 400x300）から幅 [mm]。"""
+    m = re.search(r"φ(\d+)", lab)
+    if m:
+        return float(m.group(1))
+    m = re.search(r"(\d+)x(\d+)", lab)
+    return float(m.group(1)) if m else 0.0
+
+
+def _duct_outline(a, b, w):
+    """ダクト区間の2本線（実寸幅、継手部が重なるよう端を w/2 延ばす）。"""
+    L = math.dist(a, b)
+    if L < 1 or w <= 0:
+        return []
+    ux, uy = (b[0] - a[0]) / L, (b[1] - a[1]) / L
+    nx, ny = -uy * w / 2, ux * w / 2
+    a0 = (a[0] - ux * w / 2, a[1] - uy * w / 2)
+    b0 = (b[0] + ux * w / 2, b[1] + uy * w / 2)
+    return [((a0[0] + nx, a0[1] + ny), (b0[0] + nx, b0[1] + ny)),
+            ((a0[0] - nx, a0[1] - ny), (b0[0] - nx, b0[1] - ny))]
+
+
 def _save(doc, out_path):
     """図形範囲（$EXTMIN/$EXTMAX）と初期表示を図面全体に合わせて保存する。
     （未設定だとCADビューアが原点付近を表示し、何も描かれていないように見える）"""
@@ -226,7 +263,14 @@ def write_png(res: Result, out_path: str, systems=None, title=""):
         for rt in routes:
             for a, b, lab in rt.segments:
                 a2, b2 = _off(a, s), _off(b, s)
-                ax.plot([a2[0], b2[0]], [a2[1], b2[1]], color=color[s], lw=lw, ls=ls)
+                w = _duct_w(lab) if s in DUCTS else 0
+                if w:
+                    ol = _duct_outline(a2, b2, w)
+                    if ol:
+                        (p1, q1), (p2, q2) = ol
+                        ax.add_patch(plt.Polygon([p1, q1, q2, p2], closed=True, fc=color[s], ec=color[s],
+                                                 alpha=0.35, lw=0.6))
+                ax.plot([a2[0], b2[0]], [a2[1], b2[1]], color=color[s], lw=0.8 if w else lw, ls=ls)
                 if math.dist(a, b) >= 2000:
                     ax.text((a2[0] + b2[0]) / 2, (a2[1] + b2[1]) / 2, lab, fontsize=5, color=color[s],
                             rotation=90 if abs(a[0] - b[0]) < 1 else 0)
@@ -374,7 +418,7 @@ def write_building_report(B, out_path: str):
 def write_riser_dxf(B, out_path: str):
     """系統図（立管図）: 各階の床線と立管、各階分岐負荷・立管サイズを描く。"""
     import ezdxf
-    doc = ezdxf.new("R2018", setup=True)
+    doc = _new_dxf()
     doc.header["$INSUNITS"] = 4
     doc.styles.add("JP", font="msgothic.ttc")
     msp = doc.modelspace()
@@ -447,3 +491,24 @@ def export_all(B, out_dir: str) -> list:
     write_building_report(B, path)
     files.append(path)
     return files
+
+
+def make_zip(paths, dest):
+    """成果物をZIPにまとめる。日本語のファイル名がWindows（エクスプローラー・Lhaplus等）で
+    文字化けしないよう、ファイル名は Shift-JIS（cp932）で格納する。dest はパスまたはファイルオブジェクト。"""
+    import zipfile
+
+    class _Info(zipfile.ZipInfo):
+        def _encodeFilenameFlags(self):
+            try:
+                return self.filename.encode("cp932"), self.flag_bits & ~0x800
+            except UnicodeEncodeError:
+                return super()._encodeFilenameFlags()
+
+    with zipfile.ZipFile(dest, "w", zipfile.ZIP_DEFLATED) as z:
+        for p in paths:
+            zi = _Info.from_file(p, os.path.basename(p))
+            zi.compress_type = zipfile.ZIP_DEFLATED
+            with open(p, "rb") as f:
+                z.writestr(zi, f.read())
+    return dest
