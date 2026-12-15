@@ -178,7 +178,7 @@ def design_rooms(plan: Plan, opt: Options):
             d.warnings.append("内部仕上表の備考「集水桝設置」により集水桝（床排水）を室の中央付近に仮置きしました。位置は厨房機器配置に合わせて調整してください。")
         if "既存グリーストラップ" in room.finish_note or "既存排水ピット" in room.finish_note:
             d.warnings.append(f"内部仕上表の備考: {room.finish_note}（既存設備への接続を確認）")
-        need_est = (u == "pantry" and not room.fixtures) or \
+        need_est = (u in ("pantry", "workroom") and not room.fixtures) or \
             (u == "toilet" and not any(f.kind in ("wc_fv", "wc_tank", "urinal") for f in room.fixtures))
         if need_est:
             room.fixtures = room.fixtures + [f for f in _estimate_fixtures(room)
@@ -254,6 +254,16 @@ def _estimate_fixtures(room):
     if room.use == "pantry":
         p = ring.interpolate(0.1, normalized=True)
         return [FixtureInsert("sink", p.x, p.y, "推定")]
+    if room.use == "workroom":
+        # 作業室（店舗バックヤードの精肉・鮮魚・惣菜等）: 料理場流し 約25m2に1台・手洗器1台を壁沿いに、
+        # 床排水（グレーチング・集水桝）1箇所を室の中央付近に置く。厨房機器図があればそちらを優先する ★
+        n = max(1, round(A / 25.0))
+        kinds = ["kitchen"] * n + ["hand"]
+        out = [FixtureInsert(k, *(lambda p: (p.x, p.y))(ring.interpolate((i + 0.5) / len(kinds) * 0.5, normalized=True)),
+                             "推定") for i, k in enumerate(kinds)]
+        c = room.poly.representative_point()
+        out.append(FixtureInsert("sump", c.x, c.y, "推定（床排水）"))
+        return out
     n = max(1, round(A / 3.0))
     male = "男" in (room.name or "")
     kinds = []
@@ -270,7 +280,8 @@ def _place_hydrants(plan: Plan, r_mm: float, area=None):
     cands = []
     for rm in plan.rooms:
         if rm.use in ("corridor", "stair") or rm.use == "unknown":
-            b = rm.poly.buffer(-300).exterior if rm.poly.buffer(-300).geom_type == "Polygon" else None
+            g0 = rm.poly.buffer(-300)
+            b = g0.exterior if g0.geom_type == "Polygon" and not g0.is_empty else None
             if b is None:
                 continue
             n = max(4, int(b.length / 2000))

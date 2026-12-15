@@ -108,7 +108,8 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
     floor_area = sum(r.area_m2 for r in plan.rooms)
     if not cond.total_area:
         cond.total_area = floor_area * max(1, cond.total_floors)
-    hot = any(rules.FIXTURES[f.kind][5] for r in plan.rooms for f in r.fixtures)
+    hot = any(rules.FIXTURES[f.kind][5] for r in plan.rooms for f in r.fixtures) or \
+        any(r.use in ("workroom", "pantry") and not r.fixtures for r in plan.rooms)   # 器具を推定する作業室・給湯室は湯を使う
     judg = requirements.judge(cond, floor, floor_area, hot)
     opt = design.Options.from_conditions(cond, judg)
     designs, terms = design.design_rooms(plan, opt)
@@ -511,8 +512,18 @@ def _read_checklist(cond) -> list:
     except Exception as ex:
         return [f"法規チェックリストを読めませんでした: {ex}"]
     t = "\n".join(texts)
+    t = re.sub(r"[ \u3000]", "", t)    # 「有 効 排 煙 面 積」のような字間の空白を除く
     notes = []
     n1436 = t.count("1436")
+    if "全館避難安全検証" in t and "排煙機" not in t and "機械排煙" not in t:
+        # 令129条の2（全館避難安全性能）を確かめた建築物は令126条の2・3（排煙設備）を適用しない
+        cond.smoke_natural = True
+        cond.force_basis.setdefault("SE", "法規チェックリスト（全館避難安全検証法）")
+        notes.append("法規チェックリスト: 売場は全館避難安全検証法（令129条の2）により排煙設備の規定を適用除外、"
+                     "作業室等は自然排煙（有効開口）の方針 → 機械排煙は作図しません")
+        if "機械換気" in t:
+            notes.append(f"法規チェックリスト: 換気は機械換気（{t.count('機械換気')}室）→ 全居室に機械換気を作図")
+        return notes
     if ("排煙機" not in t and "機械排煙" not in t) and (n1436 or "自然排煙" in t or "排煙上有効" in t):
         cond.smoke_natural = True
         cond.force_basis.setdefault("SE", "法規チェックリスト")

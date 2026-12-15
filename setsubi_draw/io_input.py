@@ -216,7 +216,114 @@ def load_pdf(path: str, scale: float = 100.0, page: int = 0, min_width: float = 
     return plan
 
 
-def load_jww(path: str, wall_layers: list[str] | None = None) -> Plan:
+_NAME_TAIL = re.compile(r"^(作業室|冷蔵庫|冷凍庫|室|庫|置場|[(（][^()（）]{1,3}[)）])$")
+
+
+def follow_leaders(texts, lines, near=1500.0, min_len=1000.0):
+    """引出し線の付いた室名を、引出し線の先端（室内）に移す。
+
+    lines: 室名レイヤの線分。端点でつながる線分を1本の引出し線にまとめ、片方の端が文字の近く
+    （near 以内）にあれば、もう一方の端へ文字を移す。
+    """
+    if not lines:
+        return texts
+    segs = [list(l.coords) for l in lines]
+    # 端点でつながる線分をまとめる
+    parent = list(range(len(segs)))
+    def f(i):
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+    pts = [(i, p) for i, sg in enumerate(segs) for p in (sg[0], sg[-1])]
+    for a in range(len(pts)):
+        for b in range(a + 1, len(pts)):
+            if pts[a][0] != pts[b][0] and math.dist(pts[a][1], pts[b][1]) < 30:
+                parent[f(pts[a][0])] = f(pts[b][0])
+    groups = {}
+    for i in range(len(segs)):
+        groups.setdefault(f(i), []).append(i)
+    chains = []
+    for ids in groups.values():
+        ends = {}
+        for i in ids:
+            for p in (segs[i][0], segs[i][-1]):
+                k = (round(p[0] / 30), round(p[1] / 30))
+                ends.setdefault(k, [0, p])[0] += 1
+        free = [p for n, p in ends.values() if n == 1]
+        if len(free) == 2 and math.dist(*free) >= min_len:
+            chains.append((free[0], free[1], [segs[i] for i in ids]))
+    # 引出し線ごとに持ち主の文字を決める: 端の水平線（下線）の上に乗っている文字、なければ端点のごく近くの文字
+    moved = {}
+    for a, b, segs_c in chains:
+        best = None
+        for p, q in ((a, b), (b, a)):
+            under = [sg for sg in segs_c if (math.dist(sg[0], p) < 30 or math.dist(sg[-1], p) < 30)
+                     and abs(sg[0][1] - sg[-1][1]) < 1]
+            for k, t in enumerate(texts):
+                if under:
+                    # 下線（または上線）と文字の横範囲が重なる文字。文字幅は 1字≒450mm で見積もる
+                    sg = under[0]
+                    x0, x1 = sorted((sg[0][0], sg[-1][0]))
+                    tw = 450 * len(t.text)
+                    ov = min(x1, t.x + tw) - max(x0, t.x)
+                    ok = abs(t.y - sg[0][1]) <= 700 and ov > 0.3 * min(x1 - x0, tw)
+                    d = abs(t.y - sg[0][1]) + abs(t.x - x0) * 0.1 if ok else None
+                else:
+                    d = math.dist((t.x, t.y), p)
+                    d = d if d <= 400 else None
+                if d is not None and math.dist((t.x, t.y), q) > min_len / 2 and (best is None or d < best[0]):
+                    best = (d, k, q)
+        if best and (best[1] not in moved or moved[best[1]][0] > best[0]):
+            moved[best[1]] = (best[0], best[2])
+    out = []
+    for k, t in enumerate(texts):
+        if k in moved:
+            q = moved[k][1]
+            out.append(Text(q[0], q[1], t.text))
+        else:
+            out.append(t)
+    return out
+
+
+def merge_split_names(texts, line_gap=1500.0, side_gap=3500.0):
+    """2行・2つに分けて書かれた室名（「精肉」/「冷蔵庫」、「客用ﾄｲﾚ」 「(男)」）を1つの文字にまとめる。"""
+    import unicodedata
+    used = set()
+    out = []
+    for i, a in enumerate(texts):
+        if i in used:
+            continue
+        ta = unicodedata.normalize("NFKC", a.text)
+        if len(ta) > 8 or re.search(r"[0-9=:]", ta) or _NAME_TAIL.match(ta) \
+                or re.search(r"区画|天井|段差|壁|積|なし|あり|仕上|参照", ta):
+            out.append(a)
+            continue
+        best = None
+        for j, b in enumerate(texts):
+            if j == i or j in used:
+                continue
+            tb = unicodedata.normalize("NFKC", b.text)
+            if not _NAME_TAIL.match(tb):
+                continue
+            below = abs(b.x - a.x) <= line_gap and 0 < a.y - b.y <= line_gap
+            beside = abs(b.y - a.y) <= 300 and 0 < b.x - a.x <= side_gap and tb[0] in "(（"
+            if below or beside:
+                d = math.hypot(b.x - a.x, b.y - a.y)
+                if best is None or d < best[0]:
+                    best = (d, j)
+        if best:
+            b = texts[best[1]]
+            used.add(best[1])
+            out.append(Text((a.x + b.x) / 2, (a.y + b.y) / 2, a.text + b.text))
+        else:
+            out.append(a)
+    gone = {id(texts[j]) for j in used}
+    return [t for t in out if id(t) not in gone]
+
+
+def load_jww(path: str, wall_layers: list[str] | None = None, name_layers: list[str] | None = None,
+             fire_layers: list[str] | None = None) -> Plan:
     """Jw_cad（.jww）を読み込む。座標は用紙mm×レイヤグループ縮尺で実寸[mm]にする。
 
     レイヤ名（例: 壁・躯体線・厨房間仕切り）で壁を判別し、名前のないレイヤは「グループ-レイヤ」番号
@@ -238,12 +345,17 @@ def load_jww(path: str, wall_layers: list[str] | None = None) -> Plan:
         is_wall = lambda e: _match(lname(e), WALL_LAYER_HINTS + ["パネル"]) and not _match(lname(e), FIRE_LAYER_HINTS) \
             and not _match(lname(e), BEAM_LAYER_HINTS)
     # 室名専用レイヤ（「各室名」「文字（部屋名称）」等）があれば、室名はそのレイヤの文字だけから取る
-    name_layers = {k for k, n in doc.layer_names.items() if n and ("室名" in n or "部屋名" in n)}
+    if name_layers:   # 番号指定（例: "2-6"）
+        name_layers = {k for k in {(e_g, e_l) for e_g in range(16) for e_l in range(16)}
+                       if f"{k[0]:X}-{k[1]:X}" in name_layers}
+    else:
+        name_layers = {k for k, n in doc.layer_names.items() if n and ("室名" in n or "部屋名" in n)}
     used_name_layers = {(getattr(e, "topgroup", e.group), e.layer) for e in jr.entities_mm(doc)
                         if e.kind == "text" and (getattr(e, "topgroup", e.group), e.layer) in name_layers} \
         if name_layers else set()
     other_texts = []
     walls, texts, fixtures, fire, beams, raw = [], [], [], [], [], []
+    dashed, leaders = [], []
     for e in jr.entities_mm(doc):
         if e.kind in ("text", "dimtext"):
             if e.kind == "text" and e.text.strip():
@@ -256,13 +368,17 @@ def load_jww(path: str, wall_layers: list[str] | None = None) -> Plan:
         ls = LineString([e.data[:2], e.data[2:4]])
         if ls.length < 1:
             continue
+        if used_name_layers and (getattr(e, "topgroup", e.group), e.layer) in used_name_layers and not is_wall(e):
+            leaders.append(ls)       # 室名レイヤの線 = 引出し線
+            continue
         n = lname(e)
-        if _match(n, FIRE_LAYER_HINTS):
+        if (fire_layers and lid(e) in fire_layers) or _match(n, FIRE_LAYER_HINTS):
             fire.append(ls)
         elif _match(n, BEAM_LAYER_HINTS):
             beams.append(ls)
         elif is_wall(e):
-            walls.append(ls)
+            # 点線・鎖線（庇・隠れ線・通り芯）は室の区切りにせず、建物外形の補助にだけ使う
+            (dashed if 2 <= e.style <= 8 else walls).append(ls)
     walls_by_layer = bool(walls)
     if not walls and not wall_layers:
         # レイヤ名がない図面: 通り芯・図枠のような「図面全体に渡る長い線」が主のレイヤを除き、残りを壁候補とする
@@ -309,7 +425,8 @@ def load_jww(path: str, wall_layers: list[str] | None = None) -> Plan:
         skip = ["機器", "什器", "備品", "寸法", "通り芯", "図面枠", "外構", "道路", "境界", "文字", "設備", "排気", "消火"]
         cand = []
         for e in jr.entities_mm(doc):
-            if e.kind != "line" or e.style in (5, 6, 7, 8) or is_wall(e) or _match(lname(e), skip):
+            # 名前のないレイヤ（什器・ゴンドラ等の可能性）は使わない
+            if e.kind != "line" or e.style in (5, 6, 7, 8) or is_wall(e) or not lname(e) or _match(lname(e), skip):
                 continue
             x1, y1, x2, y2 = e.data[:4]
             L = math.hypot(x2 - x1, y2 - y1)
@@ -326,12 +443,18 @@ def load_jww(path: str, wall_layers: list[str] | None = None) -> Plan:
                         break
             if blobs_main is not None:
                 aux = [a for a in aux if blobs_main.contains(a)]
+    texts = follow_leaders(texts, leaders)
+    texts = merge_split_names(texts)
     plan = Plan(walls=walls, texts=texts, fixtures=fixtures, source_path=path, source_type="jww",
                 fire_lines=fire, beam_lines=beams)
     plan.other_texts = other_texts
     plan.has_name_layer = bool(used_name_layers)
     plan.walls_by_layer = walls_by_layer
     plan.aux_walls = aux
+    if blobs_main is not None or walls:
+        from shapely.ops import unary_union as _uu
+        body = _uu([w.buffer(1500) for w in walls]) if walls else None
+        plan.outline_lines = [d for d in dashed if body is None or body.intersects(d)]
     try:
         plan.grid = jr.grid_labels(doc)
     except Exception:
@@ -372,7 +495,7 @@ def grid_offset(ref: dict, g: dict):
 def load(path: str, **kw) -> Plan:
     ext = Path(path).suffix.lower()
     if ext == ".jww":
-        return load_jww(path, kw.get("wall_layers"))
+        return load_jww(path, kw.get("wall_layers"), kw.get("name_layers"), kw.get("fire_layers"))
     if ext == ".dxf":
         return load_dxf(path, kw.get("wall_layers"))
     if ext == ".pdf":

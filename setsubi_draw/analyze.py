@@ -1,5 +1,6 @@
 """平面図の解析: 壁線 → 室ポリゴン、室名 → 用途、器具 → 室への割当て。"""
 from __future__ import annotations
+import math
 import re
 from collections import Counter
 
@@ -11,6 +12,8 @@ from . import rules
 
 
 def classify_use(name: str) -> str:
+    import unicodedata
+    name = unicodedata.normalize("NFKC", name or "")      # 半角カナ（ﾄｲﾚ・ﾀﾞﾝﾎﾞｰﾙ）をそろえる
     for use in rules.USE_ORDER:
         for kw in rules.ROOM_USES[use]:
             if kw in name:
@@ -129,7 +132,7 @@ def _merge_islands(rooms, wall_half):
         changed = False
         for r in sorted(rooms, key=lambda r: r.area_m2):
             # 名前なし、または用途不明の広い領域（棚・ゴンドラの外形で囲まれた売場の一部）
-            if r.use != "unknown" or (r.name and r.area_m2 < 50):
+            if r.use != "unknown" or (r.name and r.area_m2 < 50) or _corridor_shape(r.poly):
                 continue
             ring = r.poly.buffer(wall_half * 2 + 400, join_style=2).difference(r.poly.buffer(wall_half * 2))
             nb = [o for o in rooms if o is not r and o.poly.intersects(ring)]
@@ -145,7 +148,7 @@ def _merge_islands(rooms, wall_half):
     return rooms
 
 
-def _split_region(poly, walls, labels, wall_half, max_ext=12000.0, aux=()):
+def _split_region(poly, walls, labels, wall_half, max_ext=12000.0, aux=(), gap_max=4500.0):
     """複数の室名を含む領域を、途中で終わっている壁（扉脇・袖壁）を延長して分割する。
 
     labels: [(Point, 室名)]。aux: 壁レイヤ以外にある壁らしい線（2本線の長い直線）で、これも区切りに使う。
@@ -195,6 +198,26 @@ def _split_region(poly, walls, labels, wall_half, max_ext=12000.0, aux=()):
                 if o.length <= 1600 and min(Point(o.coords[0]).distance(P), Point(o.coords[-1]).distance(P)) > 200:
                     return False
                 return True
+            # 一直線の壁の途切れ（扉・引戸の開口、幅4.5m以下）: 同じ線上の先にある壁端までつなぐ
+            L0 = math.dist(p, q)
+            d0 = ((p[0] - q[0]) / L0, (p[1] - q[1]) / L0)
+            gap = None
+            for i in tree.query(LineString([p, (p[0] + d0[0] * gap_max, p[1] + d0[1] * gap_max)]).buffer(40)):
+                o = near[i]
+                if o is w or o.length < 300:
+                    continue
+                for e in (o.coords[0], o.coords[-1]):
+                    vx, vy = e[0] - p[0], e[1] - p[1]
+                    along = vx * d0[0] + vy * d0[1]
+                    off = abs(vx * d0[1] - vy * d0[0])
+                    oo = o.coords[-1] if e == o.coords[0] else o.coords[0]
+                    # 同じ線上の壁（平行）か、開口の向こうの直交する壁の端（L字の開口）
+                    cr = abs((oo[0] - e[0]) * d0[1] - (oo[1] - e[1]) * d0[0])
+                    par = cr < 0.02 * o.length or cr > 0.98 * o.length
+                    if 300 < along <= gap_max and off < 80 and par and (gap is None or along < gap[0]):
+                        gap = (along, e)
+            if gap:
+                exts.append(LineString([p, gap[1]]))
             touching = [near[i] for i in tree.query(P.buffer(30)) if near[i] is not w and near[i].distance(P) < 30
                         and _blocks(near[i])]
             if touching:
@@ -232,7 +255,7 @@ def _split_region(poly, walls, labels, wall_half, max_ext=12000.0, aux=()):
     while changed:
         changed = False
         for it in sorted(items, key=lambda it: it[0].area):
-            if it[1]:
+            if it[1] or _corridor_shape(it[0]):     # 細長い名前のない部分（通路）は独立した室として残す
                 continue
             ring = it[0].buffer(wall_half * 2 + 50)
             nb = [o for o in items if o is not it and o[0].intersects(ring)]
@@ -251,6 +274,16 @@ def _split_region(poly, walls, labels, wall_half, max_ext=12000.0, aux=()):
             changed = True
             break
     return [(g, t) for g, t in items]
+
+
+def _corridor_shape(g, max_w=4000.0, ratio=5.0, min_m2=20.0):
+    """幅 max_w 以下で長さが幅の ratio 倍以上の細長い形（通路）か。"""
+    if g.area < min_m2 * 1e6:
+        return False
+    xy = list(g.minimum_rotated_rectangle.exterior.coords)
+    e1, e2 = math.dist(xy[0], xy[1]), math.dist(xy[1], xy[2])
+    w = g.area / max(e1, e2)          # 平均幅（L字・凸凹があっても過大にならない）
+    return w <= max_w and max(e1, e2) >= ratio * w
 
 
 def _largest_poly(g):
@@ -280,8 +313,8 @@ def detect_rooms(plan: Plan, wall_half: float = 60.0, gap_close: float = 150.0,
     walls_c = wall_u.buffer(gap_close, join_style=2).buffer(-gap_close, join_style=2)
     walls_c = unary_union([wall_u, walls_c])
     # 外形: PDFでは外壁が壁以外の色で描かれることがあるため、背景線も含めて外形を求める
-    env_src = wall_u if not plan.raw_lines else unary_union(
-        [wall_u] + [l.buffer(wall_half) for l in plan.raw_lines])
+    extra = list(plan.raw_lines) + list(getattr(plan, "outline_lines", []))   # 庇・ガラス面の点線も外形に使う
+    env_src = wall_u if not extra else unary_union([wall_u] + [l.buffer(wall_half) for l in extra])
     env = env_src.buffer(outline_close, join_style=2).buffer(-outline_close, join_style=2)
     if env.geom_type == "MultiPolygon":
         env = max(env.geoms, key=lambda g: g.area)
@@ -317,7 +350,8 @@ def detect_rooms(plan: Plan, wall_half: float = 60.0, gap_close: float = 150.0,
         out = []
         for r in rooms:
             inl = [(pt, t) for pt, t in labs if r.poly.contains(pt)]
-            if r.area_m2 >= 50 and len({t for _, t in inl}) >= 2:
+            nl = len({t for _, t in inl})
+            if r.area_m2 >= 50 and (nl >= 2 or (nl == 1 and r.area_m2 <= 500 and r.poly.area < 0.8 * r.poly.convex_hull.area)):
                 for g, _ in _split_region(r.poly, lines, inl, wall_half,
                                             aux=getattr(plan, "aux_walls", [])):
                     out.append(Room(id=0, poly=g))
@@ -348,10 +382,11 @@ def detect_rooms(plan: Plan, wall_half: float = 60.0, gap_close: float = 150.0,
             r.name = names[0] if names else ""
     rooms = _merge_islands(rooms, wall_half)
     # 名前のない大きな室は建物の主用途（例: 物販店舗なら売場）とみなす
-    if default_use:
-        for r in rooms:
-            if r.use == "unknown" and not r.name and r.area_m2 >= 100:
-                r.name, r.use = default_use
+    for r in rooms:
+        if r.use == "unknown" and _corridor_shape(r.poly):
+            r.name, r.use = "通路", "corridor"     # 細長い名前のない室（幅4m以下・長さが幅の5倍以上）
+        elif default_use and r.use == "unknown" and not r.name and r.area_m2 >= 100:
+            r.name, r.use = default_use
     for i, r in enumerate(rooms):
         r.id = i
     # 器具
