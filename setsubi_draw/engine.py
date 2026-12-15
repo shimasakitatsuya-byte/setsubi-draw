@@ -55,6 +55,7 @@ class Result:
     section_summary: list = field(default_factory=list)
     floor_loads: dict = field(default_factory=dict)   # 立管への負荷 {系統: 値}
     stack_xy: tuple | None = None
+    kitchens: list = field(default_factory=list)       # 厨房図の読取り結果
 
 
 def _pick_shaft(plan: Plan, terms, warnings, uses=("ps",)):
@@ -94,6 +95,9 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
     opt = design.Options.from_conditions(cond, judg)
     designs, terms = design.design_rooms(plan, opt)
     R = Result(plan, designs, floor, judg)
+    for ksh in cond.kitchen_sheets:
+        if ksh.get("level", floor.level) == floor.level:
+            _add_kitchen(R, plan, ksh, terms, opt)
     grid = router.Grid(plan, res=res)
 
     def tree(system, root_xy, ts, root_is_outside=False):
@@ -154,18 +158,16 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
 
     # ---------------- 配管（排水: 勾配が必要なので最優先）
     drain_len = []
-    for sysk in PIPE_SYSTEMS:
-        ts = terms.get(sysk) or []
-        if not ts:
-            continue
-        src = ps_xy if (ps_xy and sysk not in ("SP", "FH")) else _pick_shaft(plan, ts, R.warnings)
-        R.sources.setdefault(src, []).append(sysk)
-        parent, cells = tree(sysk, src, ts)
+    buried = floor.level == min(f.level for f in cond.floors) and cond.floors_below == 0
+
+    def _route_pipe(sysk, src, ts, outside):
+        nonlocal drain_len
+        R.sources.setdefault(src, []).append("屋外桝" if outside else sysk)
+        parent, cells = tree(sysk, src, ts, root_is_outside=outside)
         load = router.accumulate(parent, cells, ts)
         mins = router.accumulate(parent, cells, [type(t)(t.system, t.x, t.y, t.room_id, t.min_size) for t in ts], "max")
-        R.floor_loads[sysk] = sum(t.load for t in ts)
         if sysk == "D":
-            drain_len = list(zip(ts, router.path_lengths(grid, parent, cells)))
+            drain_len += list(zip(ts, router.path_lengths(grid, parent, cells)))
 
         def label(c, sysk=sysk, load=load, mins=mins):
             L, m = load.get(c, 0), int(mins.get(c, 0))
@@ -183,6 +185,22 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
             if sysk == "FH":
                 return f"FH {rules.FH_RISER_MIN[opt.hydrant_type] if L > 1 else rules.FH_BRANCH[opt.hydrant_type]}A"
         R.routes.setdefault(sysk, []).append(Route(sysk, src, ts, router.segments(grid, parent, label)))
+
+
+    for sysk in PIPE_SYSTEMS:
+        ts = terms.get(sysk) or []
+        if not ts:
+            continue
+        R.floor_loads[sysk] = sum(t.load for t in ts)
+        if sysk == "D" and buried:
+            R.floor_loads[sysk] = 0       # 最下階は単独排水（立管に負荷をかけない）
+            groups = [(_outfall(plan, g), g, True) for g in _cluster(ts, rules.OUTFALL_CLUSTER * 1000)]
+            R.warnings.append(f"最下階のため排水は床下埋設とし、屋外桝 {len(groups)} 箇所へ単独排水としました。")
+        else:
+            src = ps_xy if (ps_xy and sysk not in ("SP", "FH")) else _pick_shaft(plan, ts, R.warnings)
+            groups = [(src, ts, False)]
+        for src, ts, outside in groups:
+            _route_pipe(sysk, src, ts, outside)
 
     # ---------------- 冷媒（屋外機 → 室内機）
     if terms["R"]:
@@ -205,6 +223,94 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
         for w in d.warnings:
             R.warnings.append(f"[{d.room.name or '室' + str(d.room.id)}] {w}")
     return R
+
+
+def _add_kitchen(R, plan, ksh, terms, opt):
+    """厨房の給排水設備図を読み、平面図へ位置合わせして、接続点を末端として追加する。"""
+    import pymupdf
+    from . import kitchen_reader as kr, align
+    from .model import Terminal
+    path = ksh["path"]
+    page = ksh.get("page")
+    page = (page - 1) if page else kr.find_plumbing_page(path)
+    if page is None:
+        R.warnings.append(f"厨房図 {path}: 給水・給湯・排水設備図のページが見つかりません。")
+        return
+    scale = ksh.get("scale", 50)
+    ks = kr.read_sheet(path, page, scale)
+    pg = pymupdf.open(path)[page]
+    k = 25.4 / 72.0 * scale
+    H = pg.rect.height
+    part = []
+    for a, b in kr._segments(pg):
+        A, B = (a[0] * k, -a[1] * k), (b[0] * k, -b[1] * k)
+        orth = abs(A[0] - B[0]) < 1 or abs(A[1] - B[1]) < 1
+        if (math.dist(A, B) > 800 and orth and max(abs(a[0] - b[0]), abs(a[1] - b[1])) < 0.5 * H
+                and a[1] < 0.85 * H and b[1] < 0.85 * H and a[0] > 0.3 * pg.rect.width):
+            part.append((A, B))
+    pl = [(l.coords[0], l.coords[1]) for l in plan.walls + plan.raw_lines
+          if l.length > 800 and (abs(l.coords[0][0] - l.coords[1][0]) < 1 or abs(l.coords[0][1] - l.coords[1][1]) < 1)]
+    label = ksh.get("room", "")
+    lab = next((t for t in plan.texts if label and label in t.text), None)
+    center = (lab.x, lab.y) if lab else None
+    tf = align.align(part, pl, center, 15000 if center else 1e9)
+    if tf is None:
+        R.warnings.append(f"厨房図 {path}: 平面図への位置合わせができませんでした。")
+        return
+    n = {"CW": 0, "HW": 0, "D": 0}
+    for c in ks.connections:
+        x, y = align.apply((c.x * k, -c.y * k), tf)
+        rid = next((r.id for r in plan.rooms if r.poly.contains(Point(x, y))), None)
+        if rid is None:
+            rid = min(plan.rooms, key=lambda r: r.poly.distance(Point(x, y))).id
+        if c.kind == "D":
+            load = rules.KITCHEN_DFU_BY_SIZE.get(c.size, 4)
+            note = "厨房排水" + ("・" + rules.INDIRECT_DRAIN_NOTE if c.indirect else "")
+        else:
+            load = rules.KITCHEN_FU_BY_SIZE.get(c.size, 3) * (0.75 if c.kind == "HW" else 1)
+            note = "厨房" + ("給湯" if c.kind == "HW" else "給水")
+        if c.kind == "HW" and not opt.hot_water:
+            continue
+        terms[c.kind].append(Terminal(c.kind, x, y, rid, load, note, c.size))
+        n[c.kind] += 1
+    R.kitchens.append(dict(path=path, page=page + 1, room=label, n=n,
+                                                       rotation=tf[0] * 90, score=round(tf[3], 2),
+                                                       indirect=sum(c.indirect for c in ks.connections),
+                            no_leader=sum(not c.found_leader for c in ks.connections)))
+    if tf[3] < 0.4:
+        R.warnings.append(f"厨房図 {path}: 位置合わせの一致度が低い（{tf[3]:.2f}）。配置を確認してください。")
+
+
+def _cluster(ts, dmax):
+    """末端を室ごとにまとめ、近い室どうし（dmax以内）を同じ屋外桝系統にする。"""
+    groups = []
+    for t in ts:
+        g = next((g for g in groups if any(math.dist((t.x, t.y), (u.x, u.y)) <= dmax for u in g)), None)
+        if g is None:
+            groups.append([t])
+        else:
+            g.append(t)
+    merged = True
+    while merged:
+        merged = False
+        for i in range(len(groups)):
+            for j in range(i + 1, len(groups)):
+                if any(math.dist((a.x, a.y), (b.x, b.y)) <= dmax for a in groups[i] for b in groups[j]):
+                    groups[i] += groups.pop(j)
+                    merged = True
+                    break
+            if merged:
+                break
+    return groups
+
+
+def _outfall(plan, ts):
+    """末端群に最も近い外壁上の点（屋外桝への排水出口）。"""
+    cx = sum(t.x for t in ts) / len(ts)
+    cy = sum(t.y for t in ts) / len(ts)
+    ext = plan.outline.exterior
+    p = ext.interpolate(ext.project(Point(cx, cy)))
+    return (p.x, p.y)
 
 
 def _find_penetrations(R: Result, cond: BuildingConditions):
@@ -275,6 +381,17 @@ def _check_section(R: Result, cond: BuildingConditions, floor: FloorInfo, drain_
                         f"{lab}: 梁下{under_beam*1000:.0f}mm を超えるため梁貫通が必要"
                         + (f"（スリーブ≦梁せい/3={sleeve*1000:.0f}mm で可。構造設計者の承認要）" if h <= sleeve else
                            f"（梁せい/3={sleeve*1000:.0f}mm 超のため不可。扁平化・経路変更要）")))
+    # 最下階（地下なし）の排水は土間・基礎下の埋設配管 → 天井内・梁の検討は不要、埋設深さを確認
+    buried = floor.level == min(f.level for f in cond.floors) and cond.floors_below == 0
+    if buried:
+        for t, L in drain_len:
+            a, slope = sizing.drain_size(t.load, t.min_size)
+            depth = rules.BURIED_COVER + L / 1000 / float(slope.split("/")[1]) + a / 1000
+            if depth > rules.BURIED_DEPTH_MAX:
+                R.section.append(SectionIssue("D", t.x, t.y,
+                    f"{t.label}: 埋設排水 管長{L/1000:.1f}m×{slope} → 管底深さ{depth*1000:.0f}mm > {rules.BURIED_DEPTH_MAX*1000:.0f}mm"
+                    "（屋外桝の追加・地中梁貫通位置を検討）"))
+        return
     # 排水が梁を横断する箇所（梁貫通スリーブ）
     if beams:
         for rt in R.routes.get("D", []):

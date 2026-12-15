@@ -41,6 +41,16 @@ scale = c1.number_input("PDFの縮尺（1/○○ の分母。A3縮小版なら A
 pdf_page = c2.number_input("PDFの平面図のページ番号（1始まり）", value=1, step=1)
 spec_file = st.file_uploader("特記仕様書（PDF・任意）: ●印の設備工事・延床面積・構造を自動で読み取ります", type=["pdf"])
 spec_pages = st.text_input("特記仕様書のページ（例: 1 または 1,2）", value="1")
+kitchen_files = st.file_uploader("厨房機器の給排水設備図（PDF・任意・複数可）: 接続点を読み取り、平面図に自動で位置合わせして配管します",
+                                 type=["pdf"], accept_multiple_files=True)
+kitchen_rows = []
+for i, f in enumerate(kitchen_files or []):
+    c1, c2, c3, c4 = st.columns([3, 2, 1, 1])
+    c1.write(f"**{f.name}**")
+    room = c2.text_input("平面図上の室名（例: 惣菜作業室）", key=f"kr{i}")
+    kpage = c3.number_input("ページ（0=自動）", value=0, step=1, key=f"kp{i}")
+    kscale = c4.number_input("縮尺 1/", value=50, step=10, key=f"ks{i}")
+    kitchen_rows.append((f, room, int(kpage), float(kscale)))
 floors = []
 if files:
     st.write("各ファイルの階を指定してください（地下は B1 → 階 -1）")
@@ -92,14 +102,24 @@ ou = c1.text_input("屋外機の位置 x,y [mm]（空欄なら外壁上に自動
 st.subheader("追加ルール（条例・行政指導・施主標準・令32条特例）")
 st.caption("法令の一般規定と違う扱いをする場合に追加します。例: SP / 必要 / ○○市火災予防条例第○条")
 rules_df = st.data_editor(
-    pd.DataFrame(base.local_rules or [], columns=["key", "required", "basis"]),
+    pd.DataFrame(base.local_rules or [], columns=["key", "required", "basis", "scope_uses", "aux_hydrant"]),
     num_rows="dynamic", column_config={
         "key": st.column_config.SelectboxColumn("設備", options=["SP", "FH", "SE", "HW", "AC", "VENT"]),
         "required": st.column_config.CheckboxColumn("必要"),
-        "basis": st.column_config.TextColumn("根拠（条例名・条文・協議記録など）", width="large")},
+        "basis": st.column_config.TextColumn("根拠（条例名・条文・協議記録など）", width="large"),
+        "scope_uses": st.column_config.TextColumn("SPヘッドの設置範囲（室用途。空欄=全域。例: workroom,kitchen,rest,office,storage）"),
+        "aux_hydrant": st.column_config.CheckboxColumn("範囲外に補助散水栓")},
     key="rules")
-local_rules = [dict(key=r["key"], required=bool(r["required"]), basis=r["basis"] or "")
-               for r in rules_df.to_dict("records") if r.get("key")]
+local_rules = []
+for r in rules_df.to_dict("records"):
+    if not r.get("key"):
+        continue
+    d = dict(key=r["key"], required=bool(r["required"]), basis=r["basis"] or "")
+    if r.get("scope_uses"):
+        d["scope_uses"] = r["scope_uses"]
+    if r.get("aux_hydrant"):
+        d["aux_hydrant"] = True
+    local_rules.append(d)
 
 st.subheader("判定の上書き（通常は「自動」のまま）")
 force = {}
@@ -138,6 +158,11 @@ if st.button("自動作図を実行", type="primary", disabled=not floors):
             w.write(spec_file.getbuffer())
         cond.spec_pdf = sp
         cond.spec_pages = [int(x) for x in spec_pages.replace("，", ",").split(",") if x.strip().isdigit()]
+    for f, room, kpage, kscale in kitchen_rows:
+        kp = os.path.join(work, "kitchen_" + f.name)
+        with open(kp, "wb") as w:
+            w.write(f.getbuffer())
+        cond.kitchen_sheets.append(dict(path=kp, room=room, scale=kscale, **({"page": kpage} if kpage else {})))
     with st.spinner("室の認識・設備判定・ルーティング中..."):
         try:
             B = engine.run_building(cond, scale=scale, page=int(pdf_page) - 1, res=400 if scale >= 300 else 200)

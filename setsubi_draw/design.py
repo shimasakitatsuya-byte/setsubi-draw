@@ -1,6 +1,7 @@
 """室ごとの設計値算定（法規・基準）と末端機器の配置。"""
 from __future__ import annotations
 import math
+import re
 from dataclasses import dataclass, field
 
 from shapely.geometry import Point
@@ -25,6 +26,8 @@ class Options:
     smoke: bool = False               # 機械排煙を作図するか
     ventilation: bool = True
     air_conditioning: bool = True
+    sp_scope: tuple | None = None     # 条例等でSPヘッドを設ける室用途を限定する場合（None=全域）
+    sp_aux: bool = False              # ヘッドを設けない部分に補助散水栓を設ける
 
     @classmethod
     def from_conditions(cls, c, judg):
@@ -33,7 +36,19 @@ class Options:
         return cls(building=b, sprinkler=judg["SP"].required, special_building=c.special_building,
                    kitchen_kw=c.kitchen_kw, hood_coef=c.hood_coef, ceiling_h=c.ceiling_h,
                    hot_water=judg["HW"].required, hydrant=judg["FH"].required, smoke=judg["SE"].required,
-                   ventilation=judg["VENT"].required, air_conditioning=judg["AC"].required)
+                   ventilation=judg["VENT"].required, air_conditioning=judg["AC"].required,
+                   sp_scope=_sp_rule(c, "scope_uses"), sp_aux=bool(_sp_rule(c, "aux_hydrant")))
+
+
+def _sp_rule(c, key):
+    """local_rules のSP行から設置範囲などの付帯条件を取り出す。"""
+    for r in c.local_rules:
+        if r.get("key") == "SP" and r.get(key):
+            v = r[key]
+            if isinstance(v, str):
+                v = tuple(x.strip() for x in re.split(r"[,、\s]+", v) if x.strip())
+            return tuple(v) if isinstance(v, (list, tuple)) else v
+    return None
 
 
 @dataclass
@@ -168,7 +183,8 @@ def design_rooms(plan: Plan, opt: Options):
             d.warnings.append("水回り室ですが衛生器具が図面から検出できません（ブロック名/文字を確認）。")
 
         # ---- スプリンクラー（消防法施行規則13条の2）
-        if opt.sprinkler and u not in rules.SP_EXEMPT_USES and u != "unknown":
+        in_scope = opt.sp_scope is None or u in opt.sp_scope
+        if opt.sprinkler and u not in rules.SP_EXEMPT_USES and u != "unknown" and in_scope:
             r = rules.SP_RADIUS[opt.building] * 1000
             pts = _sprinkler_points(room, r)
             d.sp_heads = len(pts)
@@ -188,12 +204,19 @@ def design_rooms(plan: Plan, opt: Options):
     # ---- 屋内消火栓（令11条3項: ホース接続口まで水平距離25m/15m）
     if opt.hydrant:
         terms["FH"] = _place_hydrants(plan, rules.FH_RADIUS[opt.hydrant_type] * 1000)
+    # ---- 補助散水栓（規則13条の6第4項）: SPヘッドを設けない部分をSP配管から包含
+    if opt.sprinkler and opt.sp_aux:
+        covered = {t.room_id for t in terms["SP"]}
+        area = [rm for rm in plan.rooms if rm.id not in covered and rm.use not in rules.SP_AUX_NOT_NEEDED]
+        if area:
+            for t in _place_hydrants(plan, rules.SP_AUX_RADIUS * 1000, area=area):
+                terms["SP"].append(Terminal("SP", t.x, t.y, t.room_id, 1, "補助散水栓", rules.SP_AUX_BRANCH))
     return designs, terms
 
 
-def _place_hydrants(plan: Plan, r_mm: float):
-    """廊下等の共用部の壁際に、階の全域を半径rで包含するよう貪欲法で配置する。"""
-    floor = unary_union([rm.poly for rm in plan.rooms])
+def _place_hydrants(plan: Plan, r_mm: float, area=None):
+    """廊下等の共用部の壁際に、階の全域（area指定時はその室群）を半径rで包含するよう貪欲法で配置する。"""
+    floor = unary_union([rm.poly for rm in (area or plan.rooms)])
     cands = []
     for rm in plan.rooms:
         if rm.use in ("corridor", "stair") or rm.use == "unknown":
@@ -202,19 +225,33 @@ def _place_hydrants(plan: Plan, r_mm: float):
                 continue
             n = max(4, int(b.length / 2000))
             cands += [(b.interpolate(i / n, normalized=True), rm.id) for i in range(n)]
+    if area is not None:
+        # 対象範囲内の室の壁際も候補に加える（売場の柱・壁際など）
+        for rm in area:
+            g = rm.poly.buffer(-300)
+            if g.geom_type == "Polygon" and not g.is_empty:
+                n = max(4, int(g.exterior.length / 3000))
+                cands += [(g.exterior.interpolate(i / n, normalized=True), rm.id) for i in range(n)]
     if not cands:
         cands = [(rm.poly.representative_point(), rm.id) for rm in plan.rooms]
-    # 被覆チェック用サンプル点
+    # 被覆チェック用サンプル点（1m格子）
+    import numpy as np
+    from shapely import contains_xy
     minx, miny, maxx, maxy = floor.bounds
-    samples = [Point(x, y) for x in range(int(minx), int(maxx), 1000) for y in range(int(miny), int(maxy), 1000)
-               if floor.contains(Point(x, y))]
+    gx, gy = np.meshgrid(np.arange(minx, maxx, 1000.0), np.arange(miny, maxy, 1000.0))
+    gx, gy = gx.ravel(), gy.ravel()
+    m = contains_xy(floor, gx, gy)
+    S = np.c_[gx[m], gy[m]]
+    C = np.array([(p.x, p.y) for p, _ in cands])
+    cen = floor.centroid   # 被覆数が同じなら階の中心に近い（共用部中央の）位置を優先
+    dc = np.hypot(C[:, 0] - cen.x, C[:, 1] - cen.y)
     chosen = []
-    while samples:
-        cen = floor.centroid   # 被覆数が同じなら階の中心に近い（共用部中央の）位置を優先
-        best = max(cands, key=lambda c: (sum(1 for s in samples if s.distance(c[0]) <= r_mm), -c[0].distance(cen)))
-        cov = [s for s in samples if s.distance(best[0]) <= r_mm]
-        if not cov:
+    while len(S):
+        D = np.hypot(C[:, None, 0] - S[None, :, 0], C[:, None, 1] - S[None, :, 1]) <= r_mm
+        cnt = D.sum(axis=1)
+        if cnt.max() == 0:
             break
-        chosen.append(best)
-        samples = [s for s in samples if s.distance(best[0]) > r_mm]
+        i = int(np.lexsort((dc, -cnt))[0])
+        chosen.append(cands[i])
+        S = S[~D[i]]
     return [Terminal("FH", p.x, p.y, rid, 1, "消火栓") for p, rid in chosen]

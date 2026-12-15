@@ -67,6 +67,9 @@ class BuildingConditions:
     # 条例・行政指導・施主標準・令32条特例など、法令の一般規定以外の追加ルール
     #   {"key": "SP", "required": true, "basis": "○○市火災予防条例 第○条"}
     local_rules: list = field(default_factory=list)
+    # 厨房機器メーカーの給排水設備図（接続点を読み取り、平面図に自動で位置合わせする）
+    #   {"path": "惣菜.pdf", "page": 5, "scale": 50, "room": "惣菜作業室"}  page省略時は自動検出
+    kitchen_sheets: list = field(default_factory=list)
     spec_pdf: str = ""                  # 特記仕様書PDF（指定すると設備の有無を自動で読み取る）
     spec_pages: list = field(default_factory=list)
 

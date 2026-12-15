@@ -80,6 +80,12 @@ FIXTURES = {
     "shower":  ("シャワー",          4,   2,    15,    50,  True),
     "bath":    ("浴槽",              4,   3,    20,    40,  True),
 }
+# 厨房機器の接続口径 → 負荷単位（厨房図に器具名がなく口径のみ分かる場合の換算）★
+KITCHEN_FU_BY_SIZE = {15: 3, 20: 4, 25: 6, 32: 8}            # 給水負荷単位（料理場流し4 程度）
+KITCHEN_DFU_BY_SIZE = {40: 2, 50: 4, 65: 6, 75: 8, 100: 10}    # 排水負荷単位
+INDIRECT_DRAIN_NOTE = ("間接排水（排水口空間を確保。建基令129条の2の4第2項・昭50建告1597、"
+                       "SHASE-S206）")
+
 # 文字・ブロック名による器具判定キーワード
 FIXTURE_KEYWORDS = {
     "wc_fv": ["WC-FV", "大便器FV", "FV"],
@@ -128,6 +134,20 @@ TERMINAL_MAX_M3H = 300  # 吹出口/吸込口 1個あたりの最大風量 [m3/h
 #   耐火建築物 2.3m（高感度型 2.6m）、その他 2.1m、ラック式倉庫等 2.5m 等
 SP_RADIUS = {"fireproof": 2.3, "fireproof_hs": 2.6, "other": 2.1}
 # 消防法施行規則 第13条 第3項: ヘッド設置を要しない部分（便所・浴室・階段等）
+# 最下階の埋設排水: 土被り（床仕上げ〜管頂）と管底深さの目安 [m] ★
+BURIED_COVER = 0.3
+BURIED_DEPTH_MAX = 1.2
+OUTFALL_CLUSTER = 12.0        # この距離[m]以内の排水末端は同じ屋外桝系統にまとめる ★
+
+# 補助散水栓（消防法施行規則13条の6第4項）: ヘッドを設けない部分を水平距離15m以内で包含 ★
+SP_AUX_RADIUS = 15.0
+SP_AUX_BRANCH = 40            # 最下階の埋設排水: 土被り（床仕上げ〜管頂）と管底深さの目安 [m] ★
+BURIED_COVER = 0.3
+BURIED_DEPTH_MAX = 1.2
+OUTFALL_CLUSTER = 12.0        # この距離[m]以内の排水末端は同じ屋外桝系統にまとめる ★
+
+# 補助散水栓への枝管 [A] ★
+SP_AUX_NOT_NEEDED = {"stair", "ps", "ds", "eps", "outdoor"}
 SP_EXEMPT_USES = {"toilet", "bath", "stair", "ps", "ds", "eps", "machine", "outdoor"}
 # 配管口径とヘッド個数（閉鎖型, 慣用表 / 給排水設計実務の知識 表7・7）★
 SP_PIPE = [(25, 2), (32, 3), (40, 5), (50, 10), (65, 20), (80, 40), (100, 9999)]

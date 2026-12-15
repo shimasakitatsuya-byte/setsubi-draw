@@ -1,5 +1,6 @@
 """成果物の出力: 設備図DXF / プレビューPNG / 設計計算書(Markdown)。"""
 from __future__ import annotations
+import os
 import math
 
 from . import rules, sizing
@@ -125,7 +126,7 @@ def write_dxf(res: Result, out_path: str, systems=None):
     for p, syss in res.sources.items():
         if p is None:
             continue
-        name = "屋外機" if syss == ["屋外機"] else "立管(" + "/".join(syss) + ")"
+        name = syss[0] if syss in (["屋外機"], ["屋外桝"]) else "立管(" + "/".join(syss) + ")"
         msp.add_circle(p, 250, dxfattribs={"layer": "M-機器"})
         msp.add_text(name, dxfattribs={**txt, "layer": "M-機器", "height": 180}).set_placement((p[0] + 300, p[1] + 300))
     # 室情報
@@ -187,7 +188,7 @@ def write_png(res: Result, out_path: str, systems=None, title=""):
                 mk = {"SP": "o", "OA": "s", "EA": "x", "FH": "D", "SE": "s"}.get(s, ".")
                 ax.plot(t.x, t.y, marker=mk, color=color[s], ms=4, mfc="none")
     for p, syss in res.sources.items():
-        name = "屋外機" if syss == ["屋外機"] else "立管(" + "/".join(syss) + ")"
+        name = syss[0] if syss in (["屋外機"], ["屋外桝"]) else "立管(" + "/".join(syss) + ")"
         if p:
             ax.plot(*p, marker="*", color="k", ms=10)
             ax.text(p[0] + 300, p[1] + 300, name, fontsize=6)
@@ -300,6 +301,13 @@ def write_building_report(B, out_path: str):
         L += ["## 追加ルール（条例・行政指導・施主標準・令32条特例）", ""]
         L += [f"- {r.get('key')}: {'必要' if r.get('required', True) else '不要'} … {r.get('basis', '')}" for r in c.local_rules]
         L += [""]
+    ks = [k for r in B.floors for k in r.kitchens]
+    if ks:
+        L += ["## 厨房図からの読取り（給水・給湯・排水の接続点）", "",
+              "| 図面 | 頁 | 室 | 給水 | 給湯 | 排水 | うち間接排水 | 引出線なし | 回転 | 一致度 |", "|---|---|---|---|---|---|---|---|---|---|"]
+        L += [f"| {os.path.basename(k['path'])} | {k['page']} | {k['room']} | {k['n']['CW']} | {k['n']['HW']} | {k['n']['D']} | "
+              f"{k['indirect']} | {k['no_leader']} | {k['rotation']}° | {k['score']} |" for k in ks]
+        L += ["", "> 接続口径から負荷単位を換算しています（rules.KITCHEN_FU_BY_SIZE ほか★）。引出線が追えなかった注記は文字位置で代用しています。", ""]
     L += ["## 立管サイズ（上階からの累計）", ""]
     if B.risers:
         keys = list(dict.fromkeys(k for r in B.risers for k in r))
