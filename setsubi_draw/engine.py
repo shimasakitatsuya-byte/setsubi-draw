@@ -96,9 +96,15 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
     if off:
         io_input.translate(plan, off[0], off[1])
     # JWW（CADの室名文字がある図面）では、名前のない領域（外周の庇・寸法の囲み等）を主用途の室とみなさない
-    analyze.detect_rooms(plan, default_use=None if plan.source_type == "jww"
-                         else MAIN_USE.get(cond.fire_use))
+    # 冷蔵庫の両引き戸（有効2m＋枠）を開口として閉じられるよう、CAD図面では開口幅の上限を広げる
+    is_cad = plan.source_type == "jww"
+    analyze.detect_rooms(plan, default_use=None if is_cad else MAIN_USE.get(cond.fire_use),
+                         door_max=2400.0 if is_cad else 2100.0)
     plan.ps_hints = list(getattr(cond, "_ps_hints", []))
+    finish_notes = []
+    if getattr(cond, "_finish", None) is not None:
+        from . import finish_table
+        finish_notes = finish_table.apply(plan, cond._finish, floor.level)
     floor_area = sum(r.area_m2 for r in plan.rooms)
     if not cond.total_area:
         cond.total_area = floor_area * max(1, cond.total_floors)
@@ -107,6 +113,7 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
     opt = design.Options.from_conditions(cond, judg)
     designs, terms = design.design_rooms(plan, opt)
     R = Result(plan, designs, floor, judg)
+    R.warnings += finish_notes
     for ksh in cond.kitchen_sheets:
         if ksh.get("level", floor.level) == floor.level:
             _add_kitchen(R, plan, ksh, terms, opt)
@@ -366,12 +373,37 @@ def _check_section(R: Result, cond: BuildingConditions, floor: FloorInfo, drain_
         f"梁せい {cond.beam_depth:.2f}m（スラブ上端から）→ 梁下有効 {under_beam*1000:.0f}mm",
         "梁の位置: " + ("DXFの梁レイヤから取得" if R.plan.beam_lines else "梁レイヤなし（交差判定は行わず、梁下有効高さで一律チェック）"),
     ]
+    # 内部仕上表の天井高が室ごとに分かる場合は、その室の天井高で天井内の高さを求める
+    rooms_h = [r for r in R.plan.rooms if r.ceiling_h or r.direct_ceiling]
+    if rooms_h:
+        hs = sorted({r.ceiling_h for r in rooms_h if r.ceiling_h})
+        R.section_summary.append(
+            f"室ごとの天井高（内部仕上表等）: {len(rooms_h)}室、CH {hs[0]:.2f}〜{hs[-1]:.2f}m" if hs else "室ごとの天井高: 直天のみ")
+        nd = [r.name for r in rooms_h if r.direct_ceiling]
+        if nd:
+            R.section_summary.append("直天（天井なし）の室: " + "・".join(nd) + " → 露出配管・ダクト（天井内の高さ制限なし、梁下で納める）")
+    from shapely.geometry import Point as _P
+
+    def _room_at(x, y):
+        for r in rooms_h:
+            if r.poly.contains(_P(x, y)):
+                return r
+        return None
+
     beams = R.plan.beam_lines
     for s in DUCT_SYSTEMS:
         for rt in R.routes.get(s, []):
             for a, b, lab in rt.segments:
                 h = _duct_h_mm(lab) / 1000 + (rules.INSULATION if s != "SE" else 0)
                 mid = ((a[0] + b[0]) / 2, (a[1] + b[1]) / 2)
+                rm = _room_at(*mid)
+                if rm is not None:
+                    ch = 0.0 if rm.direct_ceiling else rm.ceiling_h
+                    plenum = H - ch - cond.slab_t - (0 if rm.direct_ceiling else rules.CEILING_BOARD)
+                    under_beam = H - ch - cond.beam_depth - (0 if rm.direct_ceiling else rules.CEILING_BOARD)
+                else:
+                    plenum = H - cond.ceiling_h - cond.slab_t - rules.CEILING_BOARD
+                    under_beam = H - cond.ceiling_h - cond.beam_depth - rules.CEILING_BOARD
                 if h > plenum:
                     R.section.append(SectionIssue(s, *mid,
                         f"{lab}: 高さ{h*1000:.0f}mm > 天井内有効{plenum*1000:.0f}mm（扁平化または経路変更が必要）"))
@@ -503,6 +535,15 @@ def run_building(cond: BuildingConditions, res: float = 200.0, **load_kw) -> Bui
     align_notes = _align_floors(floors, load_kw)
     if cond.law_checklist:
         align_notes += _read_checklist(cond)
+    cond._finish = None
+    if cond.finish_table:
+        from . import finish_table
+        try:
+            cond._finish = finish_table.read(cond.finish_table)
+            align_notes.append(f"内部仕上表: {len(cond._finish.rows)}室の天井高を読み取りました"
+                               f"（直天 {sum(r.direct for r in cond._finish.rows)}室）")
+        except Exception as ex:
+            align_notes.append(f"内部仕上表を読めませんでした: {ex}")
     if not cond.total_area:
         # 延べ面積の推定には全階の床面積が必要なので、先に室認識だけ行う
         tot = 0

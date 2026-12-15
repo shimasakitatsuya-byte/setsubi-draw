@@ -114,7 +114,7 @@ def _is_name(t: str) -> bool:
     return bool(re.search(r"[\u3040-\u30ff\u4e00-\u9fff]", t)) and len(t) <= 15
 
 
-REPEATABLE_USES = {"ps", "ds", "eps", "toilet", "stair", "storage"}
+REPEATABLE_USES = {"ps", "ds", "eps", "toilet", "stair", "storage", "corridor"}
 
 
 def _norm_label(t: str) -> str:
@@ -145,14 +145,135 @@ def _merge_islands(rooms, wall_half):
     return rooms
 
 
+def _split_region(poly, walls, labels, wall_half, max_ext=12000.0, aux=()):
+    """複数の室名を含む領域を、途中で終わっている壁（扉脇・袖壁）を延長して分割する。
+
+    labels: [(Point, 室名)]。aux: 壁レイヤ以外にある壁らしい線（2本線の長い直線）で、これも区切りに使う。
+    戻り値: [(Polygon, [室名…])]
+    室名のない小片は、隣接する通路（なければ境界の長い隣）に統合する。
+    """
+    import math
+    from shapely.strtree import STRtree
+    aux = [a for a in aux if a.intersects(poly)]
+    near = [w for w in list(walls) + aux if w.intersects(poly.buffer(500))]
+    if not near:
+        return [(poly, [t for _, t in labels])]
+    tree = STRtree(near)
+    zone = poly.buffer(wall_half * 3)
+    exts = []
+    def _paired(w):
+        # 壁は2本線（壁厚分離れた平行線）で描かれる。扉の軌跡・建具の線（1本線）は延長しない
+        (x1, y1), (x2, y2) = w.coords[0], w.coords[-1]
+        L = w.length
+        ux, uy = (x2 - x1) / L, (y2 - y1) / L
+        for i in tree.query(w.buffer(450)):
+            o = near[i]
+            if o is w or o.length < 300:
+                continue
+            (a1, b1), (a2, b2) = o.coords[0], o.coords[-1]
+            vx, vy = (a2 - a1) / o.length, (b2 - b1) / o.length
+            if abs(ux * vy - uy * vx) < 0.02 and 50 < o.distance(w) < 450:
+                return True
+        return False
+
+    for w in near:
+        cs = list(w.coords)
+        if w.length < 300:
+            continue
+        (x1, y1), (x2, y2) = cs[0], cs[-1]
+        axis = min(abs(x1 - x2), abs(y1 - y2)) < 0.02 * w.length
+        if not (_paired(w) or (axis and w.length >= 1500)):   # 1本線の壁は水平・垂直で長いものだけ
+            continue
+        for p, q in ((cs[-1], cs[-2]), (cs[0], cs[1])):
+            P = Point(p)
+            if not zone.contains(P):
+                continue
+            def _blocks(o):
+                # 小口（壁厚の短い線）や、端点が途中に当たる短い袖壁・柱型（≦1.6m）だけにつながる端は開口の縁
+                if o.length <= 400:
+                    return False
+                if o.length <= 1600 and min(Point(o.coords[0]).distance(P), Point(o.coords[-1]).distance(P)) > 200:
+                    return False
+                return True
+            touching = [near[i] for i in tree.query(P.buffer(30)) if near[i] is not w and near[i].distance(P) < 30
+                        and _blocks(near[i])]
+            if touching:
+                continue        # 他の壁につながっている端点は延長しない
+            L = math.dist(p, w.coords[0] if p == cs[-1] else w.coords[-1])
+            if L < 300:
+                continue        # 扉記号の小さな線・目地は延長しない
+            L = math.dist(p, q)
+            d = ((p[0] - q[0]) / L, (p[1] - q[1]) / L)
+            far = (p[0] + d[0] * max_ext, p[1] + d[1] * max_ext)
+            ray = LineString([p, far])
+            best = None
+            for i in tree.query(ray):
+                o = near[i]
+                if o is w or o.length < 300:     # 扉記号の小さな線では止めない
+                    continue
+                x = ray.intersection(o)
+                if x.is_empty:
+                    continue
+                dist = P.distance(x)
+                if dist > 30 and (best is None or dist < best):
+                    best = dist
+            if best is None:
+                continue
+            exts.append(LineString([p, (p[0] + d[0] * best, p[1] + d[1] * best)]))
+    exts += aux
+    if not exts:
+        return [(poly, [t for _, t in labels])]
+    cut = unary_union([e.buffer(wall_half, cap_style=2) for e in exts])
+    rest = poly.difference(cut)
+    pieces = [g for g in (rest.geoms if rest.geom_type == "MultiPolygon" else [rest]) if g.area > 3e5]
+    items = [[g, [t for pt, t in labels if g.contains(pt)]] for g in pieces]
+    # 室名のない小片を統合
+    changed = True
+    while changed:
+        changed = False
+        for it in sorted(items, key=lambda it: it[0].area):
+            if it[1]:
+                continue
+            ring = it[0].buffer(wall_half * 2 + 50)
+            nb = [o for o in items if o is not it and o[0].intersects(ring)]
+            if not nb:
+                continue
+            cor = [o for o in nb if any(classify_use(t) == "corridor" for t in o[1])]
+            tgt = max(cor or nb, key=lambda o: o[0].intersection(ring).area)
+            u = unary_union([tgt[0], it[0], ring.intersection(poly).intersection(
+                tgt[0].buffer(wall_half * 2 + 50))])
+            u = u.buffer(wall_half + 5, join_style=2).buffer(-(wall_half + 5), join_style=2).intersection(poly)
+            u = _largest_poly(u)
+            if u is None:
+                continue
+            tgt[0] = u
+            items.remove(it)
+            changed = True
+            break
+    return [(g, t) for g, t in items]
+
+
+def _largest_poly(g):
+    """任意のジオメトリから最大のポリゴンを取り出す（なければ None）。"""
+    if g is None or g.is_empty:
+        return None
+    if g.geom_type == "Polygon":
+        return g
+    ps = [p for p in getattr(g, "geoms", []) if p.geom_type in ("Polygon", "MultiPolygon")]
+    ps = [q for p in ps for q in (p.geoms if p.geom_type == "MultiPolygon" else [p])]
+    return max(ps, key=lambda p: p.area) if ps else None
+
+
 def detect_rooms(plan: Plan, wall_half: float = 60.0, gap_close: float = 150.0,
                  min_room_m2: float = 0.5, outline_close: float = 3000.0,
-                 default_use: tuple | None = None, door_max: float = 2100.0) -> Plan:
+                 default_use: tuple | None = None, door_max: float = 2100.0,
+                 split_merged: bool | None = None) -> Plan:
     """壁線から室を抽出する。扉開口は小口/端点の対応で閉じ、窓など外壁の開口は
     建物外形（大きなクロージング）で閉じる。"""
     if not plan.walls:
         raise ValueError("壁線が見つかりません。--wall-layers で壁レイヤを指定してください。")
-    plan.walls = _drop_islands(plan.walls)
+    if not getattr(plan, "walls_by_layer", False):   # 壁レイヤが明示された図面では独立した間仕切り（冷蔵庫パネル等）も壁
+        plan.walls = _drop_islands(plan.walls)
     bridges = _bridge_openings(plan.walls, max_gap=door_max)
     lines = plan.walls + bridges + list(plan.fire_lines)   # 防火区画線も壁として扱う
     wall_u = unary_union([w.buffer(wall_half, cap_style=2) for w in lines])
@@ -187,6 +308,22 @@ def detect_rooms(plan: Plan, wall_half: float = 60.0, gap_close: float = 150.0,
     # （PS・便所・階段など、複数あって当然の室は除く）
     cnt = Counter(_norm_label(tx.text) for tx in plan.texts)
     signs = {k for k, n in cnt.items() if n >= 3 and classify_use(k) not in REPEATABLE_USES}
+    # 壁の欠落で複数の室（例: 通路と冷蔵庫）がつながった領域を、途中で終わる壁の延長で分割する
+    if split_merged is None:
+        split_merged = default_use is None      # CAD図面（室名文字が信頼できる）では分割する
+    if split_merged:
+        labs = [(Point(tx.x, tx.y), tx.text) for tx in plan.texts
+                if _is_name(tx.text) and _norm_label(tx.text) not in signs and classify_use(tx.text) != "unknown"]
+        out = []
+        for r in rooms:
+            inl = [(pt, t) for pt, t in labs if r.poly.contains(pt)]
+            if r.area_m2 >= 50 and len({t for _, t in inl}) >= 2:
+                for g, _ in _split_region(r.poly, lines, inl, wall_half,
+                                            aux=getattr(plan, "aux_walls", [])):
+                    out.append(Room(id=0, poly=g))
+            else:
+                out.append(r)
+        rooms = out
     for r in rooms:
         inside = [tx.text for tx in plan.texts if r.poly.contains(Point(tx.x, tx.y))
                   and _norm_label(tx.text) not in signs]

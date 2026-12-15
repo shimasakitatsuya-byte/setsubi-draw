@@ -71,6 +71,7 @@ class BuildingConditions:
     # 厨房機器メーカーの給排水設備図（接続点を読み取り、平面図に自動で位置合わせする）
     #   {"path": "惣菜.pdf", "page": 5, "scale": 50, "room": "惣菜作業室"}  page省略時は自動検出
     kitchen_sheets: list = field(default_factory=list)
+    finish_table: str = ""              # 内部仕上表（JWW/DXF/PDF）: 室ごとの天井高・備考（集水桝等）
     law_checklist: str = ""             # 法規チェックリスト（JWW/DXF）: 排煙・換気の方針を読み取る
     spec_pdf: str = ""                  # 特記仕様書PDF（指定すると設備の有無を自動で読み取る）
     spec_pages: list = field(default_factory=list)

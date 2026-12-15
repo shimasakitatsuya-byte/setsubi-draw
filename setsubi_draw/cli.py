@@ -27,6 +27,8 @@ def main(argv=None):
     ap.add_argument("--spec-pages", type=int, nargs="*", help="特記仕様書のページ番号（1始まり）")
     ap.add_argument("--kitchen", nargs=2, action="append", metavar=("PDF", "室名"),
                     help="厨房機器の給排水設備図と平面図上の室名（複数指定可。ページは自動検出、縮尺1/50）")
+    ap.add_argument("--finish", help="内部仕上表（JWW/DXF/PDF）: 室ごとの天井高を読み取る")
+    ap.add_argument("--law", help="法規チェックリスト（JWW/DXF）: 排煙・換気の方針を読み取る")
     ap.add_argument("--page", type=int, default=1, help="平面図PDFのページ番号（1始まり）")
     ap.add_argument("--grid", type=float, default=200, help="ルーティング格子 [mm]")
     a = ap.parse_args(argv)
@@ -49,6 +51,10 @@ def main(argv=None):
         cond.spec_pages = a.spec_pages or []
     for pdf, room in a.kitchen or []:
         cond.kitchen_sheets.append(dict(path=pdf, room=room))
+    if a.finish:
+        cond.finish_table = a.finish
+    if a.law:
+        cond.law_checklist = a.law
     if not any(f.path for f in cond.floors):
         ap.error("平面図を指定してください")
     t0 = time.time()

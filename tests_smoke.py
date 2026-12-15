@@ -31,4 +31,16 @@ assert any(f.endswith("系統図.dxf") for f in files)
 
 # 用途判定: (15)項は(1)項として扱わない
 assert requirements._in("15", "1") is False and requirements._in("1イ", "1") is True
+
+# 内部仕上表: 見出し「室名」「天井高」「備考」の列から室ごとの天井高を読む
+from setsubi_draw import finish_table
+T = [(-289, 256, "室名"), (82, 256, "天井高"), (189, 256, "備考"), (-326, 247, "１階"),
+     (-311, 247, "冷蔵庫１"), (-247, 247, "既存(床)"), (84, 247, "3.00"), (189, 247, "集水桝設置"),
+     (-311, 239, "機械室"), (-247, 239, "既存"), (84, 239, "直天"), (189, 239, "既存排水ピットあり"),
+     (-311, 231, "ＷＣ（男）"), (-247, 231, "既存"), (84, 231, "2.40"),
+     (-326, 223, "２階"), (-311, 223, "通路１"), (-247, 223, "既存"), (84, 223, "2.70")]
+ft = finish_table.parse_texts(T)
+assert ft.lookup("冷蔵庫1", 1).ceiling_h == 3.0 and ft.lookup("冷蔵庫1", 1).note == "集水桝設置"
+assert ft.lookup("機械室", 1).direct and ft.lookup("WC男", 1).ceiling_h == 2.4
+assert ft.lookup("通路1", 2).ceiling_h == 2.7 and ft.lookup("通路1", 2).floor == 2
 print("OK")

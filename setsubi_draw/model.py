@@ -26,7 +26,9 @@ class Room:
     name: str = ""
     use: str = "unknown"      # rules.ROOM_USES のキー
     fixtures: list = field(default_factory=list)
-    ceiling_h: float | None = None    # 図面の CH 記入があれば [m]
+    ceiling_h: float | None = None    # 図面の CH 記入または内部仕上表の天井高 [m]
+    direct_ceiling: bool = False      # 直天（天井なし・スラブ現し）
+    finish_note: str = ""             # 内部仕上表の備考（例: 集水桝設置）
     merged_names: list = field(default_factory=list)   # 壁の欠落で統合された室の名前
 
     @property

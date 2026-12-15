@@ -43,6 +43,8 @@ pdf_page = c2.number_input("PDFの平面図のページ番号（1始まり）", 
 spec_file = st.file_uploader("特記仕様書（PDF・任意）: ●印の設備工事・延床面積・構造を自動で読み取ります", type=["pdf"])
 spec_pages = st.text_input("特記仕様書のページ（例: 1 または 1,2）", value="1")
 law_file = st.file_uploader("法規チェックリスト（JWW/DXF・任意）: 排煙・換気の方針を読み取ります", type=["jww", "dxf"])
+finish_file = st.file_uploader("内部仕上表（JWW/DXF/PDF・任意）: 室ごとの天井高・直天・備考（集水桝等）を読み取ります",
+                               type=["jww", "dxf", "pdf"])
 kitchen_files = st.file_uploader("厨房機器の給排水設備図（PDF・任意・複数可）: 接続点を読み取り、平面図に自動で位置合わせして配管します",
                                  type=["pdf"], accept_multiple_files=True)
 kitchen_rows = []
@@ -165,6 +167,11 @@ if st.button("自動作図を実行", type="primary", disabled=not floors):
         with open(lp, "wb") as w:
             w.write(law_file.getbuffer())
         cond.law_checklist = lp
+    if finish_file:
+        fp = os.path.join(work, "finish_" + finish_file.name)
+        with open(fp, "wb") as w:
+            w.write(finish_file.getbuffer())
+        cond.finish_table = fp
     for f, room, kpage, kscale in kitchen_rows:
         kp = os.path.join(work, "kitchen_" + f.name)
         with open(kp, "wb") as w:

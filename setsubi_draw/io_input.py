@@ -189,8 +189,10 @@ def load_pdf(path: str, scale: float = 100.0, page: int = 0, min_width: float = 
     # 建物本体の抽出: 壁線を 1.5m 太らせて連結したかたまりのうち、最大のものだけを残す
     if walls:
         blobs = unary_union([w.buffer(1500) for w in walls])
+        blobs_main = blobs
         if blobs.geom_type == "MultiPolygon":
             main = max(blobs.geoms, key=lambda g: g.area)
+            blobs_main = main
             walls = [w for w in walls if main.contains(w)]
             box_ = main.buffer(3000)
             raw = [w for w in raw if box_.intersects(w)]
@@ -261,6 +263,7 @@ def load_jww(path: str, wall_layers: list[str] | None = None) -> Plan:
             beams.append(ls)
         elif is_wall(e):
             walls.append(ls)
+    walls_by_layer = bool(walls)
     if not walls and not wall_layers:
         # レイヤ名がない図面: 通り芯・図枠のような「図面全体に渡る長い線」が主のレイヤを除き、残りを壁候補とする
         from collections import defaultdict
@@ -278,6 +281,7 @@ def load_jww(path: str, wall_layers: list[str] | None = None) -> Plan:
         for k, v in by.items():
             walls.extend(l for l in v if l.length <= 0.8 * span)   # 図枠・通り芯のような長い線を除く
     # 建物本体の抽出: 壁線のかたまりのうち最大のものだけを残す（図枠・表題欄・凡例を除外）
+    blobs_main = None
     if walls:
         from shapely.ops import unary_union
         blobs = unary_union([w.buffer(1500) for w in walls])
@@ -299,10 +303,35 @@ def load_jww(path: str, wall_layers: list[str] | None = None) -> Plan:
         kind = classify_fixture(tx.text, is_text=True)
         if kind and len(tx.text) <= 6:
             fixtures.append(FixtureInsert(kind, tx.x, tx.y, "text:" + tx.text))
+    # 壁レイヤ以外に描かれた壁（例: 作図用レイヤに残った間仕切り）: 2本線の長い水平・垂直線だけを拾う
+    aux = []
+    if walls_by_layer:
+        skip = ["機器", "什器", "備品", "寸法", "通り芯", "図面枠", "外構", "道路", "境界", "文字", "設備", "排気", "消火"]
+        cand = []
+        for e in jr.entities_mm(doc):
+            if e.kind != "line" or e.style in (5, 6, 7, 8) or is_wall(e) or _match(lname(e), skip):
+                continue
+            x1, y1, x2, y2 = e.data[:4]
+            L = math.hypot(x2 - x1, y2 - y1)
+            if L >= 3000 and min(abs(x1 - x2), abs(y1 - y2)) < 0.01 * L:
+                cand.append(LineString([(x1, y1), (x2, y2)]))
+        if cand and walls:
+            from shapely.strtree import STRtree
+            tr = STRtree(cand)
+            for i, c in enumerate(cand):
+                for j in tr.query(c.buffer(300)):
+                    o = cand[j]
+                    if j != i and 50 < o.distance(c) <= 300 and o.hausdorff_distance(c) < 600:
+                        aux.append(c)
+                        break
+            if blobs_main is not None:
+                aux = [a for a in aux if blobs_main.contains(a)]
     plan = Plan(walls=walls, texts=texts, fixtures=fixtures, source_path=path, source_type="jww",
                 fire_lines=fire, beam_lines=beams)
     plan.other_texts = other_texts
     plan.has_name_layer = bool(used_name_layers)
+    plan.walls_by_layer = walls_by_layer
+    plan.aux_walls = aux
     try:
         plan.grid = jr.grid_labels(doc)
     except Exception:

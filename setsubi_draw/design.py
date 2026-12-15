@@ -171,6 +171,13 @@ def design_rooms(plan: Plan, opt: Options):
                     terms["DR"].append(Terminal("DR", x + 300, y + 300, room.id, unit, "DR"))
 
         # ---- 衛生器具
+        if "集水桝設置" in room.finish_note and not any(f.kind == "sump" for f in room.fixtures):
+            from .model import FixtureInsert
+            c = room.poly.representative_point()
+            room.fixtures = room.fixtures + [FixtureInsert("sump", c.x, c.y, "内部仕上表: " + room.finish_note)]
+            d.warnings.append("内部仕上表の備考「集水桝設置」により集水桝（床排水）を室の中央付近に仮置きしました。位置は厨房機器配置に合わせて調整してください。")
+        if "既存グリーストラップ" in room.finish_note or "既存排水ピット" in room.finish_note:
+            d.warnings.append(f"内部仕上表の備考: {room.finish_note}（既存設備への接続を確認）")
         need_est = (u == "pantry" and not room.fixtures) or \
             (u == "toilet" and not any(f.kind in ("wc_fv", "wc_tank", "urinal") for f in room.fixtures))
         if need_est:
@@ -184,13 +191,16 @@ def design_rooms(plan: Plan, opt: Options):
             far = None
             for f in room.fixtures:
                 name, fu, dfu, wmin, dmin, hot = rules.FIXTURES[f.kind]
-                terms["CW"].append(Terminal("CW", f.x, f.y, room.id, fu, name, wmin))
+                if fu > 0:
+                    terms["CW"].append(Terminal("CW", f.x, f.y, room.id, fu, name, wmin))
                 if hot and opt.hot_water:
                     terms["HW"].append(Terminal("HW", f.x + 150, f.y, room.id, fu * 0.75, name, 15))
                 terms["D"].append(Terminal("D", f.x, f.y - 150, room.id, dfu, name, dmin))
-                far = f
-            # ループ通気: 室内の最上流器具から通気を取り出す
-            terms["V"].append(Terminal("V", far.x - 150, far.y - 150, room.id, 0, "通気", rules.VENT_MIN))
+                if fu > 0:
+                    far = f
+            # ループ通気: 室内の最上流器具から通気を取り出す（床排水のみの室は不要）
+            if far:
+                terms["V"].append(Terminal("V", far.x - 150, far.y - 150, room.id, 0, "通気", rules.VENT_MIN))
         elif u in ("toilet", "pantry", "kitchen", "bath"):
             d.warnings.append("水回り室ですが衛生器具が図面から検出できません（ブロック名/文字を確認）。")
 
