@@ -42,6 +42,8 @@ class FloorInfo:
     floor_height: float = 4.0  # 階高 [m]
     windowless: bool = False   # 無窓階（消防法施行規則5条の3）
     offset: tuple | None = None  # 図面の平行移動 [mm]（未指定なら通り芯符号で自動）
+    # 室名の補足 [(x, y, 室名)]（図面座標 mm）: 室名が室の外に書かれている図面用
+    label_hints: list = field(default_factory=list)
 
 
 @dataclass

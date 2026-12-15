@@ -98,6 +98,9 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
     # JWW（CADの室名文字がある図面）では、名前のない領域（外周の庇・寸法の囲み等）を主用途の室とみなさない
     # 冷蔵庫の両引き戸（有効2m＋枠）を開口として閉じられるよう、CAD図面では開口幅の上限を広げる
     is_cad = plan.source_type == "jww"
+    from .model import Text
+    for hx, hy, hn in getattr(floor, "label_hints", None) or []:
+        plan.texts.append(Text(float(hx) + (off[0] if off else 0), float(hy) + (off[1] if off else 0), hn))
     analyze.detect_rooms(plan, default_use=None if is_cad else MAIN_USE.get(cond.fire_use),
                          door_max=2400.0 if is_cad else 2100.0)
     if is_cad and MAIN_USE.get(cond.fire_use):
