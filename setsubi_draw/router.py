@@ -39,6 +39,27 @@ class Grid:
             cost[m] = use_cost.get(r.use, 1.6)
             self.room_of[m] = r.id
         self.cost = cost
+        self.occ = np.zeros_like(cost)   # 他系統が使用済みのセル（干渉回避用の追加コスト）
+        # 梁・防火区画の通過セル（横断を減らすためのペナルティ）
+        self.beam = self._line_mask(plan.beam_lines, X, Y)
+        self.fire = self._line_mask(plan.fire_lines, X, Y)
+        self.beam_pen = 0.0
+        self.fire_pen = 0.0
+
+    def _line_mask(self, lines, X, Y):
+        m = np.zeros((self.nx, self.ny), dtype=bool)
+        if lines:
+            from shapely.ops import unary_union as uu
+            g = uu([l.buffer(self.res * 0.5) for l in lines])
+            m = contains_xy(g, X, Y)
+        return m
+
+    def set_penalty(self, beam=0.0, fire=0.0):
+        self.beam_pen, self.fire_pen = beam, fire
+
+    def occupy(self, cells, w=0.6):
+        for c in cells:
+            self.occ[c] += w
 
     def cell(self, x, y):
         i = min(max(int((x - self.x0) / self.res), 0), self.nx - 1)
@@ -58,9 +79,10 @@ class Grid:
         v = self.cost[c]
         if v == OUTSIDE:
             return 1.0 if allow_outside else None
+        extra = self.occ[c] + (self.beam_pen if self.beam[c] else 0) + (self.fire_pen if self.fire[c] else 0)
         if v == WALL:
-            return 25.0      # 壁貫通
-        return v
+            return 25.0 + extra      # 壁貫通
+        return v + extra
 
 
 def shortest(grid: Grid, start, targets: set, turn_pen=4.0, allow_outside_targets=True):
@@ -172,3 +194,16 @@ def segments(grid: Grid, parent: dict, label_of):
             b = nxt[0][1]
         merged.append((grid.xy(a), grid.xy(b), lab))
     return merged
+
+
+def path_lengths(grid: Grid, parent: dict, cells):
+    """各末端から起点までの配管長 [mm]"""
+    out = []
+    for c in cells:
+        n, x, seen = 0, c, set()
+        while x in parent and x not in seen:
+            seen.add(x)
+            x = parent[x]
+            n += 1
+        out.append(n * grid.res)
+    return out

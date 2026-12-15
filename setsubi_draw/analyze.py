@@ -1,5 +1,6 @@
 """平面図の解析: 壁線 → 室ポリゴン、室名 → 用途、器具 → 室への割当て。"""
 from __future__ import annotations
+import re
 
 from shapely.geometry import Point, Polygon, LineString
 from shapely.ops import unary_union
@@ -124,6 +125,10 @@ def detect_rooms(plan: Plan, wall_half: float = 60.0, gap_close: float = 150.0,
     for r in rooms:
         inside = [tx.text for tx in plan.texts if r.poly.contains(Point(tx.x, tx.y))]
         known = [(t, classify_use(t)) for t in inside if classify_use(t) != "unknown"]
+        for t in inside:   # 天井高の記入（例: "CH=2,700" "CH2700"）
+            m = re.search(r"CH\s*[=＝:]?\s*([\d,]{3,6})", t.upper())
+            if m:
+                r.ceiling_h = float(m.group(1).replace(",", "")) / 1000
         if known:
             r.name, r.use = known[0]
         elif inside:

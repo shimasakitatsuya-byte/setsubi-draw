@@ -493,7 +493,7 @@ $SKPOLY
   9
 $TDCREATE
  40
-2461390.028900463
+2461390.038900463
   9
 $TDUCREATE
  40
@@ -501,7 +501,7 @@ $TDUCREATE
   9
 $TDUPDATE
  40
-2461390.028900463
+2461390.038900463
   9
 $TDUUPDATE
  40
@@ -553,7 +553,7 @@ $SPLINESEGS
   9
 $HANDSEED
   5
-110
+116
   9
 $SURFTAB1
  70
@@ -933,11 +933,11 @@ $PSTYLEMODE
   9
 $FINGERPRINTGUID
   2
-{DB1A1B9C-6ABB-43CB-8B78-A9135AEC1A0E}
+{56D71D1D-C71E-4454-BB50-188CF57B3642}
   9
 $VERSIONGUID
   2
-{2D2E75FC-C065-4F2B-8F7F-BFA15B759939}
+{D3F93BB7-793C-4735-A469-6612740CF5EA}
   9
 $EXTNAMES
 290
@@ -1327,9 +1327,9 @@ ISM
   0
 CLASS
   1
-ACDBPLACEHOLDER
+LAYOUT
   2
-AcDbPlaceHolder
+AcDbLayout
   3
 ObjectDBX Classes
  90
@@ -1343,9 +1343,9 @@ ObjectDBX Classes
   0
 CLASS
   1
-LAYOUT
+ACDBPLACEHOLDER
   2
-AcDbLayout
+AcDbPlaceHolder
   3
 ObjectDBX Classes
  90
@@ -2237,7 +2237,7 @@ LAYER
 100
 AcDbSymbolTable
  70
-6
+8
   0
 LAYER
   5
@@ -2378,6 +2378,54 @@ A-衛生器具
 5
   6
 Continuous
+370
+-3
+390
+13
+347
+21
+  0
+LAYER
+  5
+10D
+330
+1
+100
+AcDbSymbolTableRecord
+100
+AcDbLayerTableRecord
+  2
+A-防火区画
+ 70
+0
+ 62
+1
+  6
+Continuous
+370
+-3
+390
+13
+347
+21
+  0
+LAYER
+  5
+10E
+330
+1
+100
+AcDbSymbolTableRecord
+100
+AcDbLayerTableRecord
+  2
+S-梁
+ 70
+0
+ 62
+8
+  6
+DASHED
 370
 -3
 390
@@ -3185,7 +3233,7 @@ ACAD
   0
 APPID
   5
-10D
+113
 330
 3
 100
@@ -3199,7 +3247,7 @@ HATCHBACKGROUNDCOLOR
   0
 APPID
   5
-10E
+114
 330
 3
 100
@@ -8035,6 +8083,102 @@ AcDbBlockReference
  30
 0.0
   0
+LWPOLYLINE
+  5
+10F
+330
+17
+100
+AcDbEntity
+  8
+A-防火区画
+100
+AcDbPolyline
+ 90
+2
+ 70
+0
+ 10
+12000.0
+ 20
+9000.0
+ 10
+12000.0
+ 20
+15000.0
+  0
+LINE
+  5
+110
+330
+17
+100
+AcDbEntity
+  8
+S-梁
+100
+AcDbLine
+ 10
+8000.0
+ 20
+0.0
+ 30
+0.0
+ 11
+8000.0
+ 21
+15000.0
+ 31
+0.0
+  0
+LINE
+  5
+111
+330
+17
+100
+AcDbEntity
+  8
+S-梁
+100
+AcDbLine
+ 10
+16000.0
+ 20
+0.0
+ 30
+0.0
+ 11
+16000.0
+ 21
+15000.0
+ 31
+0.0
+  0
+LINE
+  5
+112
+330
+17
+100
+AcDbEntity
+  8
+S-梁
+100
+AcDbLine
+ 10
+0.0
+ 20
+8000.0
+ 30
+0.0
+ 11
+24000.0
+ 21
+8000.0
+ 31
+0.0
+  0
 ENDSEC
   0
 SECTION
@@ -9125,7 +9269,7 @@ CREATED_BY_EZDXF
   3
 WRITTEN_BY_EZDXF
 350
-10F
+115
   0
 DICTIONARYVAR
   5
@@ -9137,7 +9281,7 @@ DictionaryVariables
 280
 0
   1
-1.4.5 @ 2026-12-15T00:41:37.938983+00:00
+1.4.5 @ 2026-12-15T00:56:01.775447+00:00
   0
 VISUALSTYLE
   5
@@ -15691,7 +15835,7 @@ strokes_ogs.tif
   0
 DICTIONARYVAR
   5
-10F
+115
 330
 2D
 100
@@ -15699,7 +15843,7 @@ DictionaryVariables
 280
 0
   1
-1.4.5 @ 2026-12-15T00:41:37.943972+00:00
+1.4.5 @ 2026-12-15T00:56:01.779907+00:00
   0
 ENDSEC
   0

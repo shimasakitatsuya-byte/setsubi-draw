@@ -1,0 +1,87 @@
+"""建物条件（入力画面・JSONファイルで指定する項目）。"""
+from __future__ import annotations
+import json
+from dataclasses import dataclass, field, asdict
+
+# 消防法施行令 別表第一 の主な項（入力画面の選択肢）
+FIRE_USES = {
+    "1イ": "劇場・映画館・演芸場・観覧場",
+    "1ロ": "公会堂・集会場",
+    "2イ": "キャバレー・ナイトクラブ等",
+    "3ロ": "飲食店",
+    "4": "百貨店・マーケット・物品販売店舗・展示場",
+    "5イ": "旅館・ホテル・宿泊所",
+    "5ロ": "寄宿舎・下宿・共同住宅",
+    "6イ": "病院・診療所・助産所",
+    "6ロ": "老人短期入所施設・特別養護老人ホーム等",
+    "6ハ": "老人デイサービス・保育所等",
+    "7": "学校",
+    "8": "図書館・博物館・美術館",
+    "9イ": "公衆浴場（蒸気浴場・熱気浴場等）",
+    "10": "車両の停車場・船舶航空機の発着場",
+    "11": "神社・寺院・教会",
+    "12イ": "工場・作業場",
+    "13イ": "自動車車庫・駐車場",
+    "14": "倉庫",
+    "15": "事務所等（前各項に該当しない事業場）",
+    "16イ": "複合用途（特定用途を含む）",
+    "16ロ": "複合用途（特定用途を含まない）",
+}
+# 建築基準法 別表第一 の特殊建築物に当たる項（令20条の2の N≦3 の判定用）
+SPECIAL_BUILDING_USES = {"1イ", "1ロ", "2イ", "3ロ", "4", "5イ", "5ロ", "6イ", "6ロ", "6ハ", "7", "8",
+                         "9イ", "13イ", "14", "16イ"}
+# 消防法上の特定防火対象物
+SPECIFIC_USES = {"1イ", "1ロ", "2イ", "3ロ", "4", "5イ", "6イ", "6ロ", "6ハ", "9イ", "16イ"}
+
+
+@dataclass
+class FloorInfo:
+    name: str = "1F"           # 階名
+    level: int = 1             # 階（地下は負: B1=-1）
+    path: str = ""             # 平面図ファイル
+    floor_height: float = 4.0  # 階高 [m]
+    windowless: bool = False   # 無窓階（消防法施行規則5条の3）
+
+
+@dataclass
+class BuildingConditions:
+    fire_use: str = "15"                 # 消防法施行令別表第一の項
+    total_area: float = 0.0              # 延べ面積 [m2]（0なら平面図×階数で推定）
+    floors_above: int = 1                # 地上階数
+    floors_below: int = 0                # 地下階数
+    height_m: float = 0.0                # 建物高さ [m]
+    structure: str = "fireproof"         # fireproof(耐火) / quasi(準耐火) / other
+    interior_finish: bool = True         # 内装を難燃材料以上で仕上げ（令11条2項の倍読み）
+    hs_sprinkler: bool = False           # 高感度型ヘッド（r=2.6m）
+    ceiling_h: float = 2.7               # 天井高 [m]
+    slab_t: float = 0.15                 # スラブ厚 [m]
+    beam_depth: float = 0.7              # 大梁せい [m]（スラブ上端から）
+    smoke_natural: bool = False          # 自然排煙が可能（開放可能部分≧床面積1/50）
+    kitchen_kw: float = 20.0             # 厨房の火気使用量 [kW]
+    hood_coef: int = 40                  # 40KQ(フードなし)/30KQ(I型)/20KQ(II型)
+    hot_water: str = "auto"              # auto / central / local / none
+    outdoor_unit_xy: tuple | None = None  # 屋外機位置 [mm]（未指定なら外壁上に自動）
+    floors: list = field(default_factory=lambda: [FloorInfo()])
+    force: dict = field(default_factory=dict)   # 判定の上書き {"SP": True, ...}
+
+    @property
+    def special_building(self) -> bool:
+        return self.fire_use in SPECIAL_BUILDING_USES
+
+    @property
+    def total_floors(self) -> int:
+        return self.floors_above + self.floors_below
+
+    def to_json(self, path):
+        d = asdict(self)
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(d, f, ensure_ascii=False, indent=2)
+
+    @classmethod
+    def from_json(cls, path):
+        with open(path, encoding="utf-8") as f:
+            d = json.load(f)
+        floors = [FloorInfo(**x) for x in d.pop("floors", [])] or [FloorInfo()]
+        if d.get("outdoor_unit_xy"):
+            d["outdoor_unit_xy"] = tuple(d["outdoor_unit_xy"])
+        return cls(floors=floors, **d)

@@ -26,7 +26,7 @@ class Room:
     name: str = ""
     use: str = "unknown"      # rules.ROOM_USES のキー
     fixtures: list = field(default_factory=list)
-    ceiling_h: float = 2.7    # m
+    ceiling_h: float | None = None    # 図面の CH 記入があれば [m]
 
     @property
     def area_m2(self) -> float:
@@ -43,6 +43,8 @@ class Plan:
     source_path: str = ""
     source_type: str = "dxf"
     raw_lines: list[LineString] = field(default_factory=list)  # PDF入力時の背景描画用
+    fire_lines: list[LineString] = field(default_factory=list)  # 防火区画線
+    beam_lines: list[LineString] = field(default_factory=list)  # 梁（破線）
 
 
 @dataclass

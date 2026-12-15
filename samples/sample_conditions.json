@@ -1,0 +1,17 @@
+{
+  "fire_use": "15",
+  "total_area": 0,
+  "floors_above": 12,
+  "floors_below": 0,
+  "structure": "fireproof",
+  "interior_finish": true,
+  "ceiling_h": 2.7,
+  "slab_t": 0.15,
+  "beam_depth": 0.8,
+  "smoke_natural": false,
+  "floors": [
+    {"name": "12F", "level": 12, "path": "samples/sample_office.dxf", "floor_height": 3.8},
+    {"name": "11F", "level": 11, "path": "samples/sample_office.dxf", "floor_height": 3.8},
+    {"name": "1F",  "level": 1,  "path": "samples/sample_office.dxf", "floor_height": 4.2}
+  ]
+}

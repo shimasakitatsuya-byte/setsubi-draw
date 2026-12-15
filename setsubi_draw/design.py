@@ -20,6 +20,20 @@ class Options:
     ceiling_h: float = 2.7            # 天井高 [m]
     hot_water: bool = True            # 中央式給湯を作図するか
     drain_for_ac: bool = True         # 空調ドレン管を作図するか
+    hydrant: bool = False             # 屋内消火栓を作図するか
+    hydrant_type: str = "1"           # 1号 / 2号
+    smoke: bool = False               # 機械排煙を作図するか
+    ventilation: bool = True
+    air_conditioning: bool = True
+
+    @classmethod
+    def from_conditions(cls, c, judg):
+        b = "fireproof_hs" if (c.structure == "fireproof" and c.hs_sprinkler) else \
+            "fireproof" if c.structure == "fireproof" else "other"
+        return cls(building=b, sprinkler=judg["SP"].required, special_building=c.special_building,
+                   kitchen_kw=c.kitchen_kw, hood_coef=c.hood_coef, ceiling_h=c.ceiling_h,
+                   hot_water=judg["HW"].required, hydrant=judg["FH"].required, smoke=judg["SE"].required,
+                   ventilation=judg["VENT"].required, air_conditioning=judg["AC"].required)
 
 
 @dataclass
@@ -32,6 +46,7 @@ class RoomDesign:
     cooling_kw: float = 0.0
     indoor_units: list = field(default_factory=list)
     sp_heads: int = 0
+    smoke_m3min: float = 0.0
     warnings: list = field(default_factory=list)
 
 
@@ -86,6 +101,7 @@ def design_rooms(plan: Plan, opt: Options):
     for room in plan.rooms:
         d = RoomDesign(room)
         A = room.area_m2
+        h = room.ceiling_h or opt.ceiling_h
         u = room.use
         if u == "unknown":
             d.warnings.append("室名が判定できません（室名文字を確認）。設備は配置していません。")
@@ -113,6 +129,8 @@ def design_rooms(plan: Plan, opt: Options):
         elif u in rules.HABITABLE:
             d.exhaust_m3h = d.vent_req_m3h   # 第1種換気（全熱交換器）として給排バランス
 
+        if not opt.ventilation:
+            d.vent_req_m3h = d.exhaust_m3h = 0
         if d.vent_req_m3h:
             n_g = max(1, math.ceil(d.vent_req_m3h / rules.TERMINAL_MAX_M3H))
             for (x, y) in _grid_points(room, n_g, 300):
@@ -123,7 +141,7 @@ def design_rooms(plan: Plan, opt: Options):
                 terms["EA"].append(Terminal("EA", x - 400, y, room.id, d.exhaust_m3h / n_g, "EA"))
 
         # ---- 空調（ビル用マルチ）
-        if u in rules.HABITABLE:
+        if u in rules.HABITABLE and opt.air_conditioning:
             kw = A * rules.COOLING_W_PER_M2.get(u, 150) / 1000
             d.cooling_kw = kw
             n = max(1, math.ceil(A / rules.INDOOR_UNIT_MAX_AREA), math.ceil(kw / rules.INDOOR_UNIT_KW[-1]))
@@ -156,5 +174,46 @@ def design_rooms(plan: Plan, opt: Options):
             d.sp_heads = len(pts)
             for (x, y) in pts:
                 terms["SP"].append(Terminal("SP", x, y, room.id, 1, "SPヘッド"))
+        # ---- 排煙（令126条の3: 防煙区画≦500m2、排煙口まで水平距離30m以内）
+        if opt.smoke and u in rules.SMOKE_USES:
+            n_zone = max(1, math.ceil(A / rules.SMOKE_ZONE_MAX))
+            if n_zone > 1:
+                d.warnings.append(f"{A:.0f}m2 > 500m2 のため防煙壁(垂れ壁)で{n_zone}区画に分割が必要。")
+            pts = _sprinkler_points(room, rules.SMOKE_OUTLET_RADIUS * 1000)
+            d.smoke_m3min = A * rules.SMOKE_RATE
+            for (x, y) in pts:
+                terms["SE"].append(Terminal("SE", x + 600, y - 600, room.id, d.smoke_m3min / len(pts), "排煙口"))
         designs.append(d)
+
+    # ---- 屋内消火栓（令11条3項: ホース接続口まで水平距離25m/15m）
+    if opt.hydrant:
+        terms["FH"] = _place_hydrants(plan, rules.FH_RADIUS[opt.hydrant_type] * 1000)
     return designs, terms
+
+
+def _place_hydrants(plan: Plan, r_mm: float):
+    """廊下等の共用部の壁際に、階の全域を半径rで包含するよう貪欲法で配置する。"""
+    floor = unary_union([rm.poly for rm in plan.rooms])
+    cands = []
+    for rm in plan.rooms:
+        if rm.use in ("corridor", "stair") or rm.use == "unknown":
+            b = rm.poly.buffer(-300).exterior if rm.poly.buffer(-300).geom_type == "Polygon" else None
+            if b is None:
+                continue
+            n = max(4, int(b.length / 2000))
+            cands += [(b.interpolate(i / n, normalized=True), rm.id) for i in range(n)]
+    if not cands:
+        cands = [(rm.poly.representative_point(), rm.id) for rm in plan.rooms]
+    # 被覆チェック用サンプル点
+    minx, miny, maxx, maxy = floor.bounds
+    samples = [Point(x, y) for x in range(int(minx), int(maxx), 1000) for y in range(int(miny), int(maxy), 1000)
+               if floor.contains(Point(x, y))]
+    chosen = []
+    while samples:
+        best = max(cands, key=lambda c: sum(1 for s in samples if s.distance(c[0]) <= r_mm))
+        cov = [s for s in samples if s.distance(best[0]) <= r_mm]
+        if not cov:
+            break
+        chosen.append(best)
+        samples = [s for s in samples if s.distance(best[0]) > r_mm]
+    return [Terminal("FH", p.x, p.y, rid, 1, "消火栓") for p, rid in chosen]

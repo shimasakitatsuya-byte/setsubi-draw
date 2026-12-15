@@ -9,6 +9,8 @@ from shapely.geometry import LineString
 from .model import Plan, Text, FixtureInsert
 from . import rules
 
+FIRE_LAYER_HINTS = ["防火区画", "区画", "FIRE", "FP-", "A-FIRE"]
+BEAM_LAYER_HINTS = ["梁", "BEAM", "S-BEAM"]
 WALL_LAYER_HINTS = ["WALL", "壁", "A-WALL", "躯体", "KABE", "柱", "COL"]
 IGNORE_LAYER_HINTS = ["DIM", "寸法", "通り芯", "GRID", "TEXT", "文字", "家具", "FURN", "HATCH"]
 DXF_UNIT_TO_MM = {0: 1.0, 1: 25.4, 2: 304.8, 4: 1.0, 5: 10.0, 6: 1000.0}
@@ -29,8 +31,14 @@ def classify_fixture(name: str, is_text: bool = False) -> str | None:
     return None
 
 
+def _match(layer: str, hints) -> bool:
+    return any(h.upper() in layer.upper() for h in hints)
+
+
 def _is_wall_layer(layer: str, wall_layers: list[str] | None) -> bool:
     L = layer.upper()
+    if _match(layer, FIRE_LAYER_HINTS) or _match(layer, BEAM_LAYER_HINTS):
+        return False
     if wall_layers:
         return any(w.upper() == L or re.fullmatch(w, layer) for w in wall_layers)
     if any(h.upper() in L for h in IGNORE_LAYER_HINTS):
@@ -49,11 +57,20 @@ def load_dxf(path: str, wall_layers: list[str] | None = None) -> Plan:
     # 壁らしいレイヤが存在するなら、そのレイヤのみを壁として扱う
     layers = {e.dxf.layer for e in msp}
     if not wall_layers:
-        hinted = [l for l in layers if any(h.upper() in l.upper() for h in WALL_LAYER_HINTS)]
+        hinted = [l for l in layers if _match(l, WALL_LAYER_HINTS) and not _match(l, FIRE_LAYER_HINTS)
+                  and not _match(l, BEAM_LAYER_HINTS)]
         if hinted:
             wall_layers = hinted
 
-    walls, texts, fixtures = [], [], []
+    walls, texts, fixtures, fire_lines, beam_lines = [], [], [], [], []
+
+    def segs_of(e):
+        try:
+            p = ezpath.make_path(e)
+            pts = [(v.x * k, v.y * k) for v in p.flattening(10)]
+        except Exception:
+            return []
+        return [LineString([a, b]) for a, b in zip(pts, pts[1:]) if math.dist(a, b) > 1]
 
     def add_entity(e, xf=None):
         t = e.dxftype()
@@ -71,19 +88,18 @@ def load_dxf(path: str, wall_layers: list[str] | None = None) -> Plan:
             for ve in e.virtual_entities():
                 add_entity(ve)
             return
+        if t in ("LINE", "LWPOLYLINE", "POLYLINE") and _match(e.dxf.layer, FIRE_LAYER_HINTS):
+            fire_lines.extend(segs_of(e))
+            return
+        if t in ("LINE", "LWPOLYLINE", "POLYLINE") and _match(e.dxf.layer, BEAM_LAYER_HINTS):
+            beam_lines.extend(segs_of(e))
+            return
         if t in ("LINE", "LWPOLYLINE", "POLYLINE", "ARC"):
             if not _is_wall_layer(e.dxf.layer, wall_layers):
                 return
             if t == "ARC":   # 扉の開き勝手は壁ではない
                 return
-            try:
-                p = ezpath.make_path(e)
-                pts = [(v.x * k, v.y * k) for v in p.flattening(10)]
-            except Exception:
-                return
-            for a, b in zip(pts, pts[1:]):
-                if math.dist(a, b) > 1:
-                    walls.append(LineString([a, b]))
+            walls.extend(segs_of(e))
 
     for e in msp:
         add_entity(e)
@@ -94,7 +110,8 @@ def load_dxf(path: str, wall_layers: list[str] | None = None) -> Plan:
         if kind and len(tx.text) <= 6:
             fixtures.append(FixtureInsert(kind, tx.x, tx.y, "text:" + tx.text))
 
-    return Plan(walls=walls, texts=texts, fixtures=fixtures, source_path=path, source_type="dxf")
+    return Plan(walls=walls, texts=texts, fixtures=fixtures, source_path=path, source_type="dxf",
+                fire_lines=fire_lines, beam_lines=beam_lines)
 
 
 def load_pdf(path: str, scale: float = 100.0, page: int = 0, min_width: float = 0.0) -> Plan:

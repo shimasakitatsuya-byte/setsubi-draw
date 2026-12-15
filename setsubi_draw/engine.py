@@ -1,76 +1,172 @@
-"""全体の処理フロー: 読込 → 室解析 → 設計値・機器配置 → ルーティング → サイズ決定。"""
+"""全体の処理フロー。
+
+1フロア: 読込 → 室解析 → 必要設備の自動判定 → 設計値・機器配置 → ルーティング
+          → サイズ決定 → 防火区画貫通の検出 → 断面納まりチェック
+建物全体: 各階を処理 → 立管位置の整合チェック → 系統図（立管サイズ）
+"""
 from __future__ import annotations
+import math
+import re
 from collections import defaultdict
 from dataclasses import dataclass, field
 
-from shapely.geometry import Point
+from shapely.geometry import Point, LineString
 
-from . import io_input, analyze, design, router, sizing, rules
+from . import io_input, analyze, design, router, sizing, rules, requirements
+from .conditions import BuildingConditions, FloorInfo
 from .model import Plan, Route
+
+PIPE_SYSTEMS = ["D", "CW", "HW", "V", "DR", "SP", "FH"]
+DUCT_SYSTEMS = ["SE", "EA", "OA"]
+
+
+@dataclass
+class Penetration:
+    x: float
+    y: float
+    system: str
+    kind: str      # 防火区画 / 竪穴区画
+    treatment: str
+
+
+@dataclass
+class SectionIssue:
+    system: str
+    x: float
+    y: float
+    message: str
 
 
 @dataclass
 class Result:
     plan: Plan
     designs: list
+    floor: FloorInfo = None
+    judgements: dict = field(default_factory=dict)
     routes: dict = field(default_factory=dict)        # system -> list[Route]
     warnings: list = field(default_factory=list)
     sources: dict = field(default_factory=dict)       # (x, y) -> [系統]
+    penetrations: list = field(default_factory=list)
+    section: list = field(default_factory=list)
+    section_summary: list = field(default_factory=list)
+    floor_loads: dict = field(default_factory=dict)   # 立管への負荷 {系統: 値}
+    stack_xy: tuple | None = None
 
 
-def _pick_ps(plan: Plan, terms, warnings, kind="ps"):
-    ps = [r for r in plan.rooms if r.use == kind] or [r for r in plan.rooms if r.use in ("ps", "ds", "machine")]
+def _pick_shaft(plan: Plan, terms, warnings, uses=("ps",)):
+    cands = [r for r in plan.rooms if r.use in uses] or [r for r in plan.rooms if r.use in ("ps", "ds", "machine")]
     if not terms:
         return None
     cx = sum(t.x for t in terms) / len(terms)
     cy = sum(t.y for t in terms) / len(terms)
-    if ps:
-        r = min(ps, key=lambda r: r.poly.centroid.distance(Point(cx, cy)))
+    if cands:
+        r = min(cands, key=lambda r: r.poly.centroid.distance(Point(cx, cy)))
         p = r.poly.representative_point()
         return (p.x, p.y)
     p = plan.outline.exterior.interpolate(plan.outline.exterior.project(Point(cx, cy)))
-    warnings.append(f"PS（パイプシャフト）が図面にありません。立管位置を外壁際 ({p.x:.0f},{p.y:.0f}) に仮置きしました。")
+    warnings.append(f"{'/'.join(uses).upper()} が図面にありません。立管位置を外壁際 ({p.x:.0f},{p.y:.0f}) に仮置きしました。")
     return (p.x, p.y)
 
 
-def run(path: str, opt: design.Options | None = None, res: float = 200.0, **load_kw) -> Result:
-    opt = opt or design.Options()
+def _duct_h_mm(label: str) -> float:
+    m = re.search(r"φ(\d+)", label)
+    if m:
+        return float(m.group(1))
+    m = re.search(r"(\d+)x(\d+)", label)
+    return float(m.group(2)) if m else 0.0
+
+
+def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInfo | None = None,
+              res: float = 200.0, **load_kw) -> Result:
+    cond = cond or BuildingConditions()
+    floor = floor or (cond.floors[0] if cond.floors else FloorInfo())
     plan = io_input.load(path, **load_kw)
     analyze.detect_rooms(plan)
+    floor_area = sum(r.area_m2 for r in plan.rooms)
+    if not cond.total_area:
+        cond.total_area = floor_area * max(1, cond.total_floors)
+    hot = any(rules.FIXTURES[f.kind][5] for r in plan.rooms for f in r.fixtures)
+    judg = requirements.judge(cond, floor, floor_area, hot)
+    opt = design.Options.from_conditions(cond, judg)
     designs, terms = design.design_rooms(plan, opt)
-    R = Result(plan, designs)
+    R = Result(plan, designs, floor, judg)
     grid = router.Grid(plan, res=res)
 
     def tree(system, root_xy, ts, root_is_outside=False):
-        if root_is_outside:
-            roots = grid.outside_cells_near(grid.cell(*root_xy))
-        else:
-            roots = {grid.cell(*root_xy)}
+        duct = system in DUCT_SYSTEMS
+        # 梁・防火区画の横断はダクトほど不利（梁貫通・FD）なのでペナルティを大きくする
+        grid.set_penalty(beam=8.0 if duct else 1.0, fire=15.0 if duct else 6.0)
+        roots = grid.outside_cells_near(grid.cell(*root_xy)) if root_is_outside else {grid.cell(*root_xy)}
         parent, cells, failed = router.build_tree(grid, roots, ts, next(iter(roots)))
         for t in failed:
             R.warnings.append(f"[{system}] 末端 ({t.x:.0f},{t.y:.0f}) への経路が見つかりません。")
+        # 干渉回避: 使用済みセルのコストを上げ、後から引く系統が並行して避けるようにする
+        grid.occupy(set(parent) | set(roots), 0.8 if system in DUCT_SYSTEMS else 0.4)
         return parent, cells
 
-    # ---------------- 給水・給湯・排水・通気・ドレン・SP（PSを起点とする系統）
-    ps_xy = _pick_ps(plan, terms["CW"] + terms["D"], R.warnings)
+    ps_xy = _pick_shaft(plan, terms["CW"] + terms["D"], R.warnings) if (terms["CW"] or terms["D"]) else None
+    R.stack_xy = ps_xy
     fv = any(f.kind == "wc_fv" for r in plan.rooms for f in r.fixtures)
-    for sysk in ["CW", "HW", "D", "V", "DR", "SP"]:
-        ts = terms[sysk]
+
+    # ---------------- ダクト（大きいものから先に経路を確保）
+    if terms["SE"]:
+        use_ds = any(r.use == "ds" for r in plan.rooms)
+        if use_ds:
+            src = _pick_shaft(plan, terms["SE"], R.warnings, ("ds",))
+        else:
+            p = plan.outline.exterior.interpolate(plan.outline.exterior.project(plan.outline.centroid))
+            src = (p.x, p.y)
+        R.sources.setdefault(src, []).append("排煙立ダクト" if use_ds else "排煙機(外壁)")
+        parent, cells = tree("SE", src, terms["SE"], root_is_outside=not use_ds)
+        load = router.accumulate(parent, cells, terms["SE"])
+        rooms_se = {t.room_id for t in terms["SE"]}
+        biggest = max(plan.rooms[i].area_m2 for i in rooms_se)
+        fan = max(rules.SMOKE_FAN_MIN, biggest * (2 if len(rooms_se) > 1 else 1) * rules.SMOKE_RATE)
+        R.floor_loads["SE"] = fan
+
+        def se_label(c):
+            q = min(load.get(c, 0), fan)       # m3/min
+            a = q / 60 / rules.SMOKE_DUCT_V    # m2
+            d = math.sqrt(4 * a / math.pi) * 1000
+            fit = [s for s in rules.SPIRAL_D if s >= d and s <= rules.DUCT_MAX_H]
+            if fit:
+                return f"SE φ{fit[0]}"
+            return f"SE {math.ceil(a * 1e6 / rules.DUCT_MAX_H / 50) * 50}x{rules.DUCT_MAX_H}"
+        R.routes["SE"] = [Route("SE", src, terms["SE"], router.segments(grid, parent, se_label))]
+
+    for sysk in ("EA", "OA"):
+        by_room = defaultdict(list)
+        for t in terms[sysk]:
+            by_room[t.room_id].append(t)
+        for rid, ts in by_room.items():
+            room = plan.rooms[rid]
+            p = plan.outline.exterior.interpolate(plan.outline.exterior.project(room.poly.centroid))
+            parent, cells = tree(sysk, (p.x, p.y), ts, root_is_outside=True)
+            load = router.accumulate(parent, cells, ts)
+            total = sum(t.load for t in ts)
+            rt = router.segments(grid, parent, lambda c, load=load, total=total, s=sysk:
+                                 f"{s} {sizing.duct_size(load.get(c, 0), load.get(c, 0) >= total * 0.99)}")
+            R.routes.setdefault(sysk, []).append(Route(sysk, (p.x, p.y), ts, rt))
+
+    # ---------------- 配管（排水: 勾配が必要なので最優先）
+    drain_len = []
+    for sysk in PIPE_SYSTEMS:
+        ts = terms.get(sysk) or []
         if not ts:
             continue
-        src = ps_xy if sysk != "SP" else _pick_ps(plan, ts, R.warnings)
-        if src is None:
-            src = _pick_ps(plan, ts, R.warnings)
+        src = ps_xy if (ps_xy and sysk not in ("SP", "FH")) else _pick_shaft(plan, ts, R.warnings)
         R.sources.setdefault(src, []).append(sysk)
         parent, cells = tree(sysk, src, ts)
         load = router.accumulate(parent, cells, ts)
         mins = router.accumulate(parent, cells, [type(t)(t.system, t.x, t.y, t.room_id, t.min_size) for t in ts], "max")
+        R.floor_loads[sysk] = sum(t.load for t in ts)
+        if sysk == "D":
+            drain_len = list(zip(ts, router.path_lengths(grid, parent, cells)))
 
         def label(c, sysk=sysk, load=load, mins=mins):
             L, m = load.get(c, 0), int(mins.get(c, 0))
             if sysk in ("CW", "HW"):
-                a, q = sizing.water_size(L, fv and sysk == "CW", max(m, 15))
-                return f"{sysk} {a}A"
+                return f"{sysk} {sizing.water_size(L, fv and sysk == 'CW', max(m, 15))[0]}A"
             if sysk == "D":
                 a, s = sizing.drain_size(L, max(m, 40))
                 return f"D {a}A {s}"
@@ -80,40 +176,185 @@ def run(path: str, opt: design.Options | None = None, res: float = 200.0, **load
                 return f"DR {sizing.drain_ac_size(L)}A"
             if sysk == "SP":
                 return f"SP {sizing.sprinkler_size(int(L))}A"
-        rt = router.segments(grid, parent, label)
-        R.routes.setdefault(sysk, []).append(Route(sysk, src, ts, rt))
-
-    # 排水管サイズに応じて通気管径を補正（排水管径の1/2以上）
-    # （系統図での立管・通気立管の検討は別途）
+            if sysk == "FH":
+                return f"FH {rules.FH_RISER_MIN[opt.hydrant_type] if L > 1 else rules.FH_BRANCH[opt.hydrant_type]}A"
+        R.routes.setdefault(sysk, []).append(Route(sysk, src, ts, router.segments(grid, parent, label)))
 
     # ---------------- 冷媒（屋外機 → 室内機）
     if terms["R"]:
-        base = ps_xy or (plan.outline.centroid.x, plan.outline.centroid.y)
-        p = plan.outline.exterior.interpolate(plan.outline.exterior.project(Point(base)))
+        if cond.outdoor_unit_xy:
+            p = Point(cond.outdoor_unit_xy)
+        else:
+            base = ps_xy or (plan.outline.centroid.x, plan.outline.centroid.y)
+            p = plan.outline.exterior.interpolate(plan.outline.exterior.project(Point(base)))
+            R.warnings.append("屋外機位置は外壁上に仮置きです。入力画面で屋外機の位置を指定できます。")
         R.sources.setdefault((p.x, p.y), []).append("屋外機")
-        parent, cells = tree("R", (p.x, p.y), terms["R"], root_is_outside=True)
+        parent, cells = tree("R", (p.x, p.y), terms["R"], root_is_outside=not plan.outline.contains(p))
         load = router.accumulate(parent, cells, terms["R"])
-        rt = router.segments(grid, parent, lambda c: "R " + sizing.refrigerant_size(load.get(c, 0)))
-        R.routes["R"] = [Route("R", (p.x, p.y), terms["R"], rt)]
-        R.warnings.append("屋外機位置は外壁上に仮置きです。屋上/バルコニー等の設置場所を指定してください。")
+        R.routes["R"] = [Route("R", (p.x, p.y), terms["R"],
+                               router.segments(grid, parent, lambda c: "R " + sizing.refrigerant_size(load.get(c, 0))))]
 
-    # ---------------- 換気ダクト（室ごとに外壁へ）
-    for sysk in ("OA", "EA"):
-        by_room = defaultdict(list)
-        for t in terms[sysk]:
-            by_room[t.room_id].append(t)
-        for rid, ts in by_room.items():
-            room = plan.rooms[rid]
-            c = room.poly.centroid
-            p = plan.outline.exterior.interpolate(plan.outline.exterior.project(c))
-            parent, cells = tree(sysk, (p.x, p.y), ts, root_is_outside=True)
-            load = router.accumulate(parent, cells, ts)
-            total = sum(t.load for t in ts)
-            rt = router.segments(grid, parent,
-                                 lambda c, load=load, total=total: f"{sysk} {sizing.duct_size(load.get(c, 0), load.get(c, 0) >= total * 0.99)}")
-            R.routes.setdefault(sysk, []).append(Route(sysk, (p.x, p.y), ts, rt))
+    _find_penetrations(R, cond)
+    _check_section(R, cond, floor, drain_len)
 
     for d in designs:
         for w in d.warnings:
             R.warnings.append(f"[{d.room.name or '室' + str(d.room.id)}] {w}")
     return R
+
+
+def _find_penetrations(R: Result, cond: BuildingConditions):
+    """防火区画線（DXFの区画レイヤ）と、竪穴区画（PS/DS/EPS/階段の外周）の貫通箇所を求める。"""
+    plan = R.plan
+    barriers = [(ls, "防火区画") for ls in plan.fire_lines]
+    # 令112条11項: 地階または3階以上の階に居室がある建築物は竪穴区画（PS・階段等）
+    if cond.floors_above >= 3 or cond.floors_below >= 1:
+        for r in plan.rooms:
+            if r.use in ("ps", "ds", "eps", "stair"):
+                barriers.append((LineString(r.poly.exterior.coords), "竪穴区画"))
+    if not barriers:
+        return
+    seen = set()
+    for s, routes in R.routes.items():
+        treat = rules.PEN_SMOKE if s == "SE" else rules.PEN_DUCT if s in DUCT_SYSTEMS else rules.PEN_PIPE
+        for rt in routes:
+            for a, b, lab in rt.segments:
+                seg = LineString([a, b])
+                for ls, kind in barriers:
+                    x = seg.intersection(ls)
+                    if x.is_empty:
+                        continue
+                    pts = [x] if x.geom_type == "Point" else [g.centroid for g in getattr(x, "geoms", [x])]
+                    for p in pts:
+                        key = (s, round(p.x / 100), round(p.y / 100))
+                        if key in seen:
+                            continue
+                        seen.add(key)
+                        R.penetrations.append(Penetration(p.x, p.y, s, kind, treat))
+
+
+def _check_section(R: Result, cond: BuildingConditions, floor: FloorInfo, drain_len):
+    """天井内の納まりチェック（ダクト高さ vs 梁下、排水勾配による下がり）。"""
+    H = floor.floor_height
+    plenum = H - cond.ceiling_h - cond.slab_t - rules.CEILING_BOARD          # スラブ下〜天井下地
+    under_beam = H - cond.ceiling_h - cond.beam_depth - rules.CEILING_BOARD   # 梁下〜天井下地
+    R.section_summary = [
+        f"階高 {H:.2f}m − 天井高 {cond.ceiling_h:.2f}m − スラブ {cond.slab_t:.2f}m − 天井下地 {rules.CEILING_BOARD:.2f}m"
+        f" = 天井内有効 {plenum*1000:.0f}mm",
+        f"梁せい {cond.beam_depth:.2f}m（スラブ上端から）→ 梁下有効 {under_beam*1000:.0f}mm",
+        "梁の位置: " + ("DXFの梁レイヤから取得" if R.plan.beam_lines else "梁レイヤなし（交差判定は行わず、梁下有効高さで一律チェック）"),
+    ]
+    beams = R.plan.beam_lines
+    for s in DUCT_SYSTEMS:
+        for rt in R.routes.get(s, []):
+            for a, b, lab in rt.segments:
+                h = _duct_h_mm(lab) / 1000 + (rules.INSULATION if s != "SE" else 0)
+                mid = ((a[0] + b[0]) / 2, (a[1] + b[1]) / 2)
+                if h > plenum:
+                    R.section.append(SectionIssue(s, *mid,
+                        f"{lab}: 高さ{h*1000:.0f}mm > 天井内有効{plenum*1000:.0f}mm（扁平化または経路変更が必要）"))
+                    continue
+                if h <= under_beam:
+                    continue
+                if not beams:
+                    R.section.append(SectionIssue(s, *mid,
+                        f"{lab}: 保温込み{h*1000:.0f}mm > 梁下有効{under_beam*1000:.0f}mm。梁と交差する箇所は梁貫通が必要"))
+                    continue
+                seg = LineString([a, b])
+                for bl in beams:
+                    x = seg.intersection(bl)
+                    if x.is_empty:
+                        continue
+                    sleeve = cond.beam_depth * rules.BEAM_SLEEVE_RATIO
+                    p = x if x.geom_type == "Point" else x.centroid
+                    R.section.append(SectionIssue(s, p.x, p.y,
+                        f"{lab}: 梁下{under_beam*1000:.0f}mm を超えるため梁貫通が必要"
+                        + (f"（スリーブ≦梁せい/3={sleeve*1000:.0f}mm で可。構造設計者の承認要）" if h <= sleeve else
+                           f"（梁せい/3={sleeve*1000:.0f}mm 超のため不可。扁平化・経路変更要）")))
+    # 排水が梁を横断する箇所（梁貫通スリーブ）
+    if beams:
+        for rt in R.routes.get("D", []):
+            for a, b, lab in rt.segments:
+                seg = LineString([a, b])
+                for bl in beams:
+                    x = seg.intersection(bl)
+                    if x.is_empty:
+                        continue
+                    p = x if x.geom_type == "Point" else x.centroid
+                    dia = int(re.search(r"(\d+)A", lab).group(1))
+                    ok = dia / 1000 + 0.05 <= cond.beam_depth * rules.BEAM_SLEEVE_RATIO
+                    R.section.append(SectionIssue("D", p.x, p.y,
+                        f"{lab}: 梁横断。勾配配管のため梁貫通スリーブ{'（径≦梁せい/3で可・構造承認要）' if ok else '不可（経路変更要）'}"))
+    # 排水: 最遠器具からの勾配による下がり（下階天井内で納める）
+    for t, L in drain_len:
+        a, slope = sizing.drain_size(t.load, t.min_size)
+        k = 1 / float(slope.split("/")[1])
+        drop = rules.DRAIN_FITTING + L / 1000 * k + a / 1000
+        if drop > plenum:
+            R.section.append(SectionIssue("D", t.x, t.y,
+                f"{t.label}: 管長{L/1000:.1f}m×{slope}+接続{rules.DRAIN_FITTING}m → 下がり{drop*1000:.0f}mm > 天井内有効{plenum*1000:.0f}mm"
+                "（立管の追加・床上配管・スラブ下げを検討）"))
+        elif drop > under_beam and not beams:
+            R.section.append(SectionIssue("D", t.x, t.y,
+                f"{t.label}: 排水の下がり{drop*1000:.0f}mm > 梁下{under_beam*1000:.0f}mm（梁と交差する場合は梁貫通スリーブが必要）"))
+
+
+# ====================================================================== 建物全体
+@dataclass
+class BuildingResult:
+    cond: BuildingConditions
+    floors: list            # list[Result]（上階→下階の順）
+    risers: list = field(default_factory=list)   # 階ごとの立管サイズ
+    warnings: list = field(default_factory=list)
+
+
+def run_building(cond: BuildingConditions, res: float = 200.0, **load_kw) -> BuildingResult:
+    floors = sorted([f for f in cond.floors if f.path], key=lambda f: -f.level)
+    if not cond.total_area:
+        # 延べ面積の推定には全階の床面積が必要なので、先に室認識だけ行う
+        tot = 0
+        for f in floors:
+            p = io_input.load(f.path, **load_kw)
+            analyze.detect_rooms(p)
+            tot += sum(r.area_m2 for r in p.rooms)
+        n_missing = max(0, cond.total_floors - len(floors))
+        cond.total_area = tot + (tot / max(1, len(floors))) * n_missing
+    results = [run_floor(f.path, cond, f, res=res, **load_kw) for f in floors]
+    B = BuildingResult(cond, results)
+    xs = [r.stack_xy for r in results if r.stack_xy]
+    for r in results[1:]:
+        if xs and r.stack_xy and math.dist(r.stack_xy, xs[0]) > 1500:
+            B.warnings.append(f"{r.floor.name}: PSの位置が最上階と{math.dist(r.stack_xy, xs[0])/1000:.1f}mずれています。"
+                              "立管のオフセット（横引き）が必要です。")
+    cum = defaultdict(float)
+    has_wc = False
+    fv = any(f.kind == "wc_fv" for r in results for rm in r.plan.rooms for f in rm.fixtures)
+    for r in results:
+        for k, v in r.floor_loads.items():
+            cum[k] = max(cum[k], v) if k == "SE" else cum[k] + v
+        has_wc |= any(f.kind.startswith("wc") for rm in r.plan.rooms for f in rm.fixtures)
+        row = {"階": r.floor.name}
+        if cum["CW"]:
+            row["給水立管"] = f"{sizing.water_size(cum['CW'], fv)[0]}A ({cum['CW']:.0f}FU)"
+        if cum["HW"]:
+            row["給湯立管"] = f"{sizing.water_size(cum['HW'], False)[0]}A"
+        if cum["D"]:
+            a = next((s for s, mx in rules.DRAIN_STACK_MAX if cum["D"] <= mx and (not has_wc or s >= 100)),
+                     rules.DRAIN_STACK_MAX[-1][0])
+            row["排水立管"] = f"{a}A ({cum['D']:.0f}DFU)"
+            row["通気立管"] = f"{sizing.vent_size(a)}A"
+        if cum["SP"]:
+            row["SP立管"] = f"{sizing.sprinkler_size(int(cum['SP']))}A"
+        if cum["FH"]:
+            row["消火栓立管"] = f"{rules.FH_RISER_MIN['1']}A以上"
+        if cum["SE"]:
+            row["排煙立ダクト"] = f"{cum['SE']:.0f}m3/min"
+        B.risers.append(row)
+    for r in results:
+        B.warnings += [f"[{r.floor.name}] {w}" for w in r.warnings]
+    return B
+
+
+def run(path: str, opt=None, res: float = 200.0, **load_kw) -> Result:
+    """第1版互換: 1フロアを既定条件で処理する。"""
+    return run_floor(path, BuildingConditions(), None, res=res, **load_kw)

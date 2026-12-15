@@ -87,6 +87,13 @@ def main(out):
     for x in (4800, 5800):
         ins("洗面器", x, 300)
     ins("流し", 9600, 300)
+    # 防火区画（面積区画）と梁（破線）
+    doc.layers.add("A-防火区画", color=1)
+    doc.layers.add("S-梁", color=8, linetype="DASHED")
+    msp.add_lwpolyline([(12000, 9000), (12000, H)], dxfattribs={"layer": "A-防火区画"})
+    for x in (8000, 16000):
+        msp.add_line((x, 0), (x, H), dxfattribs={"layer": "S-梁"})
+    msp.add_line((0, 8000), (W, 8000), dxfattribs={"layer": "S-梁"})
     doc.saveas(out)
 
 

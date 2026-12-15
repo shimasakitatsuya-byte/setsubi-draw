@@ -7,12 +7,13 @@ from .engine import Result
 
 # 系統ごとの作図オフセット（同一経路の重なり回避）[mm]
 LANE = {"CW": (0, 0), "HW": (120, 120), "D": (-120, -120), "V": (-240, -240), "DR": (240, 240),
-        "SP": (60, -60), "R": (0, 0), "OA": (0, 0), "EA": (0, 0)}
+        "SP": (60, -60), "FH": (-60, 60), "R": (0, 0), "OA": (0, 0), "EA": (0, 0), "SE": (0, 0)}
 DRAWING_GROUPS = {
     "衛生": ["CW", "HW", "D", "V"],
     "空調": ["R", "DR"],
     "換気": ["OA", "EA"],
-    "消防": ["SP"],
+    "排煙": ["SE"],
+    "消防": ["SP", "FH"],
 }
 
 
@@ -75,6 +76,15 @@ def write_dxf(res: Result, out_path: str, systems=None):
                 if s == "SP":
                     msp.add_circle(p, 150, dxfattribs={"layer": layer})
                     msp.add_line((p[0] - 150, p[1]), (p[0] + 150, p[1]), dxfattribs={"layer": layer})
+                elif s == "FH":
+                    msp.add_lwpolyline([(p[0] - 400, p[1] - 150), (p[0] + 400, p[1] - 150), (p[0] + 400, p[1] + 150),
+                                        (p[0] - 400, p[1] + 150)], close=True, dxfattribs={"layer": layer})
+                    msp.add_text("消火栓", dxfattribs={**txt, "layer": layer + "-文字", "height": 120}).set_placement((p[0] + 450, p[1]))
+                elif s == "SE":
+                    msp.add_lwpolyline([(p[0] - 400, p[1] - 400), (p[0] + 400, p[1] - 400), (p[0] + 400, p[1] + 400),
+                                        (p[0] - 400, p[1] + 400)], close=True, dxfattribs={"layer": layer})
+                    msp.add_text(f"排煙口 {t.load:.0f}m3/min", dxfattribs={**txt, "layer": layer + "-文字", "height": 120}
+                                 ).set_placement((p[0] + 450, p[1] - 450))
                 elif s in ("OA", "EA"):
                     msp.add_lwpolyline([(p[0] - 225, p[1] - 225), (p[0] + 225, p[1] - 225),
                                         (p[0] + 225, p[1] + 225), (p[0] - 225, p[1] + 225)],
@@ -88,6 +98,22 @@ def write_dxf(res: Result, out_path: str, systems=None):
                 else:
                     msp.add_circle(p, 60, dxfattribs={"layer": layer})
 
+    # 防火区画貫通・断面納まり
+    if "M-区画貫通" not in doc.layers:
+        doc.layers.add("M-区画貫通", color=1)
+        doc.layers.add("M-納まり検討", color=7)
+    for i, pe in enumerate(res.penetrations):
+        if pe.system not in systems:
+            continue
+        x, y = pe.x, pe.y
+        msp.add_lwpolyline([(x, y + 250), (x - 220, y - 130), (x + 220, y - 130)], close=True, dxfattribs={"layer": "M-区画貫通"})
+        tag = "FD" if pe.system in ("EA", "OA") else "HFD" if pe.system == "SE" else "区"
+        msp.add_text(tag, dxfattribs={**txt, "layer": "M-区画貫通", "height": 120}).set_placement((x + 250, y + 150))
+    for si in res.section:
+        if si.system not in systems:
+            continue
+        msp.add_circle((si.x, si.y), 300, dxfattribs={"layer": "M-納まり検討"})
+        msp.add_text("要検討", dxfattribs={**txt, "layer": "M-納まり検討", "height": 120}).set_placement((si.x + 320, si.y - 320))
     # 室内機
     if "R" in systems:
         for d in res.designs:
@@ -126,12 +152,19 @@ def write_png(res: Result, out_path: str, systems=None, title=""):
             break
     systems = systems or list(rules.SYSTEMS)
     color = {"CW": "#1f77b4", "HW": "#d62728", "D": "#2ca02c", "V": "#7f7f7f", "R": "#9467bd",
-             "DR": "#17becf", "OA": "#1f9bcf", "EA": "#ff7f0e", "SP": "#e377c2"}
+             "DR": "#17becf", "OA": "#1f9bcf", "EA": "#ff7f0e", "SP": "#e377c2", "FH": "#b30000",
+             "SE": "#8c564b"}
     fig, ax = plt.subplots(figsize=(16, 11))
     lines = res.plan.raw_lines or res.plan.walls
     for w in lines:
         x, y = w.xy
         ax.plot(x, y, color="#bbbbbb", lw=0.6)
+    for w in res.plan.beam_lines:
+        x, y = w.xy
+        ax.plot(x, y, color="#cccccc", lw=0.8, ls=(0, (6, 4)))
+    for w in res.plan.fire_lines:
+        x, y = w.xy
+        ax.plot(x, y, color="#ff4444", lw=1.5, ls="-.", alpha=0.7)
     for d in res.designs:
         c = d.room.poly.representative_point()
         ax.text(c.x, c.y, f"{d.room.name}\n{d.room.area_m2:.1f}m²", fontsize=6, ha="center", color="#444")
@@ -141,7 +174,7 @@ def write_png(res: Result, out_path: str, systems=None, title=""):
     for s, routes in res.routes.items():
         if s not in systems:
             continue
-        lw = 2.2 if s in ("OA", "EA") else 1.2
+        lw = 2.2 if s in ("OA", "EA", "SE") else 1.2
         ls = "--" if rules.SYSTEMS[s][3] == "DASHED" else "-." if rules.SYSTEMS[s][3] == "DASHDOT" else "-"
         for rt in routes:
             for a, b, lab in rt.segments:
@@ -151,14 +184,24 @@ def write_png(res: Result, out_path: str, systems=None, title=""):
                     ax.text((a2[0] + b2[0]) / 2, (a2[1] + b2[1]) / 2, lab, fontsize=5, color=color[s],
                             rotation=90 if abs(a[0] - b[0]) < 1 else 0)
             for t in rt.terminals:
-                mk = {"SP": "o", "OA": "s", "EA": "x"}.get(s, ".")
+                mk = {"SP": "o", "OA": "s", "EA": "x", "FH": "D", "SE": "s"}.get(s, ".")
                 ax.plot(t.x, t.y, marker=mk, color=color[s], ms=4, mfc="none")
     for p, syss in res.sources.items():
         name = "屋外機" if syss == ["屋外機"] else "立管(" + "/".join(syss) + ")"
         if p:
             ax.plot(*p, marker="*", color="k", ms=10)
             ax.text(p[0] + 300, p[1] + 300, name, fontsize=6)
+    for pe in res.penetrations:
+        if pe.system in systems:
+            ax.plot(pe.x, pe.y, marker="^", color="red", ms=6)
+    for si in res.section:
+        if si.system in systems:
+            ax.plot(si.x, si.y, marker="!" if False else "X", color="black", ms=6)
     handles = [plt.Line2D([], [], color=color[s], label=f"{s} {rules.SYSTEMS[s][0]}") for s in systems if s in res.routes]
+    if res.penetrations:
+        handles.append(plt.Line2D([], [], color="red", marker="^", ls="", label="区画貫通処理/FD"))
+    if res.section:
+        handles.append(plt.Line2D([], [], color="black", marker="X", ls="", label="納まり要検討"))
     ax.legend(handles=handles, loc="upper right", fontsize=7)
     ax.set_aspect("equal")
     ax.set_title(title)
@@ -168,49 +211,168 @@ def write_png(res: Result, out_path: str, systems=None, title=""):
     plt.close(fig)
 
 
-def write_report(res: Result, out_path: str, opt):
-    L = ["# 設備自動作図 設計計算書（概略）", "",
-         f"- 入力図面: `{res.plan.source_path}`",
-         f"- 構造区分: {opt.building} / スプリンクラー作図: {'あり' if opt.sprinkler else 'なし'} / 天井高 {opt.ceiling_h}m",
-         "", "> 本書は自動作図の根拠を示す概略計算です。実施設計では熱負荷計算・水理計算・所轄行政庁/消防との協議を行ってください。", "",
-         "## 1. 室一覧と換気量（建築基準法施行令20条の2・20条の3・20条の8）", "",
-         "| 室名 | 用途 | 面積m² | 必要換気量 m³/h | 根拠 | 排気量 m³/h | 根拠 |",
-         "|---|---|---|---|---|---|---|"]
+def report_lines(res: Result, cond) -> list:
+    sp_r = rules.SP_RADIUS["fireproof_hs" if cond.hs_sprinkler and cond.structure == "fireproof" else
+                           "fireproof" if cond.structure == "fireproof" else "other"]
+    fl = res.floor
+    L = [f"## {fl.name}（平面図: `{res.plan.source_path}`）", "",
+         "### 1. 必要設備の自動判定", "", "| 設備 | 判定 | 根拠 |", "|---|---|---|"]
+    for j in res.judgements.values():
+        L.append(f"| {j.name} | {'**必要**' if j.required else '不要'} | {j.basis} |")
+    L += ["", "### 2. 室一覧と換気量（建築基準法施行令20条の2・20条の3・20条の8）", "",
+          "| 室名 | 用途 | 面積m² | 必要換気量 m³/h | 根拠 | 排気量 m³/h | 根拠 |", "|---|---|---|---|---|---|---|"]
     for d in res.designs:
         r = d.room
         L.append(f"| {r.name or '-'} | {r.use} | {r.area_m2:.1f} | {d.vent_req_m3h:.0f} | {d.vent_basis or '-'} | "
                  f"{d.exhaust_m3h:.0f} | {d.exhaust_basis or '-'} |")
-    L += ["", "## 2. 空調（ビル用マルチ, 概算原単位）", "", "| 室名 | 面積m² | 冷房負荷kW | 室内機 |", "|---|---|---|---|"]
+    L += ["", "### 3. 空調（ビル用マルチ, 概算原単位）", "", "| 室名 | 面積m² | 冷房負荷kW | 室内機 |", "|---|---|---|---|"]
     for d in res.designs:
         if d.indoor_units:
             L.append(f"| {d.room.name} | {d.room.area_m2:.1f} | {d.cooling_kw:.1f} | "
                      f"{len(d.indoor_units)}台 × {d.indoor_units[0][2]}kW |")
-    tot = sum(d.cooling_kw for d in res.designs)
-    L += ["", f"冷房負荷合計 {tot:.1f} kW（屋外機選定は同時使用率・能力補正を考慮して別途）", ""]
-    L += ["## 3. 衛生器具と負荷単位（SHASE-S206）", "", "| 室名 | 器具 | 給水FU | 排水DFU |", "|---|---|---|---|"]
-    fu_t = dfu_t = 0
+    L += ["", f"冷房負荷合計 {sum(d.cooling_kw for d in res.designs):.1f} kW", ""]
+    L += ["### 4. 衛生器具と負荷単位（SHASE-S206）", "", "| 室名 | 器具 | 給水FU | 排水DFU |", "|---|---|---|---|"]
     for d in res.designs:
         for f in d.room.fixtures:
             name, fu, dfu, *_ = rules.FIXTURES[f.kind]
-            fu_t += fu
-            dfu_t += dfu
             L.append(f"| {d.room.name} | {name} | {fu} | {dfu} |")
-    fv = any(f.kind == "wc_fv" for d in res.designs for f in d.room.fixtures)
-    a, q = sizing.water_size(fu_t, fv) if fu_t else (0, 0)
-    da, sl = sizing.drain_size(dfu_t) if dfu_t else (0, "")
-    L += ["", f"合計 給水 {fu_t} FU → 同時使用流量 {q:.0f} L/min → 給水主管 {a}A（流速 {rules.WATER_V_MAX} m/s 以下）",
-          f"合計 排水 {dfu_t} DFU → 排水横主管 {da}A 勾配 {sl}", ""]
-    L += ["## 4. スプリンクラー（消防法施行規則13条の2）", "",
-          f"水平距離 r = {rules.SP_RADIUS[opt.building]} m の円で天井全域を包含するよう配置（正方形配置 間隔 r√2）", "",
-          "| 室名 | ヘッド数 |", "|---|---|"]
-    for d in res.designs:
-        if d.sp_heads:
-            L.append(f"| {d.room.name} | {d.sp_heads} |")
-    L += ["", f"合計 {sum(d.sp_heads for d in res.designs)} 個", ""]
-    L += ["## 5. 確認事項・警告", ""] + [f"- {w}" for w in res.warnings] + [""]
-    L += ["## 6. 採用基準値の出典", "",
-          "- 換気: 建築基準法施行令 第20条の2, 第20条の3, 第20条の8 / 昭45建告1826（冷凍空調手帳 8章で式を確認）",
-          "- 器具給水・排水負荷単位、排水管径、勾配: SHASE-S206（空調・衛生技術データブック 図表N-2〜N-4 / 給排水・衛生設備計画設計の実務の知識 表2・32）",
-          "- スプリンクラー: 消防法施行令12条, 同施行規則13条〜13条の6（給排水・衛生設備計画設計の実務の知識 7章）",
-          "- ★印の値（rules.py）は参考PDFのOCRで表の数値が判読できず一般値を採用。要確認。"]
+    L += [""]
+    if any(d.sp_heads for d in res.designs):
+        L += ["### 5. スプリンクラー（消防法施行規則13条の2）", "",
+              f"水平距離 r = {sp_r} m の円で天井全域を包含（正方形配置 間隔 r√2）", "", "| 室名 | ヘッド数 |", "|---|---|"]
+        L += [f"| {d.room.name} | {d.sp_heads} |" for d in res.designs if d.sp_heads]
+        L += ["", f"合計 {sum(d.sp_heads for d in res.designs)} 個", ""]
+    if "FH" in res.routes:
+        n = sum(len(rt.terminals) for rt in res.routes["FH"])
+        L += ["### 6. 屋内消火栓（令11条3項）", "", f"1号消火栓 {n} 箇所（ホース接続口まで水平距離25m以内で階全域を包含）", ""]
+    if "SE" in res.routes:
+        L += ["### 7. 機械排煙（令126条の3）", "", "| 室名 | 面積m² | 排煙量 m³/min |", "|---|---|---|"]
+        L += [f"| {d.room.name} | {d.room.area_m2:.1f} | {d.smoke_m3min:.0f} |" for d in res.designs if d.smoke_m3min]
+        L += ["", f"排煙機風量 {res.floor_loads.get('SE', 0):.0f} m³/min 以上（120m³/min以上かつ1m³/min·m²、2区画以上は最大区画×2）", ""]
+    L += ["### 8. 防火区画・竪穴区画の貫通処理", ""]
+    if res.penetrations:
+        L += ["| 系統 | 区画 | 位置(mm) | 処理 |", "|---|---|---|---|"]
+        L += [f"| {rules.SYSTEMS[p.system][0]} | {p.kind} | ({p.x:.0f}, {p.y:.0f}) | {p.treatment} |" for p in res.penetrations]
+    else:
+        L += ["図面に防火区画レイヤがなく、竪穴区画の対象（地上3階以上または地階あり）にも該当しないため、検出なし。"]
+    L += ["", "### 9. 断面の納まりチェック", ""] + [f"- {x}" for x in res.section_summary] + [""]
+    if res.section:
+        L += ["| 系統 | 位置(mm) | 内容 |", "|---|---|---|"]
+        L += [f"| {rules.SYSTEMS[s.system][0]} | ({s.x:.0f}, {s.y:.0f}) | {s.message} |" for s in res.section]
+    else:
+        L += ["納まり上の問題は検出されませんでした。"]
+    L += ["", "### 10. 確認事項・警告", ""] + [f"- {w}" for w in res.warnings] + [""]
+    return L
+
+
+SOURCES = ["## 採用基準値の出典", "",
+           "- 換気: 建築基準法施行令 第20条の2, 第20条の3, 第20条の8 / 昭45建告1826",
+           "- 排煙: 建築基準法施行令 第126条の2, 第126条の3",
+           "- 防火区画貫通: 建築基準法施行令 第112条20項・21項, 第129条の2の4第1項7号, 昭48建告2565",
+           "- 衛生: SHASE-S206（空調・衛生技術データブック 図表N-2〜N-4 / 給排水・衛生設備計画設計の実務の知識 表2・32）",
+           "- 消防: 消防法施行令 第11条, 第12条, 第21条 / 同施行規則 第12条, 第13条〜13条の6",
+           "- ★印の値（rules.py）は参考PDFのOCRで表の数値が判読できず一般値を採用。要確認。"]
+
+
+def write_report(res: Result, out_path: str, cond):
+    L = ["# 設備自動作図 設計計算書（概略）", "",
+         "> 自動判定は主要条文による一次判定です。実施設計では熱負荷計算・水理計算・所轄行政庁/消防との協議を行ってください。", ""]
+    L += report_lines(res, cond) + SOURCES
     open(out_path, "w", encoding="utf-8").write("\n".join(L))
+
+
+def write_building_report(B, out_path: str):
+    from .conditions import FIRE_USES
+    c = B.cond
+    L = ["# 設備自動作図 設計計算書（建物全体）", "",
+         f"- 用途: ({c.fire_use}) {FIRE_USES.get(c.fire_use, '')} / 延べ面積 {c.total_area:.0f} m² / "
+         f"地上{c.floors_above}階 地下{c.floors_below}階 / 構造 {c.structure}", "",
+         "> 自動判定は主要条文による一次判定です。実施設計では所轄行政庁/消防との協議を行ってください。", "",
+         "## 立管サイズ（上階からの累計）", ""]
+    if B.risers:
+        keys = list(dict.fromkeys(k for r in B.risers for k in r))
+        L += ["| " + " | ".join(keys) + " |", "|" + "---|" * len(keys)]
+        L += ["| " + " | ".join(r.get(k, "") for k in keys) + " |" for r in B.risers]
+    L += ["", "## 他階との取り合い", ""] + ([f"- {w}" for w in B.warnings if "PSの位置" in w] or ["- 立管位置は各階で整合しています。"]) + [""]
+    for r in B.floors:
+        L += report_lines(r, c)
+    L += SOURCES
+    open(out_path, "w", encoding="utf-8").write("\n".join(L))
+
+
+def write_riser_dxf(B, out_path: str):
+    """系統図（立管図）: 各階の床線と立管、各階分岐負荷・立管サイズを描く。"""
+    import ezdxf
+    doc = ezdxf.new("R2018", setup=True)
+    doc.header["$INSUNITS"] = 4
+    doc.styles.add("JP", font="msgothic.ttc")
+    msp = doc.modelspace()
+    cols = [k for k in ["給水立管", "給湯立管", "排水立管", "通気立管", "SP立管", "消火栓立管", "排煙立ダクト"]
+            if any(k in r for r in B.risers)]
+    code = {"給水立管": "CW", "給湯立管": "HW", "排水立管": "D", "通気立管": "V", "SP立管": "SP",
+            "消火栓立管": "FH", "排煙立ダクト": "SE"}
+    for k in cols:
+        lay = rules.SYSTEMS[code[k]]
+        if lay[1] not in doc.layers:
+            doc.layers.add(lay[1], color=lay[2])
+    doc.layers.add("系統図-床", color=8)
+    floors = B.floors
+    n = len(floors)
+    H = 4000
+    W = 3000 * (len(cols) + 1)
+    for i, r in enumerate(floors):
+        y = (n - i - 1) * H
+        msp.add_line((0, y), (W, y), dxfattribs={"layer": "系統図-床"})
+        msp.add_text(f"{r.floor.name} FL", dxfattribs={"style": "JP", "height": 250, "layer": "系統図-床"}).set_placement((-1500, y + 100))
+        row = B.risers[i]
+        for j, k in enumerate(cols):
+            x = 3000 * (j + 1)
+            if k not in row:
+                continue
+            lay = rules.SYSTEMS[code[k]][1]
+            msp.add_line((x, y), (x, y + H), dxfattribs={"layer": lay})
+            msp.add_line((x, y + H * 0.6), (x + 1200, y + H * 0.6), dxfattribs={"layer": lay})
+            msp.add_text(row[k], dxfattribs={"style": "JP", "height": 160, "layer": lay, "rotation": 90}
+                         ).set_placement((x - 100, y + 300))
+            fl = r.floor_loads.get(code[k], 0)
+            if fl:
+                msp.add_text(f"{fl:.0f}", dxfattribs={"style": "JP", "height": 140, "layer": lay}
+                             ).set_placement((x + 200, y + H * 0.6 + 100))
+    msp.add_line((0, n * H), (W, n * H), dxfattribs={"layer": "系統図-床"})
+    msp.add_text("RF", dxfattribs={"style": "JP", "height": 250, "layer": "系統図-床"}).set_placement((-1500, n * H + 100))
+    for j, k in enumerate(cols):
+        msp.add_text(k, dxfattribs={"style": "JP", "height": 220, "layer": "系統図-床"}).set_placement((3000 * (j + 1) - 400, n * H + 600))
+    msp.add_text("設備系統図（立管図）自動作図　※分岐の数値は各階負荷（FU/DFU/個数/m3/min）",
+                 dxfattribs={"style": "JP", "height": 250, "layer": "系統図-床"}).set_placement((0, n * H + 1300))
+    doc.saveas(out_path)
+
+
+def export_all(B, out_dir: str) -> list:
+    """建物全体の結果を出力し、出力ファイルのパス一覧を返す。"""
+    import os
+    os.makedirs(out_dir, exist_ok=True)
+    files = []
+    for r in B.floors:
+        base = r.floor.name
+        f = os.path.join(out_dir, f"{base}_設備全体.dxf")
+        write_dxf(r, f)
+        files.append(f)
+        for g, systems in DRAWING_GROUPS.items():
+            if any(s in r.routes for s in systems):
+                for ext, fn in (("dxf", write_dxf), ("png", None)):
+                    path = os.path.join(out_dir, f"{base}_{g}.{ext}")
+                    if fn:
+                        fn(r, path, systems)
+                    else:
+                        write_png(r, path, systems, f"{base} {g}設備 平面図（自動作図）")
+                    files.append(path)
+        path = os.path.join(out_dir, f"{base}_設備全体.png")
+        write_png(r, path, None, f"{base} 設備全体（自動作図）")
+        files.append(path)
+    path = os.path.join(out_dir, "系統図.dxf")
+    write_riser_dxf(B, path)
+    files.append(path)
+    path = os.path.join(out_dir, "設計計算書.md")
+    write_building_report(B, path)
+    files.append(path)
+    return files
