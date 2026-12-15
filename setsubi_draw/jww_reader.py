@@ -53,11 +53,22 @@ class _R:
         v = struct.unpack_from("<d", self.b, self.p)[0]; self.p += 8; return v
 
     def cstr(self) -> str:
+        unicode = False
         n = self.u8()
         if n == 0xFF:
             n = self.u16()
-            if n == 0xFFFF:
+            if n == 0xFFFE:          # MFC の Unicode 文字列（FF FE FF + 文字数）: Jw_cad 8.x の拡張フォント名など
+                unicode = True
+                n = self.u8()
+                if n == 0xFF:
+                    n = self.u16()
+                    if n == 0xFFFF:
+                        n = self.u32()
+            elif n == 0xFFFF:
                 n = self.u32()
+        if unicode:
+            s = self.b[self.p:self.p + 2 * n]; self.p += 2 * n
+            return s.decode("utf-16-le", errors="replace")
         s = self.b[self.p:self.p + n]; self.p += n
         return s.decode("cp932", errors="replace")
 
@@ -72,6 +83,7 @@ class _Archive:
     def __init__(self, r: _R, version: int):
         self.r, self.v = r, version
         self.classes = {}
+        self.objs = {}
         self.n = 1
 
     def _base(self):
@@ -168,7 +180,13 @@ class _Archive:
         elif tag == 0 or (not big and tag == 0x8000):
             return None
         else:
+            is_class = bool(tag & (0x80000000 if big else 0x8000))
             idx = tag & (0x7FFFFFFF if big else 0x7FFF)
+            if not is_class:
+                # 既に読んだオブジェクトへの参照（MFC CArchive）: 同じ図形をもう一度返す
+                if idx in self.objs:
+                    return self.objs[idx]
+                raise ValueError(f"未知のオブジェクト参照 {idx} @ {r.p}")
             name = self.classes.get(idx)
             if name is None:
                 raise ValueError(f"未知のクラス参照 {idx} @ {r.p}")
@@ -176,6 +194,7 @@ class _Archive:
         if fn is None:
             raise ValueError(f"未対応の図形クラス {name}")
         obj = getattr(self, fn)()
+        self.objs[self.n] = obj
         self.n += 1
         return obj
 
