@@ -120,6 +120,9 @@ def design_rooms(plan: Plan, opt: Options):
         u = room.use
         if u == "unknown":
             d.warnings.append("室名が判定できません（室名文字を確認）。設備は配置していません。")
+        if room.merged_names:
+            d.warnings.append("壁線が途切れて複数の室がつながっています（" + "・".join(room.merged_names[:8]) +
+                              "）。建物の主用途として扱いました。DXFで壁レイヤを分けると個別に判定できます。")
 
         # ---- 換気（居室）
         if u in rules.HABITABLE:
@@ -189,7 +192,7 @@ def design_rooms(plan: Plan, opt: Options):
             pts = _sprinkler_points(room, r)
             d.sp_heads = len(pts)
             for (x, y) in pts:
-                terms["SP"].append(Terminal("SP", x, y, room.id, 1, "SPヘッド"))
+                terms["SP"].append(Terminal("SP", x, y, room.id, 1, "SPヘッド", radius=r))
         # ---- 排煙（令126条の3: 防煙区画≦500m2、排煙口まで水平距離30m以内）
         if opt.smoke and u in rules.SMOKE_USES:
             n_zone = max(1, math.ceil(A / rules.SMOKE_ZONE_MAX))
@@ -210,7 +213,8 @@ def design_rooms(plan: Plan, opt: Options):
         area = [rm for rm in plan.rooms if rm.id not in covered and rm.use not in rules.SP_AUX_NOT_NEEDED]
         if area:
             for t in _place_hydrants(plan, rules.SP_AUX_RADIUS * 1000, area=area):
-                terms["SP"].append(Terminal("SP", t.x, t.y, t.room_id, 1, "補助散水栓", rules.SP_AUX_BRANCH))
+                terms["SP"].append(Terminal("SP", t.x, t.y, t.room_id, 1, "補助散水栓", rules.SP_AUX_BRANCH,
+                                            radius=rules.SP_AUX_RADIUS * 1000))
     return designs, terms
 
 
@@ -254,4 +258,4 @@ def _place_hydrants(plan: Plan, r_mm: float, area=None):
         i = int(np.lexsort((dc, -cnt))[0])
         chosen.append(cands[i])
         S = S[~D[i]]
-    return [Terminal("FH", p.x, p.y, rid, 1, "消火栓") for p, rid in chosen]
+    return [Terminal("FH", p.x, p.y, rid, 1, "消火栓", radius=r_mm) for p, rid in chosen]

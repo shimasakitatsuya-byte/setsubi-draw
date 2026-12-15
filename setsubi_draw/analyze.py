@@ -1,6 +1,7 @@
 """平面図の解析: 壁線 → 室ポリゴン、室名 → 用途、器具 → 室への割当て。"""
 from __future__ import annotations
 import re
+from collections import Counter
 
 from shapely.geometry import Point, Polygon, LineString
 from shapely.ops import unary_union
@@ -113,6 +114,13 @@ def _is_name(t: str) -> bool:
     return bool(re.search(r"[\u3040-\u30ff\u4e00-\u9fff]", t)) and len(t) <= 15
 
 
+REPEATABLE_USES = {"ps", "ds", "eps", "toilet", "stair", "storage"}
+
+
+def _norm_label(t: str) -> str:
+    return re.sub(r"[＜<].*?[＞>]|\s", "", t)
+
+
 def _merge_islands(rooms, wall_half):
     """名前のない室で、周囲がただ一つの室に囲まれているもの（天井表示・什器の外形で
     区切られただけの領域）を、囲んでいる室に統合する。"""
@@ -120,7 +128,8 @@ def _merge_islands(rooms, wall_half):
     while changed:
         changed = False
         for r in sorted(rooms, key=lambda r: r.area_m2):
-            if r.name or r.use != "unknown":
+            # 名前なし、または用途不明の広い領域（棚・ゴンドラの外形で囲まれた売場の一部）
+            if r.use != "unknown" or (r.name and r.area_m2 < 50):
                 continue
             ring = r.poly.buffer(wall_half * 2 + 400, join_style=2).difference(r.poly.buffer(wall_half * 2))
             nb = [o for o in rooms if o is not r and o.poly.intersects(ring)]
@@ -174,13 +183,27 @@ def detect_rooms(plan: Plan, wall_half: float = 60.0, gap_close: float = 150.0,
     plan.outline = type(plan.outline)(plan.outline.exterior)  # 中庭等の穴は無視
 
     # 室名: 室内の文字のうち用途判定できたものを優先
+    # 同じ文字が3回以上ある場合は売場の部門表示・什器の記号（例: 精肉, 惣菜, 特）とみなし室名にしない
+    # （PS・便所・階段など、複数あって当然の室は除く）
+    cnt = Counter(_norm_label(tx.text) for tx in plan.texts)
+    signs = {k for k, n in cnt.items() if n >= 3 and classify_use(k) not in REPEATABLE_USES}
     for r in rooms:
-        inside = [tx.text for tx in plan.texts if r.poly.contains(Point(tx.x, tx.y))]
+        inside = [tx.text for tx in plan.texts if r.poly.contains(Point(tx.x, tx.y))
+                  and _norm_label(tx.text) not in signs]
         known = [(t, classify_use(t)) for t in inside if classify_use(t) != "unknown"]
+        # 「PS仮配置」等の注記: シャフト類の名前は小さい室（≦20m2）にだけ付ける
+        known = [(t, u) for t, u in known if not (u in ("ps", "ds", "eps") and r.area_m2 > 20)]
+        inside = [t for t in inside if not (classify_use(t) in ("ps", "ds", "eps") and r.area_m2 > 20)]
         for t in inside:   # 天井高の記入（例: "CH=2,700" "CH2700"）
             m = re.search(r"CH\s*[=＝:]?\s*([\d,]{3,6})", t.upper())
             if m:
                 r.ceiling_h = float(m.group(1).replace(",", "")) / 1000
+        names_in = {t for t in inside if _is_name(t)}
+        if default_use and r.area_m2 >= 500 and len(names_in) >= 3:
+            # 壁の欠落で複数の室がつながった領域: 建物の主用途とし、含まれる室名を記録
+            r.name, r.use = default_use
+            r.merged_names = sorted(names_in)
+            continue
         if known:
             r.name, r.use = known[0]
         else:

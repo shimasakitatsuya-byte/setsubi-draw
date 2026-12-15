@@ -74,7 +74,16 @@ def write_dxf(res: Result, out_path: str, systems=None):
             # 末端記号
             for t in rt.terminals:
                 p = _off((t.x, t.y), s) if s in ("CW", "HW", "D", "V", "DR") else (t.x, t.y)
-                if s == "SP":
+                if t.radius:
+                    # 包括円（有効範囲: SPヘッド r=2.3m等 / 補助散水栓 15m / 消火栓 25m・15m）
+                    if "F-包括円" not in doc.layers:
+                        doc.layers.add("F-包括円", color=6, linetype="DASHED")
+                    msp.add_circle((t.x, t.y), t.radius, dxfattribs={"layer": "F-包括円"})
+                if s == "SP" and t.label == "補助散水栓":
+                    msp.add_lwpolyline([(p[0] - 300, p[1] - 150), (p[0] + 300, p[1] - 150), (p[0] + 300, p[1] + 150),
+                                        (p[0] - 300, p[1] + 150)], close=True, dxfattribs={"layer": layer})
+                    msp.add_text("補助散水栓", dxfattribs={**txt, "layer": layer + "-文字", "height": 120}).set_placement((p[0] + 350, p[1]))
+                elif s == "SP":
                     msp.add_circle(p, 150, dxfattribs={"layer": layer})
                     msp.add_line((p[0] - 150, p[1]), (p[0] + 150, p[1]), dxfattribs={"layer": layer})
                 elif s == "FH":
@@ -147,6 +156,7 @@ def write_png(res: Result, out_path: str, systems=None, title=""):
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
     from matplotlib import font_manager
+    from matplotlib.patches import Circle
     for f in ("IPAGothic", "IPAPGothic", "Noto Sans CJK JP"):
         if any(f == x.name for x in font_manager.fontManager.ttflist):
             plt.rcParams["font.family"] = f
@@ -186,7 +196,12 @@ def write_png(res: Result, out_path: str, systems=None, title=""):
                             rotation=90 if abs(a[0] - b[0]) < 1 else 0)
             for t in rt.terminals:
                 mk = {"SP": "o", "OA": "s", "EA": "x", "FH": "D", "SE": "s"}.get(s, ".")
-                ax.plot(t.x, t.y, marker=mk, color=color[s], ms=4, mfc="none")
+                if t.label == "補助散水栓":
+                    mk = "s"
+                ax.plot(t.x, t.y, marker=mk, color=color[s], ms=4 if mk == "o" else 6, mfc="none")
+                if t.radius:
+                    ax.add_patch(Circle((t.x, t.y), t.radius, fill=False, ec=color[s], lw=0.4,
+                                        ls=(0, (4, 3)), alpha=0.8))
     for p, syss in res.sources.items():
         name = syss[0] if syss in (["屋外機"], ["屋外桝"]) else "立管(" + "/".join(syss) + ")"
         if p:

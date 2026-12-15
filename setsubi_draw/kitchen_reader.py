@@ -54,10 +54,10 @@ def _kind(s: str) -> str | None:
 
 
 def _size(s: str) -> int | None:
-    m = re.search(r"([0-9OUIl(]{1,3})\s*\(?\s*A", s[:14])
+    m = re.search(r"([0-9OUIlS(]{1,3})\s*\(?\s*A", s[:14])
     if not m:
         return None
-    raw = m.group(1).replace("O", "0").replace("U", "0").replace("I", "1").replace("l", "1").replace("(", "0")
+    raw = m.group(1).replace("O", "0").replace("U", "0").replace("I", "1").replace("l", "1").replace("(", "0").replace("S", "5")
     try:
         v = int(raw)
     except ValueError:
@@ -66,6 +66,43 @@ def _size(s: str) -> int | None:
         return v
     first = raw[0]
     return {"1": 15, "2": 20, "3": 32, "4": 40, "5": 50, "9": 50, "0": 50, "6": 65, "7": 20}.get(first)
+
+
+def _kind_by_words(s: str) -> str | None:
+    """種別の文字が読めない注記を、後半の文言（水栓・シンク・バルブ・製水機 等）から推定する。"""
+    if not _size(s):
+        return None
+    if re.search(r"給湯|湯栓|混合", s):
+        return "HW"
+    if re.search(r"シンク|シック|水栓|水桁|水栓|単水|バルブ|バルプ|バルフ|製水|手洗|温水", s):
+        return "CW"
+    return None
+
+
+def _merge_fragments(lines):
+    """「給水」「給」等の短い断片と、同じ行の右隣の「15A…」を1行に結合する。"""
+    out, used = [], set()
+    for i, (t, x0, y0, x1, y1) in enumerate(lines):
+        if i in used:
+            continue
+        if len(t.replace(" ", "")) <= 3 and re.search(r"給|水|湯", t) and not _size(t):
+            h = y1 - y0
+            best = None
+            for j, (u, a0, b0, a1, b1) in enumerate(lines):
+                if j == i or j in used or not _size(u) or _kind(u):
+                    continue
+                if abs((b0 + b1) / 2 - (y0 + y1) / 2) < max(h, b1 - b0) * 0.8 and 0 <= a0 - x1 < 6 * max(h, 1):
+                    if best is None or a0 < lines[best][1]:
+                        best = j
+            if best is not None:
+                u, a0, b0, a1, b1 = lines[best]
+                used.add(best)
+                tt = t.replace(" ", "")
+                tt = "給湯" if "湯" in tt else "給水"
+                out.append((tt + u, x0, min(y0, b0), a1, max(y1, b1)))
+                continue
+        out.append((t, x0, y0, x1, y1))
+    return [l for k, l in enumerate(out)]
 
 
 def _ocr_lines(png: str, psm: str) -> list:
@@ -169,7 +206,7 @@ def read_sheet(path: str, page: int, scale: float = 50.0) -> KitchenSheet:
         w, h = im.size
         im.transform((w, h), Image.AFFINE, (1, SHEAR, 0, 0, 1, 0), resample=Image.BICUBIC,
                      fillcolor=255).save(f"{d}/s.png")
-        lines = _ocr_lines(f"{d}/s.png", "3") + _ocr_lines(f"{d}/s.png", "11")
+        lines = _merge_fragments(_ocr_lines(f"{d}/s.png", "3")) + _merge_fragments(_ocr_lines(f"{d}/s.png", "11"))
     px2pt = 72.0 / DPI
     segs = _segments(pg)
     # 図の中心（線の重心）
@@ -177,8 +214,10 @@ def read_sheet(path: str, page: int, scale: float = 50.0) -> KitchenSheet:
     ys = [p[1] for s in segs for p in s]
     center = (sum(xs) / len(xs), sum(ys) / len(ys)) if xs else (pg.rect.width / 2, pg.rect.height / 2)
     seen = []
+    # 種別が読めた行を先に採用し、文言からの推定は重複しない場合のみ
+    lines = sorted(lines, key=lambda l: _kind(l[0]) is None)
     for s, x0, y0, x1, y1 in lines:
-        kind = _kind(s)
+        kind = _kind(s) or _kind_by_words(s)
         size = _size(s)
         if not kind or not size:
             continue
@@ -190,6 +229,10 @@ def read_sheet(path: str, page: int, scale: float = 50.0) -> KitchenSheet:
             continue          # psm 3 と 11 の重複
         seen.append((X0, Y0))
         pt = _follow_leader(segs, X0, Y0, X1, Y1, center)
+        if pt is None and not _kind(s):
+            continue          # 文言から推定した注記は引出線が追えた場合のみ採用
+        if pt and any(c.kind == kind and abs(c.x - pt[0]) < 3 and abs(c.y - pt[1]) < 3 for c in ks.connections):
+            continue          # 同じ接続点（psm 3 / 11 の重複）
         c = Connection(kind, size, *(pt or ((X0 + X1) / 2, Y1)), s[:60],
                        indirect=("間接" in s or "剛接" in s or "(HT)" in s or "HI)" in s),
                        found_leader=pt is not None)

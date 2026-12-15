@@ -27,6 +27,7 @@ class Room:
     use: str = "unknown"      # rules.ROOM_USES のキー
     fixtures: list = field(default_factory=list)
     ceiling_h: float | None = None    # 図面の CH 記入があれば [m]
+    merged_names: list = field(default_factory=list)   # 壁の欠落で統合された室の名前
 
     @property
     def area_m2(self) -> float:
@@ -58,6 +59,7 @@ class Terminal:
     load: float = 0.0      # 系統ごとの負荷（給水負荷単位/排水負荷単位/風量m3h/個数/kW）
     label: str = ""
     min_size: int = 0
+    radius: float = 0.0    # 包括円の半径 [mm]（SPヘッド・補助散水栓・消火栓）
 
 
 @dataclass
