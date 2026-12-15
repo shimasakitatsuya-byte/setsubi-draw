@@ -68,6 +68,12 @@ def _pick_shaft(plan: Plan, terms, warnings, uses=("ps",)):
         r = min(cands, key=lambda r: r.poly.centroid.distance(Point(cx, cy)))
         p = r.poly.representative_point()
         return (p.x, p.y)
+    hints = [h for h in getattr(plan, "ps_hints", []) if plan.outline.buffer(500).contains(Point(h))]
+    if hints and "ps" in uses:
+        h = min(hints, key=lambda h: math.dist(h, (cx, cy)))
+        warnings.append(f"PS が図面にありません。他の階のPS位置 ({h[0]:.0f},{h[1]:.0f}) にそろえて立管を通しました"
+                        "（この階にもPSの確保が必要です）。")
+        return h
     p = plan.outline.exterior.interpolate(plan.outline.exterior.project(Point(cx, cy)))
     warnings.append(f"{'/'.join(uses).upper()} が図面にありません。立管位置を外壁際 ({p.x:.0f},{p.y:.0f}) に仮置きしました。")
     return (p.x, p.y)
@@ -86,7 +92,13 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
     cond = cond or BuildingConditions()
     floor = floor or (cond.floors[0] if cond.floors else FloorInfo())
     plan = io_input.load(path, **load_kw)
-    analyze.detect_rooms(plan, default_use=MAIN_USE.get(cond.fire_use))
+    off = getattr(floor, "offset", None)
+    if off:
+        io_input.translate(plan, off[0], off[1])
+    # JWW（CADの室名文字がある図面）では、名前のない領域（外周の庇・寸法の囲み等）を主用途の室とみなさない
+    analyze.detect_rooms(plan, default_use=None if plan.source_type == "jww"
+                         else MAIN_USE.get(cond.fire_use))
+    plan.ps_hints = list(getattr(cond, "_ps_hints", []))
     floor_area = sum(r.area_m2 for r in plan.rooms)
     if not cond.total_area:
         cond.total_area = floor_area * max(1, cond.total_floors)
@@ -430,6 +442,57 @@ class BuildingResult:
     spec: object = None
 
 
+def _read_checklist(cond) -> list:
+    """法規チェックリストの記載から排煙・換気の方針を読み取り、建物条件に反映する。"""
+    from . import jww_reader as jr
+    try:
+        if cond.law_checklist.lower().endswith(".jww"):
+            texts = [e.text for e in jr.entities_mm(jr.read(cond.law_checklist)) if e.kind == "text"]
+        else:
+            import ezdxf
+            texts = [e.dxf.text for e in ezdxf.readfile(cond.law_checklist).modelspace().query("TEXT")]
+    except Exception as ex:
+        return [f"法規チェックリストを読めませんでした: {ex}"]
+    t = "\n".join(texts)
+    notes = []
+    n1436 = t.count("1436")
+    if ("排煙機" not in t and "機械排煙" not in t) and (n1436 or "自然排煙" in t or "排煙上有効" in t):
+        cond.smoke_natural = True
+        cond.force_basis.setdefault("SE", "法規チェックリスト")
+        notes.append(f"法規チェックリスト: 排煙は告示1436号による免除（{n1436}室）と自然排煙（有効開口）の方針 → 機械排煙は作図しません")
+    if "機械換気" in t:
+        notes.append(f"法規チェックリスト: 換気は機械換気（{t.count('機械換気')}室）→ 全居室に機械換気を作図")
+    return notes
+
+
+def _align_floors(floors, load_kw):
+    """通り芯の符号（X1,X2…/Y1,Y2… や 1,2…/A,B…）で各階の原点を最下階に合わせる。"""
+    notes = []
+    grids = {}
+    for f in floors:
+        if getattr(f, "offset", None):
+            continue
+        try:
+            p = io_input.load(f.path, **load_kw)
+        except Exception:
+            continue
+        if getattr(p, "grid", None) and (p.grid["x"] or p.grid["y"]):
+            grids[f.name] = (f, p.grid)
+    if len(grids) < 2:
+        return notes
+    base_f, base_g = min(grids.values(), key=lambda v: v[0].level)
+    for f, g in grids.values():
+        if f is base_f:
+            continue
+        o = io_input.grid_offset(base_g, g)
+        if o and (abs(o[0]) > 1 or abs(o[1]) > 1):
+            f.offset = (o[0], o[1])
+            notes.append(f"{f.name}: 通り芯の符号 {o[2]} 本で {base_f.name} に位置合わせ（移動 {o[0]:.0f}, {o[1]:.0f} mm）")
+        elif not o:
+            notes.append(f"{f.name}: {base_f.name} と共通の通り芯符号がなく、位置合わせできませんでした。")
+    return notes
+
+
 def run_building(cond: BuildingConditions, res: float = 200.0, **load_kw) -> BuildingResult:
     spec = None
     if cond.spec_pdf:
@@ -437,6 +500,9 @@ def run_building(cond: BuildingConditions, res: float = 200.0, **load_kw) -> Bui
         spec = spec_reader.read_spec(cond.spec_pdf, [p - 1 for p in cond.spec_pages] or None)
         spec_reader.apply_to_conditions(spec, cond)
     floors = sorted([f for f in cond.floors if f.path], key=lambda f: -f.level)
+    align_notes = _align_floors(floors, load_kw)
+    if cond.law_checklist:
+        align_notes += _read_checklist(cond)
     if not cond.total_area:
         # 延べ面積の推定には全階の床面積が必要なので、先に室認識だけ行う
         tot = 0
@@ -446,8 +512,17 @@ def run_building(cond: BuildingConditions, res: float = 200.0, **load_kw) -> Bui
             tot += sum(r.area_m2 for r in p.rooms)
         n_missing = max(0, cond.total_floors - len(floors))
         cond.total_area = tot + (tot / max(1, len(floors))) * n_missing
-    results = [run_floor(f.path, cond, f, res=res, **load_kw) for f in floors]
+    # 下の階から順に処理し、PSのない階は他の階のPS位置にそろえる（結果は上階から並べ直す）
+    cond._ps_hints = []
+    results = []
+    for f in sorted(floors, key=lambda f: f.level):
+        r = run_floor(f.path, cond, f, res=res, **load_kw)
+        if r.stack_xy and not any("外壁際" in w for w in r.warnings):
+            cond._ps_hints.append(r.stack_xy)
+        results.append(r)
+    results.sort(key=lambda r: -r.floor.level)
     B = BuildingResult(cond, results)
+    B.warnings[:0] = align_notes
     B.spec = spec
     xs = [r.stack_xy for r in results if r.stack_xy]
     for r in results[1:]:

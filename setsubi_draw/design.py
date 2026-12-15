@@ -171,6 +171,15 @@ def design_rooms(plan: Plan, opt: Options):
                     terms["DR"].append(Terminal("DR", x + 300, y + 300, room.id, unit, "DR"))
 
         # ---- 衛生器具
+        need_est = (u == "pantry" and not room.fixtures) or \
+            (u == "toilet" and not any(f.kind in ("wc_fv", "wc_tank", "urinal") for f in room.fixtures))
+        if need_est:
+            room.fixtures = room.fixtures + [f for f in _estimate_fixtures(room)
+                                             if not (f.kind == "lav" and room.fixtures)]
+            if room.fixtures:
+                d.warnings.append("衛生器具が図面から読めないため、室の大きさから推定しました（" +
+                                  "・".join(sorted({rules.FIXTURES[f.kind][0] for f in room.fixtures})) +
+                                  f" 計{len(room.fixtures)}台）。器具配置を確認してください。")
         if room.fixtures:
             far = None
             for f in room.fixtures:
@@ -216,6 +225,33 @@ def design_rooms(plan: Plan, opt: Options):
                 terms["SP"].append(Terminal("SP", t.x, t.y, t.room_id, 1, "補助散水栓", rules.SP_AUX_BRANCH,
                                             radius=rules.SP_AUX_RADIUS * 1000))
     return designs, terms
+
+
+def _estimate_fixtures(room):
+    """器具が描かれていない（記号が名前のない図形の）便所・給湯室に器具を推定配置する。★
+
+    便所: 約3m2に1台の大便器（男子便所は半数を小便器）、2台に1台の洗面器。給湯室: 流し1台。
+    器具は室の長辺の壁沿いに並べる。
+    """
+    from .model import FixtureInsert
+    A = room.area_m2
+    g = room.poly.buffer(-300)
+    if g.geom_type == "MultiPolygon":
+        g = max(g.geoms, key=lambda x: x.area)
+    if g.is_empty or g.geom_type != "Polygon":
+        return []
+    ring = g.exterior
+    if room.use == "pantry":
+        p = ring.interpolate(0.1, normalized=True)
+        return [FixtureInsert("sink", p.x, p.y, "推定")]
+    n = max(1, round(A / 3.0))
+    male = "男" in (room.name or "")
+    kinds = []
+    for i in range(n):
+        kinds.append("urinal" if male and i % 2 == 1 else "wc_tank")
+    kinds += ["lav"] * max(1, n // 2)
+    return [FixtureInsert(k, *(lambda p: (p.x, p.y))(ring.interpolate((i + 0.5) / len(kinds) * 0.5, normalized=True)),
+                          "推定") for i, k in enumerate(kinds)]
 
 
 def _place_hydrants(plan: Plan, r_mm: float, area=None):

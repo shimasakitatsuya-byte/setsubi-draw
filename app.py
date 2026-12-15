@@ -34,13 +34,15 @@ with st.sidebar:
 
 # ------------------------------------------------------------ 1. 平面図
 st.header("1. 各階の平面図")
-files = st.file_uploader("平面図（DXF または ベクターPDF）。複数階をまとめて選択できます", type=["dxf", "pdf"],
+files = st.file_uploader("平面図（JWW・DXF・ベクターPDF）。複数階をまとめて選択できます（階の位置は通り芯で自動合わせ）",
+                         type=["jww", "dxf", "pdf"],
                          accept_multiple_files=True)
 c1, c2 = st.columns(2)
 scale = c1.number_input("PDFの縮尺（1/○○ の分母。A3縮小版なら A1縮尺の2倍）", value=100, step=50)
 pdf_page = c2.number_input("PDFの平面図のページ番号（1始まり）", value=1, step=1)
 spec_file = st.file_uploader("特記仕様書（PDF・任意）: ●印の設備工事・延床面積・構造を自動で読み取ります", type=["pdf"])
 spec_pages = st.text_input("特記仕様書のページ（例: 1 または 1,2）", value="1")
+law_file = st.file_uploader("法規チェックリスト（JWW/DXF・任意）: 排煙・換気の方針を読み取ります", type=["jww", "dxf"])
 kitchen_files = st.file_uploader("厨房機器の給排水設備図（PDF・任意・複数可）: 接続点を読み取り、平面図に自動で位置合わせして配管します",
                                  type=["pdf"], accept_multiple_files=True)
 kitchen_rows = []
@@ -158,6 +160,11 @@ if st.button("自動作図を実行", type="primary", disabled=not floors):
             w.write(spec_file.getbuffer())
         cond.spec_pdf = sp
         cond.spec_pages = [int(x) for x in spec_pages.replace("，", ",").split(",") if x.strip().isdigit()]
+    if law_file:
+        lp = os.path.join(work, "law_" + law_file.name)
+        with open(lp, "wb") as w:
+            w.write(law_file.getbuffer())
+        cond.law_checklist = lp
     for f, room, kpage, kscale in kitchen_rows:
         kp = os.path.join(work, "kitchen_" + f.name)
         with open(kp, "wb") as w:

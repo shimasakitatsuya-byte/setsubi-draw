@@ -147,13 +147,13 @@ def _merge_islands(rooms, wall_half):
 
 def detect_rooms(plan: Plan, wall_half: float = 60.0, gap_close: float = 150.0,
                  min_room_m2: float = 0.5, outline_close: float = 3000.0,
-                 default_use: tuple | None = None) -> Plan:
+                 default_use: tuple | None = None, door_max: float = 2100.0) -> Plan:
     """壁線から室を抽出する。扉開口は小口/端点の対応で閉じ、窓など外壁の開口は
     建物外形（大きなクロージング）で閉じる。"""
     if not plan.walls:
         raise ValueError("壁線が見つかりません。--wall-layers で壁レイヤを指定してください。")
     plan.walls = _drop_islands(plan.walls)
-    bridges = _bridge_openings(plan.walls)
+    bridges = _bridge_openings(plan.walls, max_gap=door_max)
     lines = plan.walls + bridges + list(plan.fire_lines)   # 防火区画線も壁として扱う
     wall_u = unary_union([w.buffer(wall_half, cap_style=2) for w in lines])
     walls_c = wall_u.buffer(gap_close, join_style=2).buffer(-gap_close, join_style=2)

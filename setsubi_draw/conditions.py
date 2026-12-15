@@ -41,6 +41,7 @@ class FloorInfo:
     path: str = ""             # 平面図ファイル
     floor_height: float = 4.0  # 階高 [m]
     windowless: bool = False   # 無窓階（消防法施行規則5条の3）
+    offset: tuple | None = None  # 図面の平行移動 [mm]（未指定なら通り芯符号で自動）
 
 
 @dataclass
@@ -70,6 +71,7 @@ class BuildingConditions:
     # 厨房機器メーカーの給排水設備図（接続点を読み取り、平面図に自動で位置合わせする）
     #   {"path": "惣菜.pdf", "page": 5, "scale": 50, "room": "惣菜作業室"}  page省略時は自動検出
     kitchen_sheets: list = field(default_factory=list)
+    law_checklist: str = ""             # 法規チェックリスト（JWW/DXF）: 排煙・換気の方針を読み取る
     spec_pdf: str = ""                  # 特記仕様書PDF（指定すると設備の有無を自動で読み取る）
     spec_pages: list = field(default_factory=list)
 

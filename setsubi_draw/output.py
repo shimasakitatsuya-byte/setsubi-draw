@@ -25,6 +25,7 @@ def _off(p, s):
 
 def write_dxf(res: Result, out_path: str, systems=None):
     import ezdxf
+    full_base = systems is None
     systems = systems or list(rules.SYSTEMS)
     if res.plan.source_type == "dxf":
         doc = ezdxf.readfile(res.plan.source_path)
@@ -35,10 +36,19 @@ def write_dxf(res: Result, out_path: str, systems=None):
                 e.dxf.color = 8
             except Exception:
                 pass
+    elif res.plan.source_type == "jww" and full_base:
+        # 元のJWW図面（全レイヤ）を下図として灰色で取り込み、その上に設備レイヤを追加する
+        from . import jww_reader as jr
+        off = getattr(res.floor, "offset", None) or (0.0, 0.0)
+        doc = jr.build_dxf(jr.read(res.plan.source_path), off[0], off[1], color=8)
+        msp = doc.modelspace()
     else:
         doc = ezdxf.new("R2018", setup=True)
         msp = doc.modelspace()
         doc.layers.add("A-建築", color=8)
+        if res.plan.source_type == "jww":
+            for ls in res.plan.walls:
+                msp.add_line(ls.coords[0], ls.coords[1], dxfattribs={"layer": "A-建築"})
         for ls in res.plan.raw_lines:
             msp.add_line(ls.coords[0], ls.coords[1], dxfattribs={"layer": "A-建築"})
     doc.header["$INSUNITS"] = 4
@@ -164,7 +174,16 @@ def _save(doc, out_path):
         doc.header["$EXTMAX"] = ext.extmax
         doc.header["$LIMMIN"] = (ext.extmin.x, ext.extmin.y)
         doc.header["$LIMMAX"] = (ext.extmax.x, ext.extmax.y)
-        zoom.extents(msp, factor=1.05)
+        # 初期表示は図形の大部分が入る範囲（離れた所にある孤立した文字などで縮小表示にならないように）
+        import numpy as np
+        pts = [(e.dxf.start.x, e.dxf.start.y) for e in msp.query("LINE")]
+        if len(pts) > 50:
+            a = np.array(pts)
+            lo, hi = np.percentile(a, 0.5, axis=0), np.percentile(a, 99.5, axis=0)
+            pad = 0.05 * (hi - lo)
+            zoom.window(msp, tuple(lo - pad), tuple(hi + pad))
+        else:
+            zoom.extents(msp, factor=1.05)
     doc.saveas(out_path)
 
 
