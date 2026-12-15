@@ -59,9 +59,11 @@ class BuildingConditions:
     ceiling_h: float = 2.7               # 天井高 [m]
     slab_t: float = 0.15                 # スラブ厚 [m]
     beam_depth: float = 0.7              # 大梁せい [m]（スラブ上端から）
+    evac_verified: bool = False          # 全館避難安全検証法（令129条の2）で安全性を確かめた建築物
     smoke_natural: bool = False          # 自然排煙が可能（開放可能部分≧床面積1/50）
     kitchen_kw: float = 20.0             # 厨房の火気使用量 [kW]
     hood_coef: int = 40                  # 40KQ(フードなし)/30KQ(I型)/20KQ(II型)
+    vent: str = "pipe"                   # pipe（通気管）/ aav（通気弁・通気金物）
     hot_water: str = "auto"              # auto / central / local / none
     outdoor_unit_xy: tuple | None = None  # 屋外機位置 [mm]（未指定なら外壁上に自動）
     floors: list = field(default_factory=lambda: [FloorInfo()])

@@ -114,6 +114,10 @@ def smoke_exhaust(c: BuildingConditions, f: FloorInfo, floor_area: float) -> Jud
         r.append("令126条の2第1項: 排煙上の無窓居室（令116条の2第1項2号）")
     if _in(c.fire_use, "7"):
         return Judgement("SE", "排煙設備", False, "令126条の2第1項2号: 学校等は適用除外")
+    if getattr(c, "evac_verified", False):
+        return Judgement("SE", "排煙設備", False, ((" / ".join(r) + " → ") if r else "") +
+                         "令129条の2（全館避難安全検証法）により令126条の2・126条の3を適用除外"
+                         "（法規チェックリスト）。区画・内装等の検証条件は意匠側で確認")
     method = "自然排煙（開放可能部分≧床面積1/50, 令126条の3第1項3号）" if c.smoke_natural else \
         "機械排煙（令126条の3第1項9号: 120m3/min以上かつ1m3/min・m2以上）"
     return Judgement("SE", "排煙設備", bool(r) and not c.smoke_natural,
@@ -129,7 +133,7 @@ def judge(c: BuildingConditions, f: FloorInfo, floor_area: float, has_hot_fixtur
         "SE": smoke_exhaust(c, f, floor_area),
         "VENT": Judgement("VENT", "機械換気（居室・便所等）", True,
                           "建基法28条2項・3項, 令20条の2, 令20条の8（シックハウス: 全居室に24時間換気）"),
-        "AC": Judgement("AC", "空気調和設備", True, "居室の温熱環境確保（建築物衛生法 令2条: 延べ3000m2以上の特定建築物は基準適合が必要）"
+        "AC": Judgement("AC", "空気調和設備", True, "居室の温熱環境確保（設計方針）。建築物衛生法 令1条: 店舗で延べ3000m2以上は特定建築物 → 空気環境の管理基準（温度17〜28℃・相対湿度40〜70%等）を満たす計画とする"
                         if c.total_area >= 3000 else "居室の温熱環境確保（設計方針）"),
         "HW": Judgement("HW", "給湯設備",
                         c.hot_water != "none" and (c.hot_water != "auto" or has_hot_fixtures),
@@ -152,4 +156,8 @@ def judge(c: BuildingConditions, f: FloorInfo, floor_area: float, has_hot_fixtur
     if out["SP"].required and out["FH"].required and "FH" not in c.force:
         out["FH"].required = False
         out["FH"].basis += " → 令11条4項: スプリンクラー有効範囲内は設置免除"
+    if out["SP"].required and "令11条1項" in out["FH"].basis and \
+            any(r.get("key") == "SP" and r.get("aux_hydrant") for r in c.local_rules):
+        out["FH"].basis += ("。SPヘッドを設けない部分（便所・プレファブ等）は有効範囲外のため、"
+                            "補助散水栓（規則13条の6第4項の基準）で包含して代替（所轄消防と協議）")
     return out

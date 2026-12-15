@@ -17,7 +17,7 @@ from .conditions import BuildingConditions, FloorInfo
 from .model import Plan, Route, Terminal
 
 # 名前のない大きな室に当てはめる主用途（消防法施行令別表第一の項 → 室名・室用途）
-MAIN_USE = {"4": ("売場", "shop"), "3ロ": ("客席", "shop"), "15": ("事務室", "office"),
+MAIN_USE = {"4": ("店舗", "shop"), "3ロ": ("客席", "shop"), "15": ("事務室", "office"),
             "5ロ": ("住戸", "living"), "7": ("教室", "meeting"), "12イ": ("作業場", "workroom")}
 
 PIPE_SYSTEMS = ["D", "CW", "HW", "V", "DR", "SP", "FH"]
@@ -221,6 +221,16 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
         return Route(sysk, src, ts, router.segments(grid, parent, label))
 
 
+    if judg["HW"].required and getattr(cond, "hot_water", "auto") == "local":
+        hot_rooms = sorted({d.room.name for d in designs if d.room.use != "toilet"
+                            and any(rules.FIXTURES[f.kind][5] for f in d.room.fixtures)})
+        R.warnings.append("給湯は局所式（各室に電気温水器・瞬間湯沸器）とし、中央式の給湯配管は作図していません。"
+                          "対象室: " + "・".join(hot_rooms))
+    food = sorted({d.room.name for d in designs if d.room.use in ("workroom", "kitchen")
+                   and any(k in (d.room.name or "") for k in ("精肉", "鮮魚", "惣菜", "寿司", "厨房", "調理", "ベーカリー"))})
+    if food:
+        R.warnings.append("油脂を含む排水の室（" + "・".join(food) + "）はグリース阻集器を経由させる必要があります"
+                          "（昭50建告1597号 第2第6号・下水道条例）。阻集器の位置は未作図のため指定してください。")
     tank_room = next((r for r in plan.rooms if "受水槽" in (r.name or "")), None)
     fire_tank = any("消火水槽" in t.text for t in plan.texts + getattr(plan, "other_texts", []))
     pump_room = next((r for r in plan.rooms if "消火ポンプ" in (r.name or "")
@@ -252,6 +262,17 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
                     R.routes[sysk] = [rt for rt in R.routes[sysk] if rt.source != src] + \
                         [_label_route(sysk, src, ts, parent, cells)]
                 R._cw_relabel = _relabel
+            continue
+        elif sysk == "V" and getattr(cond, "vent", "pipe") == "aav":
+            R.warnings.append(f"通気は通気弁（通気金物）とし、通気管は作図していません（器具群 {len(ts)} 箇所に通気弁）。"
+                              "通気弁は SHASE-S218 適合品・点検口のある位置に設けてください。")
+            continue
+        elif sysk == "CW" and tank_room is None and cond.floors_above == 1 and cond.floors_below == 0:
+            # 平屋で受水槽なし: 水道本管から量水器を経て直結給水。屋外（量水器側）から最寄りの外壁で引き込む
+            src = _outfall(plan, ts)
+            _route_pipe(sysk, src, ts, True, "給水引込み（屋外・量水器から直結）")
+            R.warnings.append("給水は受水槽がないため水道直結とし、屋外（量水器側）から外壁を貫通して引き込みました。"
+                              "量水器・引込み位置は配置図で確認してください。")
             continue
         elif sysk in ("SP", "FH") and pump_room is not None:
             # 消火ポンプ室（消火水槽・加圧送水装置）がある場合はそこを起点にする
@@ -536,6 +557,7 @@ def _read_checklist(cond) -> list:
     if "全館避難安全検証" in t and "排煙機" not in t and "機械排煙" not in t:
         # 令129条の2（全館避難安全性能）を確かめた建築物は令126条の2・3（排煙設備）を適用しない
         cond.smoke_natural = True
+        cond.evac_verified = True
         cond.force_basis.setdefault("SE", "法規チェックリスト（全館避難安全検証法）")
         notes.append("法規チェックリスト: 売場は全館避難安全検証法（令129条の2）により排煙設備の規定を適用除外、"
                      "作業室等は自然排煙（有効開口）の方針 → 機械排煙は作図しません")

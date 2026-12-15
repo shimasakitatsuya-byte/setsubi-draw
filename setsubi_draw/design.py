@@ -35,7 +35,7 @@ class Options:
             "fireproof" if c.structure == "fireproof" else "other"
         return cls(building=b, sprinkler=judg["SP"].required, special_building=c.special_building,
                    kitchen_kw=c.kitchen_kw, hood_coef=c.hood_coef, ceiling_h=c.ceiling_h,
-                   hot_water=judg["HW"].required, hydrant=judg["FH"].required, smoke=judg["SE"].required,
+                   hot_water=judg["HW"].required and getattr(c, "hot_water", "auto") != "local", hydrant=judg["FH"].required, smoke=judg["SE"].required,
                    ventilation=judg["VENT"].required, air_conditioning=judg["AC"].required,
                    sp_scope=_sp_rule(c, "scope_uses"), sp_aux=bool(_sp_rule(c, "aux_hydrant")))
 
@@ -206,7 +206,9 @@ def design_rooms(plan: Plan, opt: Options):
 
         # ---- スプリンクラー（消防法施行規則13条の2）
         in_scope = opt.sp_scope is None or u in opt.sp_scope
-        if opt.sprinkler and u not in rules.SP_EXEMPT_USES and u != "unknown" and in_scope:
+        # 室名のない室: 範囲に "unknown" を含む場合のみ、10m2以上をヘッドの対象にする（小さいものはプレファブ内の区切り等）
+        unk_ok = u != "unknown" or (bool(opt.sp_scope) and "unknown" in opt.sp_scope and A >= 10)
+        if opt.sprinkler and u not in rules.SP_EXEMPT_USES and unk_ok and in_scope:
             r = rules.SP_RADIUS[opt.building] * 1000
             pts = _sprinkler_points(room, r)
             d.sp_heads = len(pts)
@@ -264,6 +266,11 @@ def _estimate_fixtures(room):
         c = room.poly.representative_point()
         out.append(FixtureInsert("sump", c.x, c.y, "推定（床排水）"))
         return out
+    if any(k in (room.name or "") for k in ("便房", "多目的", "福祉", "だれでも", "バリアフリー")):
+        # 福祉型便房・多目的便所は1人用（大便器1・洗面器1）。オストメイト等は器具表で確認 ★
+        kinds = ["wc_tank", "lav"]
+        return [FixtureInsert(k, *(lambda p: (p.x, p.y))(ring.interpolate((i + 0.5) / 2 * 0.5, normalized=True)),
+                              "推定") for i, k in enumerate(kinds)]
     n = max(1, round(A / 3.0))
     male = "男" in (room.name or "")
     kinds = []

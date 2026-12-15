@@ -152,7 +152,8 @@ def write_dxf(res: Result, out_path: str, systems=None):
     for p, syss in res.sources.items():
         if p is None:
             continue
-        name = syss[0] if syss in (["屋外機"], ["屋外桝"]) else "立管(" + "/".join(syss) + ")"
+        name = syss[0] if (syss in (["屋外機"], ["屋外桝"]) or (len(syss) == 1 and "屋外" in syss[0])) \
+            else "立管(" + "/".join(syss) + ")"
         msp.add_circle(p, 250, dxfattribs={"layer": "M-機器"})
         msp.add_text(name, dxfattribs={**txt, "layer": "M-機器", "height": 180}).set_placement((p[0] + 300, p[1] + 300))
     # 室情報
@@ -283,7 +284,8 @@ def write_png(res: Result, out_path: str, systems=None, title=""):
                     ax.add_patch(Circle((t.x, t.y), t.radius, fill=False, ec=color[s], lw=0.4,
                                         ls=(0, (4, 3)), alpha=0.8))
     for p, syss in res.sources.items():
-        name = syss[0] if syss in (["屋外機"], ["屋外桝"]) else "立管(" + "/".join(syss) + ")"
+        name = syss[0] if (syss in (["屋外機"], ["屋外桝"]) or (len(syss) == 1 and "屋外" in syss[0])) \
+            else "立管(" + "/".join(syss) + ")"
         if p:
             ax.plot(*p, marker="*", color="k", ms=10)
             ax.text(p[0] + 300, p[1] + 300, name, fontsize=6)
@@ -338,6 +340,14 @@ def report_lines(res: Result, cond) -> list:
               f"水平距離 r = {sp_r} m の円で天井全域を包含（正方形配置 間隔 r√2）", "", "| 室名 | ヘッド数 |", "|---|---|"]
         L += [f"| {d.room.name} | {d.sp_heads} |" for d in res.designs if d.sp_heads]
         L += ["", f"合計 {sum(d.sp_heads for d in res.designs)} 個", ""]
+        # 水源・ポンプ（規則13条の6第1項・第2項, 規則14条1項11号）: 同時開放個数 × 1.6m3、× 90 L/min ★
+        hs = bool(getattr(cond, "hs_sprinkler", False))
+        big = str(getattr(cond, "fire_use", "")).startswith("4")
+        nh = (12 if hs else 15) if big else (8 if hs else 10)
+        L += [f"- 水源: 同時開放 {nh} 個（{'(4)項' if big else '一般'}・{'高感度型' if hs else '標準型'}、規則13条の6第1項）"
+              f" × 1.6 m³ = {nh * 1.6:.1f} m³ 以上",
+              f"- 加圧送水装置: {nh} 個 × 90 L/min = {nh * 90} L/min 以上（規則14条1項11号）。"
+              "揚程は配管摩擦損失＋落差＋ヘッド放水圧0.1MPaで別途算定", ""]
     if "FH" in res.routes:
         n = sum(len(rt.terminals) for rt in res.routes["FH"])
         L += ["### 6. 屋内消火栓（令11条3項）", "", f"1号消火栓 {n} 箇所（ホース接続口まで水平距離25m以内で階全域を包含）", ""]
