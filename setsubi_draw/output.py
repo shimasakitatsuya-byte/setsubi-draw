@@ -148,6 +148,21 @@ def write_dxf(res: Result, out_path: str, systems=None):
             lines.append(f"冷房 {d.cooling_kw:.1f}kW")
         msp.add_mtext("\\P".join(lines), dxfattribs={"layer": "M-室情報", "char_height": 150, "style": "JP"}
                       ).set_location((c.x, c.y - 400))
+    _save(doc, out_path)
+
+
+def _save(doc, out_path):
+    """図形範囲（$EXTMIN/$EXTMAX）と初期表示を図面全体に合わせて保存する。
+    （未設定だとCADビューアが原点付近を表示し、何も描かれていないように見える）"""
+    from ezdxf import bbox, zoom
+    msp = doc.modelspace()
+    ext = bbox.extents(msp, fast=True)
+    if ext.has_data:
+        doc.header["$EXTMIN"] = ext.extmin
+        doc.header["$EXTMAX"] = ext.extmax
+        doc.header["$LIMMIN"] = (ext.extmin.x, ext.extmin.y)
+        doc.header["$LIMMAX"] = (ext.extmax.x, ext.extmax.y)
+        zoom.extents(msp, factor=1.05)
     doc.saveas(out_path)
 
 
@@ -379,7 +394,7 @@ def write_riser_dxf(B, out_path: str):
         msp.add_text(k, dxfattribs={"style": "JP", "height": 220, "layer": "系統図-床"}).set_placement((3000 * (j + 1) - 400, n * H + 600))
     msp.add_text("設備系統図（立管図）自動作図　※分岐の数値は各階負荷（FU/DFU/個数/m3/min）",
                  dxfattribs={"style": "JP", "height": 250, "layer": "系統図-床"}).set_placement((0, n * H + 1300))
-    doc.saveas(out_path)
+    _save(doc, out_path)
 
 
 def export_all(B, out_dir: str) -> list:
