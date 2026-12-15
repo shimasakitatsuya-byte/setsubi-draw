@@ -144,6 +144,9 @@ SP_RADIUS = {"fireproof": 2.3, "fireproof_hs": 2.6, "other": 2.1}
 BURIED_COVER = 0.3
 BURIED_DEPTH_MAX = 1.2
 OUTFALL_CLUSTER = 12.0        # この距離[m]以内の排水末端は同じ屋外桝系統にまとめる ★
+GREASE_ROOMS = ("精肉", "鮮魚", "惣菜", "寿司", "厨房", "調理", "ベーカリー", "揚物")   # 油脂を含む排水の室
+GT_MAX_DIST = 3.0             # グリース阻集器は最終の排水器具から [m] 以内（ユーザー指定 2026-12-15）
+GT_OFFSET = 1.2               # 最終器具から放流側へ寄せる距離 [m]
 PERIM_CLUSTER = 5.0           # 平屋の外周排水: この距離[m]以内の器具を同じ外壁出口にまとめる ★
 PERIM_OFFSET = 1.0            # 外周の屋外排水管の位置（外壁から[m]） ★
 PERIM_MIN = 100               # 屋外排水管の最小口径[A]（宅地内の主管） ★
@@ -156,8 +159,8 @@ BURIED_DEPTH_MAX = 1.2
 OUTFALL_CLUSTER = 12.0        # この距離[m]以内の排水末端は同じ屋外桝系統にまとめる ★
 
 # 補助散水栓への枝管 [A] ★
-SP_AUX_NOT_NEEDED = {"stair", "ps", "ds", "eps", "outdoor"}
-SP_EXEMPT_USES = {"toilet", "bath", "stair", "ps", "ds", "eps", "machine", "outdoor"}
+SP_AUX_NOT_NEEDED = {"stair", "ps", "ds", "eps", "outdoor", "eave", "void"}
+SP_EXEMPT_USES = {"toilet", "bath", "stair", "ps", "ds", "eps", "machine", "outdoor", "eave", "void"}
 # 配管口径とヘッド個数（閉鎖型, 慣用表 / 給排水設計実務の知識 表7・7）★
 SP_PIPE = [(25, 2), (32, 3), (40, 5), (50, 10), (65, 20), (80, 40), (100, 9999)]
 

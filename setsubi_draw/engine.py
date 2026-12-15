@@ -226,11 +226,48 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
                             and any(rules.FIXTURES[f.kind][5] for f in d.room.fixtures)})
         R.warnings.append("給湯は局所式（各室に電気温水器・瞬間湯沸器）とし、中央式の給湯配管は作図していません。"
                           "対象室: " + "・".join(hot_rooms))
-    food = sorted({d.room.name for d in designs if d.room.use in ("workroom", "kitchen")
-                   and any(k in (d.room.name or "") for k in ("精肉", "鮮魚", "惣菜", "寿司", "厨房", "調理", "ベーカリー"))})
-    if food:
-        R.warnings.append("油脂を含む排水の室（" + "・".join(food) + "）はグリース阻集器を経由させる必要があります"
-                          "（昭50建告1597号の阻集器の規定・下水道条例）。阻集器の位置は未作図のため指定してください。")
+    ev = [r for r in plan.rooms if r.use in ("eave", "void")]
+    if ev and judg["SP"].required:
+        R.warnings.append("SPヘッドを設けない部分: " + "・".join(sorted({f"{r.name}" for r in ev})) +
+                          f"（計{sum(r.area_m2 for r in ev):.0f}m²）。外壁の外側の庇下等は外気に開放され床面積に算入しない部分のため"
+                          "SPの設置対象外（荷さばき等の屋内的用途で床面積に算入する庇下は対象。所轄消防と確認）。"
+                          "フカシ壁の内部は室ではないため対象外。")
+    food_ids = {d.room.id for d in designs if d.room.use in ("workroom", "kitchen")
+                and any(k in (d.room.name or "") for k in rules.GREASE_ROOMS)}
+    def _grease_traps(ts):
+        """油脂を含む排水の室（精肉・鮮魚・惣菜等）: 室内の排水を最終の排水器具から3m以内の
+        グリース阻集器に集め、阻集器の出口から先を一般の排水と同様に流す（昭50建告1597号 阻集器）。"""
+        from shapely.ops import nearest_points
+        out = [t for t in ts if t.room_id not in food_ids]
+        notes = []
+        for rid in sorted(food_ids):
+            rt = [t for t in ts if t.room_id == rid]
+            if not rt:
+                continue
+            room = plan.rooms[rid]
+            ox, oy = _outfall_clear(plan, rt)
+            last = min(rt, key=lambda t: math.hypot(t.x - ox, t.y - oy))     # 最終（最下流）の排水器具
+            d = math.hypot(ox - last.x, oy - last.y) or 1.0
+            step = min(rules.GT_OFFSET * 1000, d)
+            p = Point(last.x + (ox - last.x) / d * step, last.y + (oy - last.y) / d * step)
+            inner = room.poly.buffer(-400)
+            if not inner.is_empty and not inner.contains(p):
+                p = nearest_points(inner, p)[0]
+            gx, gy = p.x, p.y
+            dist = math.hypot(gx - last.x, gy - last.y)
+            name = f"GT グリース阻集器（{room.name}）"
+            _route_pipe("D", (gx, gy), rt, False, name)
+            out.append(Terminal("D", gx, gy, rid, sum(t.load for t in rt), "GT出口", max(t.min_size for t in rt)))
+            notes.append(f"{room.name}（最終器具から{dist / 1000:.1f}m）")
+            if dist > rules.GT_MAX_DIST * 1000:
+                R.warnings.append(f"[{room.name}] グリース阻集器が最終の排水器具から{dist / 1000:.1f}mで、"
+                                  f"{rules.GT_MAX_DIST:.0f}mを超えています。位置を確認してください。")
+        if notes:
+            R.warnings.append("油脂を含む排水はグリース阻集器（床埋込型）を経由させました: " + "・".join(notes) +
+                              "。阻集器は最終の排水器具から3m以内とし、容量は SHASE-S217 により器具・使用状況から選定"
+                              "（特記: トラップジーラは支給品）。")
+        return out
+
     tank_room = next((r for r in plan.rooms if "受水槽" in (r.name or "")), None)
     fire_tank = any("消火水槽" in t.text for t in plan.texts + getattr(plan, "other_texts", []))
     pump_room = next((r for r in plan.rooms if "消火ポンプ" in (r.name or "")
@@ -240,6 +277,8 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
         if not ts:
             continue
         R.floor_loads[sysk] = sum(t.load for t in ts)
+        if sysk == "D" and food_ids:
+            ts = _grease_traps(ts)
         if sysk == "D" and buried:
             R.floor_loads[sysk] = 0       # 最下階は単独排水（立管に負荷をかけない）
             if cond.floors_above == 1 and cond.floors_below == 0:

@@ -307,6 +307,12 @@ def _merge_toilet_anterooms(rooms, gap=280.0, min_share=900.0, max_m2=10.0):
     return out
 
 
+def _mean_width(g):
+    xy = list(g.minimum_rotated_rectangle.exterior.coords)
+    e1, e2 = math.dist(xy[0], xy[1]), math.dist(xy[1], xy[2])
+    return g.area / max(e1, e2, 1.0)
+
+
 def _corridor_shape(g, max_w=4000.0, ratio=5.0, min_m2=20.0):
     """幅 max_w 以下で長さが幅の ratio 倍以上の細長い形（通路）か。"""
     if g.area < min_m2 * 1e6:
@@ -350,6 +356,13 @@ def detect_rooms(plan: Plan, wall_half: float = 60.0, gap_close: float = 150.0,
     if env.geom_type == "MultiPolygon":
         env = max(env.geoms, key=lambda g: g.area)
     env = Polygon(env.exterior)
+    # 壁線だけで閉じた外形（庇・軒先の点線を含まない）: これより外の領域は庇下・軒下
+    env_w = None
+    if extra:
+        ew = wall_u.buffer(outline_close, join_style=2).buffer(-outline_close, join_style=2)
+        if ew.geom_type == "MultiPolygon":
+            ew = max(ew.geoms, key=lambda g: g.area)
+        env_w = Polygon(ew.exterior)
     space = env.difference(walls_c)
     polys = list(space.geoms) if space.geom_type == "MultiPolygon" else [space]
     rooms = []
@@ -429,6 +442,22 @@ def detect_rooms(plan: Plan, wall_half: float = 60.0, gap_close: float = 150.0,
                 if near.poly.boundary.intersection(r.poly.buffer(300, join_style=2)).length >= 600:
                     r.name, r.use = near.name, "cold"
                     changed = True
+    # 外壁の外側（庇・軒の点線の内側）で室名のない領域は「庇下」: 外気に開放され床面積に算入しない部分
+    if env_w is not None:
+        for r in rooms:
+            q = r.poly.representative_point()
+            if not r.name and r.use == "unknown" and not env_w.buffer(-100).contains(q):
+                r.name, r.use = "庇下", "eave"
+    # 幅1.2m未満の細長い名前のない領域は人が使う室ではない:
+    #   外周に接する → 外壁の外側（庇・軒下・室外機置場等の帯）、内部 → フカシ壁・二重壁の間の空間
+    #   （条例の補助通路でも1.2m以上のため、通路とはみなさない）
+    ol = getattr(plan, "outline", None)
+    for r in rooms:
+        if r.use == "unknown" and not r.name and _mean_width(r.poly) < 1200 and r.area_m2 >= 3:
+            if ol is not None and r.poly.buffer(300).intersects(ol.exterior):
+                r.name, r.use = "外壁外側の帯（庇下等）", "eave"
+            else:
+                r.name, r.use = "壁内空間", "void"
     # 名前のない大きな室は建物の主用途（例: 物販店舗なら売場）とみなす
     for r in rooms:
         if r.use == "unknown" and _corridor_shape(r.poly):
