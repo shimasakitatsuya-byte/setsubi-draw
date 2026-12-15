@@ -361,7 +361,12 @@ def detect_rooms(plan: Plan, wall_half: float = 60.0, gap_close: float = 150.0,
     for r in rooms:
         inside = [tx.text for tx in plan.texts if r.poly.contains(Point(tx.x, tx.y))
                   and _norm_label(tx.text) not in signs]
-        known = [(t, classify_use(t)) for t in inside if classify_use(t) != "unknown"]
+        # 用途の分かる室名が複数ある場合は、室の中心に近いものを優先（端の小部屋の室名が紛れ込むことがある）
+        cpt = r.poly.representative_point()
+        inside_xy = sorted([tx for tx in plan.texts if r.poly.contains(Point(tx.x, tx.y))
+                            and _norm_label(tx.text) not in signs],
+                           key=lambda tx: (tx.x - cpt.x) ** 2 + (tx.y - cpt.y) ** 2)
+        known = [(tx.text, classify_use(tx.text)) for tx in inside_xy if classify_use(tx.text) != "unknown"]
         # 「PS仮配置」等の注記: シャフト類の名前は小さい室（≦20m2）にだけ付ける
         known = [(t, u) for t, u in known if not (u in ("ps", "ds", "eps") and r.area_m2 > 20)]
         inside = [t for t in inside if not (classify_use(t) in ("ps", "ds", "eps") and r.area_m2 > 20)]
