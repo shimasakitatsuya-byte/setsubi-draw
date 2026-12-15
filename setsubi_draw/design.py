@@ -210,7 +210,8 @@ def _place_hydrants(plan: Plan, r_mm: float):
                if floor.contains(Point(x, y))]
     chosen = []
     while samples:
-        best = max(cands, key=lambda c: sum(1 for s in samples if s.distance(c[0]) <= r_mm))
+        cen = floor.centroid   # 被覆数が同じなら階の中心に近い（共用部中央の）位置を優先
+        best = max(cands, key=lambda c: (sum(1 for s in samples if s.distance(c[0]) <= r_mm), -c[0].distance(cen)))
         cov = [s for s in samples if s.distance(best[0]) <= r_mm]
         if not cov:
             break
