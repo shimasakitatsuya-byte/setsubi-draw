@@ -133,7 +133,7 @@ def judge(c: BuildingConditions, f: FloorInfo, floor_area: float, has_hot_fixtur
         "SE": smoke_exhaust(c, f, floor_area),
         "VENT": Judgement("VENT", "機械換気（居室・便所等）", True,
                           "建基法28条2項・3項, 令20条の2, 令20条の8（シックハウス: 全居室に24時間換気）"),
-        "AC": Judgement("AC", "空気調和設備", True, "居室の温熱環境確保（設計方針）。建築物衛生法 令1条: 店舗で延べ3000m2以上は特定建築物 → 空気環境の管理基準（温度17〜28℃・相対湿度40〜70%等）を満たす計画とする"
+        "AC": Judgement("AC", "空気調和設備", True, "居室の温熱環境確保（設計方針）。建築物衛生法 令1条: 店舗で延べ3000m2以上は特定建築物 → 空気環境の管理基準（温度18〜28℃・相対湿度40〜70%等（令2条、2022年改正後））を満たす計画とする"
                         if c.total_area >= 3000 else "居室の温熱環境確保（設計方針）"),
         "HW": Judgement("HW", "給湯設備",
                         c.hot_water != "none" and (c.hot_water != "auto" or has_hot_fixtures),

@@ -24,6 +24,17 @@ def _off(p, s):
     return (p[0] + dx, p[1] + dy)
 
 
+def _src_visible(syss, systems):
+    """系統を絞った図面（例: 消防）に、関係しない起点（屋外桝・給水引込み等）を出さない。"""
+    if not systems:
+        return True
+    t = "/".join(syss)
+    tags = {"D": ("桝", "外壁貫通"), "CW": ("給水", "受水槽"), "HW": ("給湯",),
+            "V": ("通気",), "DR": ("DR", "ドレン"), "SP": ("SP", "消火", "スプリンクラー"),
+            "FH": ("FH", "消火"), "R": ("屋外機", "冷媒"), "EA": ("EA",), "OA": ("OA",), "SE": ("排煙",)}
+    return any(any(k in t for k in tags.get(s, (s,))) for s in systems)
+
+
 def write_dxf(res: Result, out_path: str, systems=None):
     import ezdxf
     full_base = systems is None
@@ -150,9 +161,9 @@ def write_dxf(res: Result, out_path: str, systems=None):
                 msp.add_text(f"AC {kw}kW", dxfattribs={**txt, "layer": "M-機器", "height": 150}).set_placement((x - 380, y - 380))
     # 起点（立管・屋外機）
     for p, syss in res.sources.items():
-        if p is None:
+        if p is None or not _src_visible(syss, systems):
             continue
-        name = syss[0] if (syss in (["屋外機"], ["屋外桝"]) or (len(syss) == 1 and "屋外" in syss[0])) \
+        name = syss[0] if (syss in (["屋外機"], ["屋外桝"]) or (len(syss) == 1 and any(k in syss[0] for k in ("屋外", "桝", "外壁")))) \
             else "立管(" + "/".join(syss) + ")"
         msp.add_circle(p, 250, dxfattribs={"layer": "M-機器"})
         msp.add_text(name, dxfattribs={**txt, "layer": "M-機器", "height": 180}).set_placement((p[0] + 300, p[1] + 300))
@@ -284,9 +295,9 @@ def write_png(res: Result, out_path: str, systems=None, title=""):
                     ax.add_patch(Circle((t.x, t.y), t.radius, fill=False, ec=color[s], lw=0.4,
                                         ls=(0, (4, 3)), alpha=0.8))
     for p, syss in res.sources.items():
-        name = syss[0] if (syss in (["屋外機"], ["屋外桝"]) or (len(syss) == 1 and "屋外" in syss[0])) \
+        name = syss[0] if (syss in (["屋外機"], ["屋外桝"]) or (len(syss) == 1 and any(k in syss[0] for k in ("屋外", "桝", "外壁")))) \
             else "立管(" + "/".join(syss) + ")"
-        if p:
+        if p and _src_visible(syss, systems):
             ax.plot(*p, marker="*", color="k", ms=10)
             ax.text(p[0] + 300, p[1] + 300, name, fontsize=6)
     for pe in res.penetrations:

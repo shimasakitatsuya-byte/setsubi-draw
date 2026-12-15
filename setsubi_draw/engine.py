@@ -230,7 +230,7 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
                    and any(k in (d.room.name or "") for k in ("精肉", "鮮魚", "惣菜", "寿司", "厨房", "調理", "ベーカリー"))})
     if food:
         R.warnings.append("油脂を含む排水の室（" + "・".join(food) + "）はグリース阻集器を経由させる必要があります"
-                          "（昭50建告1597号 第2第6号・下水道条例）。阻集器の位置は未作図のため指定してください。")
+                          "（昭50建告1597号の阻集器の規定・下水道条例）。阻集器の位置は未作図のため指定してください。")
     tank_room = next((r for r in plan.rooms if "受水槽" in (r.name or "")), None)
     fire_tank = any("消火水槽" in t.text for t in plan.texts + getattr(plan, "other_texts", []))
     pump_room = next((r for r in plan.rooms if "消火ポンプ" in (r.name or "")
@@ -242,7 +242,18 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
         R.floor_loads[sysk] = sum(t.load for t in ts)
         if sysk == "D" and buried:
             R.floor_loads[sysk] = 0       # 最下階は単独排水（立管に負荷をかけない）
-            groups = [(_outfall(plan, g), g, True) for g in _cluster(ts, rules.OUTFALL_CLUSTER * 1000)]
+            if cond.floors_above == 1 and cond.floors_below == 0:
+                # 平屋: 器具群ごとに最寄りの外壁から屋外へ出し、建物外周の屋外排水管（桝でつなぐ）で放流先へ
+                cl = _cluster(ts, rules.PERIM_CLUSTER * 1000)
+                groups = [(_outfall_clear(plan, g), g, True) for g in cl]
+                grid.cold_pen = 60.0
+                for src, g, outside in groups:
+                    _route_pipe(sysk, src, g, outside, "外壁貫通")
+                grid.cold_pen = 0.0
+                _perimeter_drain(R, plan, [(src, sum(t.load for t in g)) for src, g, _ in groups])
+                continue
+            groups = [(_outfall_clear(plan, g), g, True) for g in _cluster(ts, rules.OUTFALL_CLUSTER * 1000)]
+            grid.cold_pen = 60.0
             R.warnings.append(f"最下階のため排水は床下埋設とし、屋外桝 {len(groups)} 箇所へ単独排水としました。")
         elif sysk == "CW" and tank_room is not None:
             # 受水槽のある階: 受水槽（加圧給水ポンプ）から給水し、上階へは立管で送る
@@ -285,6 +296,7 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
             groups = [(src, ts, False)]
         for src, ts, outside in groups:
             _route_pipe(sysk, src, ts, outside)
+        grid.cold_pen = 0.0
 
     # ---------------- 冷媒（屋外機 → 室内機）
     if terms["R"]:
@@ -363,6 +375,111 @@ def _add_kitchen(R, plan, ksh, terms, opt):
                             no_leader=sum(not c.found_leader for c in ks.connections)))
     if tf[3] < 0.4:
         R.warnings.append(f"厨房図 {path}: 位置合わせの一致度が低い（{tf[3]:.2f}）。配置を確認してください。")
+
+
+def _outfall_clear(plan, ts):
+    """器具群から外壁への出口。冷凍庫・冷蔵庫・屋外扱いの室を横切らない最寄りの外壁上の点を選ぶ。"""
+    from shapely.geometry import LineString
+    cx = sum(t.x for t in ts) / len(ts)
+    cy = sum(t.y for t in ts) / len(ts)
+    ext = plan.outline.exterior
+    # 冷凍庫・冷蔵庫の下（凍上・点検不能）、売場の下（長い埋設・床の掘削）、機械室・屋外扱いの室は通さない。
+    # 防火区画も横断しない（貫通処理を減らす）
+    avoid = [r.poly.buffer(-150) for r in plan.rooms if r.use in ("cold", "outdoor", "machine", "shop")]
+    avoid = [a for a in avoid if not a.is_empty] + list(plan.fire_lines)
+    n = max(40, int(ext.length / 1000))
+    cands = sorted((ext.interpolate(i / n, normalized=True) for i in range(n)),
+                   key=lambda p: math.hypot(p.x - cx, p.y - cy))
+    for p in cands[:60]:
+        ln = LineString([(cx, cy), (p.x, p.y)])
+        if not any(ln.intersects(a) for a in avoid):
+            return (p.x, p.y)
+    return _outfall(plan, ts)
+
+
+def _perimeter_drain(R, plan, outlets):
+    """平屋の屋外排水: 各出口を建物外周（外壁から1m外）の排水管でつなぎ、放流先（道路側）の最終桝へ流す。
+
+    桝は起点・合流点・屈曲点と、直線部で管径の120倍以内ごとに設ける（下水道法施行令8条の考え方）。
+    """
+    from shapely.geometry import Point as P
+    if not outlets:
+        return
+    ring = plan.outline.buffer(rules.PERIM_OFFSET * 1000, join_style=2).simplify(400).exterior
+    # 小さな凹凸を除いた外周（500mm未満の出入りは直線とみなす）
+    ring = ring.buffer(500, join_style=2).buffer(-500, join_style=2).exterior if \
+        ring.buffer(500, join_style=2).buffer(-500, join_style=2).geom_type == "Polygon" else ring
+    L = ring.length
+    pos = [(ring.project(P(xy)), w) for xy, w in outlets]
+    # 放流先: 図面の「道路境界線」の文字に最も近い外周上の点。なければ全出口からの合計延長が最小の点
+    road = [t for t in list(plan.texts) + list(getattr(plan, "other_texts", [])) if "道路境界" in t.text]
+    def _arc(a, b):
+        d = abs(a - b)
+        return min(d, L - d)
+    if road:
+        rx = sum(t.x for t in road) / len(road); ry = sum(t.y for t in road) / len(road)
+        sD = ring.project(P(rx, ry))
+        why = "道路境界線側"
+    else:
+        sD = min((s for s, _ in pos), key=lambda s0: sum(w * _arc(s0, s) for s, w in pos))
+        why = "外周延長が最小となる位置（放流先は配置図で確認）"
+    # 区間ごとの下流負荷
+    def _dirs(s):
+        fwd = (sD - s) % L
+        return fwd <= L - fwd
+    cs = list(ring.coords[:-1])
+    verts = []
+    for i, c in enumerate(cs):        # 屈曲点（30°以上向きが変わる頂点）
+        a, b = cs[i - 1], cs[(i + 1) % len(cs)]
+        v1 = (c[0] - a[0], c[1] - a[1]); v2 = (b[0] - c[0], b[1] - c[1])
+        n1, n2 = math.hypot(*v1), math.hypot(*v2)
+        if n1 > 1 and n2 > 1 and (v1[0] * v2[0] + v1[1] * v2[1]) / (n1 * n2) < math.cos(math.radians(30)):
+            verts.append(ring.project(P(c)))
+    brk = sorted({s for s, _ in pos} | {sD} | set(verts) | {0.0})
+    brk.append(L)
+    load = []
+    for a, b in zip(brk[:-1], brk[1:]):
+        if b - a < 1:
+            continue
+        mid = (a + b) / 2
+        w = 0.0
+        for s, ws in pos:
+            fwd = _dirs(s)
+            # 出口 s から sD まで（短い向き）の弧に mid が含まれるか
+            if fwd:
+                inside = (mid - s) % L <= (sD - s) % L
+            else:
+                inside = (s - mid) % L <= (s - sD) % L
+            w += ws if inside else 0.0
+        if w > 0:
+            load.append((a, b, w))
+    segs, pits = [], {}
+    for a, b, w in load:
+        size, slope = sizing.drain_size(w, rules.PERIM_MIN)
+        pa, pb = ring.interpolate(a), ring.interpolate(b)
+        segs.append(((pa.x, pa.y), (pb.x, pb.y), f"D {size}A {slope}"))
+        # 直線部の中間桝（管径×120 以内）
+        step = size / 1000 * 120 * 1000
+        k = int((b - a) // step)
+        for i in range(1, k + 1):
+            q = ring.interpolate(a + (b - a) * i / (k + 1))
+            pits[(round(q.x), round(q.y))] = 1
+    for s in [s for s, _ in pos] + [v for v in verts if any(a <= v <= b for a, b, _ in load)]:
+        q = ring.interpolate(s)
+        pits[(round(q.x), round(q.y))] = 1
+    for (xy, w), (s, _) in zip(outlets, pos):     # 外壁の出口 → 外周の桝
+        q = ring.interpolate(s)
+        size, slope = sizing.drain_size(w, 75)
+        segs.append((xy, (q.x, q.y), f"D {size}A {slope}"))
+    pD = ring.interpolate(sD)
+    for xy in pits:
+        R.sources.setdefault(xy, []).append("屋外桝")
+    R.sources.setdefault((pD.x, pD.y), []).append("最終桝→公共汚水桝へ")
+    tot = sum(w for _, w in outlets)
+    R.routes.setdefault("D", []).append(Route("D", (pD.x, pD.y), [], segs))
+    R.warnings.append(f"排水は平屋のため器具群ごとに最寄りの外壁から屋外へ出し（外壁貫通 {len(outlets)} 箇所、"
+                      f"冷凍庫・冷蔵庫の下は通さない）、外周の屋外排水管（{rules.PERIM_MIN}A以上・桝 {len(pits) + 1} 箇所）で"
+                      f"{why}の最終桝へ集めました（合計 {tot:.0f} DFU）。公共汚水桝の位置・放流先は配置図で確認してください。")
 
 
 def _cluster(ts, dmax):

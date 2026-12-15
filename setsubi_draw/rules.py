@@ -144,6 +144,9 @@ SP_RADIUS = {"fireproof": 2.3, "fireproof_hs": 2.6, "other": 2.1}
 BURIED_COVER = 0.3
 BURIED_DEPTH_MAX = 1.2
 OUTFALL_CLUSTER = 12.0        # この距離[m]以内の排水末端は同じ屋外桝系統にまとめる ★
+PERIM_CLUSTER = 5.0           # 平屋の外周排水: この距離[m]以内の器具を同じ外壁出口にまとめる ★
+PERIM_OFFSET = 1.0            # 外周の屋外排水管の位置（外壁から[m]） ★
+PERIM_MIN = 100               # 屋外排水管の最小口径[A]（宅地内の主管） ★
 
 # 補助散水栓（消防法施行規則13条の6第4項）: ヘッドを設けない部分を水平距離15m以内で包含 ★
 SP_AUX_RADIUS = 15.0

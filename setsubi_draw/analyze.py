@@ -114,6 +114,8 @@ def _drop_islands(walls, link=300.0, keep_ratio=0.02):
 
 def _is_name(t: str) -> bool:
     """室名になり得る文字列か（寸法値・記号・英数字の羅列を除く）"""
+    if re.fullmatch(r"[\d.,]+\s*(坪|ｍ\^u2|m\^u2|㎡|m2|ｍ2)", t.strip()):   # 面積の表記（例: 3.3坪）
+        return False
     return bool(re.search(r"[\u3040-\u30ff\u4e00-\u9fff]", t)) and len(t) <= 15
 
 
@@ -276,6 +278,35 @@ def _split_region(poly, walls, labels, wall_half, max_ext=12000.0, aux=(), gap_m
     return [(g, t) for g, t in items]
 
 
+def _merge_toilet_anterooms(rooms, gap=280.0, min_share=900.0, max_m2=10.0):
+    """便所のブース前・入口の前室が、間仕切り（ライニング・袖壁）で別の小さな領域に分かれた場合に便所へ戻す。
+
+    名前のない10m2未満の領域で、便所と壁1枚（gap以内）を挟んで min_share 以上接するものを、
+    最も長く接する便所に統合する。
+    """
+    toilets = [r for r in rooms if r.use == "toilet"]
+    if not toilets:
+        return rooms
+    out = []
+    for r in rooms:
+        if r.use == "unknown" and not r.name and r.area_m2 < max_m2:
+            best, blen = None, 0.0
+            for t in toilets:
+                ln = t.poly.boundary.intersection(r.poly.buffer(gap, join_style=2)).length   # 接する長さ
+                if ln > blen:
+                    best, blen = t, ln
+            if best is not None and blen >= min_share:
+                g = unary_union([best.poly.buffer(gap / 2 + 10, join_style=2), r.poly.buffer(gap / 2 + 10, join_style=2)])
+                g = g.buffer(-(gap / 2 + 10), join_style=2)
+                if g.geom_type == "MultiPolygon":
+                    g = max(g.geoms, key=lambda x: x.area)
+                best.poly = g
+                best.merged_names = list(getattr(best, "merged_names", [])) + ["(便所前室)"]
+                continue
+        out.append(r)
+    return out
+
+
 def _corridor_shape(g, max_w=4000.0, ratio=5.0, min_m2=20.0):
     """幅 max_w 以下で長さが幅の ratio 倍以上の細長い形（通路）か。"""
     if g.area < min_m2 * 1e6:
@@ -386,6 +417,18 @@ def detect_rooms(plan: Plan, wall_half: float = 60.0, gap_close: float = 150.0,
             names = [t for t in inside if _is_name(t)]
             r.name = names[0] if names else ""
     rooms = _merge_islands(rooms, wall_half)
+    rooms = _merge_toilet_anterooms(rooms)
+    # プレファブ冷蔵庫・冷凍庫の内部の区切り（棚・パネル割り）: 名前のない小さな領域で冷蔵庫に接するものは冷蔵庫の一部
+    changed = True
+    while changed:          # 区切りが連なる場合があるので、冷蔵庫から順に広げる
+        changed = False
+        colds = [r for r in rooms if r.use == "cold"]
+        for r in rooms:
+            if r.use == "unknown" and not r.name and r.area_m2 < 6 and colds:
+                near = max(colds, key=lambda c: c.poly.boundary.intersection(r.poly.buffer(300, join_style=2)).length)
+                if near.poly.boundary.intersection(r.poly.buffer(300, join_style=2)).length >= 600:
+                    r.name, r.use = near.name, "cold"
+                    changed = True
     # 名前のない大きな室は建物の主用途（例: 物販店舗なら売場）とみなす
     for r in rooms:
         if r.use == "unknown" and _corridor_shape(r.poly):

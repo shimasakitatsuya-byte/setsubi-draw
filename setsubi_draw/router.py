@@ -45,6 +45,12 @@ class Grid:
         self.fire = self._line_mask(plan.fire_lines, X, Y)
         self.beam_pen = 0.0
         self.fire_pen = 0.0
+        # 冷凍庫・冷蔵庫（プレファブ）の下: 床下埋設の排水は凍上・点検不能のため避ける
+        self.cold = np.zeros((self.nx, self.ny), dtype=bool)
+        for r in plan.rooms:
+            if r.use == "cold":
+                self.cold |= self.room_of == r.id
+        self.cold_pen = 0.0
 
     def _line_mask(self, lines, X, Y):
         m = np.zeros((self.nx, self.ny), dtype=bool)
@@ -79,7 +85,8 @@ class Grid:
         v = self.cost[c]
         if v == OUTSIDE:
             return 1.0 if allow_outside else None
-        extra = self.occ[c] + (self.beam_pen if self.beam[c] else 0) + (self.fire_pen if self.fire[c] else 0)
+        extra = self.occ[c] + (self.beam_pen if self.beam[c] else 0) + (self.fire_pen if self.fire[c] else 0) \
+            + (self.cold_pen if self.cold[c] else 0)
         if v == WALL:
             return 25.0 + extra      # 壁貫通
         return v + extra
