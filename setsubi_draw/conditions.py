@@ -93,6 +93,8 @@ class BuildingConditions:
     # 放流先・引込みの位置を図面座標(mm)で直接指定（PDFの開発図など配置図JWWで読めない資料から）:
     #   {"sewer": (x, y), "meter": (x, y), "rain": (x, y)}。配置図の読取り結果より優先
     site_points: dict = field(default_factory=dict)
+    downspouts: list = field(default_factory=list)  # 竪樋・樋桝の位置 [(x, y)] を直接指定（配置図の「樋桝」を平面図座標へ変換したもの等）
+    septic: bool = False               # 下水道処理区域外 → 汚水・雑排水の放流先は敷地内の合併浄化槽（site_points["sewer"] に位置）
     site_plan: str = ""                # 設備の配置図・外構図（JWW）: 公設汚水桝・量水器の位置
     fixture_table: str = ""            # 衛生器具表（機械設備図の器具表 JWW）: 室ごとの器具の種類と台数（推定より優先）
     finish_table: str = ""              # 内部仕上表（JWW/DXF/PDF）: 室ごとの天井高・備考（集水桝等）

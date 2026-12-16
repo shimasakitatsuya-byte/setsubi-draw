@@ -132,7 +132,7 @@ def gravity_net(R, rg, sink, outlets, label_prefix="D"):
     return segs, pits, maxlen
 
 
-def drain(R, plan, outlets, grease=None, label="汚水・雑排水", sewer_depth=None, frost_depth=0.0):
+def drain(R, plan, outlets, grease=None, label="汚水・雑排水", sewer_depth=None, frost_depth=0.0, septic=False):
     """平屋の屋外排水。outlets / grease = [((x, y) 外壁の出口, 負荷DFU)]。
     grease（油脂を含む作業室の雑排水）は作業室の近くの屋外GTに集め、GTの出口を汚水系に合流させる。"""
     if not outlets and not grease:
@@ -179,7 +179,7 @@ def drain(R, plan, outlets, grease=None, label="汚水・雑排水", sewer_depth
                          "作業室のまとまりごとに阻集器を分ける案も検討してください。")
     # ---- 放流先
     if site.get("sewer"):
-        sD = rg.proj(site["sewer"]); why = "公設汚水桝（配置図）"
+        sD = rg.proj(site["sewer"]); why = "浄化槽（配置図）" if septic else "公設汚水桝（配置図）"
     elif road:
         rx = sum(t.x for t in road) / len(road); ry = sum(t.y for t in road) / len(road)
         sD = rg.proj((rx, ry)); why = "道路境界線側の最終桝"
@@ -229,18 +229,29 @@ def drain(R, plan, outlets, grease=None, label="汚水・雑排水", sewer_depth
     R.sources.setdefault((round(pD[0]), round(pD[1])), []).append(f"最終桝（{label}）")
     if site.get("sewer"):
         segs.append((pD, tuple(site["sewer"]), "D 接続"))
-        R.sources.setdefault(tuple(round(v) for v in site["sewer"]), []).append("公設汚水桝（配置図）")
+        R.sources.setdefault(tuple(round(v) for v in site["sewer"]), []).append(
+            "合併浄化槽（配置図）" if septic else "公設汚水桝（配置図）")
     R.routes.setdefault("D", []).append(Route("D", pD, [], segs))
     tot = sum(w for _, w in pos)
     msg = (f"{label}は平屋のため器具群ごとに最寄りの外壁から屋外へ出し（外壁貫通 {len(outlets) + len(grease or [])} 箇所、"
            f"冷凍庫・冷蔵庫・売場の下は通さない）、外周の屋外排水管（{rules.PERIM_MIN}A以上）で{why}へ集めました"
            f"（合計 {tot:.0f} DFU、屋外桝 約{len(set(pits)) + 1} 箇所）。")
     fr = f"（凍結深度 {frost_depth:.2f}m 以深）" if frost_depth else ""
-    if known:
+    if septic and known:
+        msg += (" 下水道処理区域外のため放流先は敷地内の合併浄化槽です。雨水は浄化槽に入れない（浄化槽法・構造基準）。"
+                "処理水の放流先（側溝・水路）と放流同意は浄化槽設備図で確認してください。")
+    if septic and not known:
+        need = start + rules.OUT_SLOPE * mlen + (rules.OUT_SLOPE * math.dist(pD, site["sewer"]) / 1000 if site.get("sewer") else 0)
+        msg += (f" 下水道処理区域外のため放流先は敷地内の合併浄化槽です。浄化槽の流入管底は機種と据付深さで決まるので、"
+                f"屋外排水は全て自然流下とし、起点 {start:.2f}m{fr}＋勾配{rules.OUT_SLOPE * 100:.0f}/100×最長 {mlen:.0f}m"
+                f"（接続管を含む）から、浄化槽の流入管底は GL-{need:.2f}m 程度が必要です（浄化槽の選定条件として設計者・メーカーへ渡す）。"
+                "雨水は浄化槽に入れない（浄化槽法・構造基準）。処理水の放流先（側溝・水路）と放流同意は浄化槽設備図で確認してください。")
+    elif known:
         msg += (f" 管底深さの照合: 起点 {start:.2f}m{fr}＋勾配{rules.OUT_SLOPE * 100:.0f}/100×延長で、"
-                f"公設汚水桝の管底 {depth:.2f}m までに自然流下で届く延長は {lmax / 1000:.0f}m です"
+                + ("浄化槽の流入管底（機種の嵩上げで取れる深さの目安）" if septic else "公設汚水桝の管底")
+                + f" {depth:.2f}m までに自然流下で届く延長は {lmax / 1000:.0f}m です"
                 f"（自然流下の最長 {mlen:.0f}m"
-                + (f"、最終桝から公設桝までの接続管 約{conn:.0f}m の下がりを差し引き済み" if conn else "") + "）。")
+                + (f"、最終桝から{'浄化槽' if septic else '公設桝'}までの接続管 約{conn:.0f}m の下がりを差し引き済み" if conn else "") + "）。")
     else:
         need = start + rules.OUT_SLOPE * mlen
         msg += (f" 公設汚水桝の管底深さが資料にないため全て自然流下としました。起点 {start:.2f}m{fr}＋勾配"
@@ -254,11 +265,11 @@ def drain(R, plan, outlets, grease=None, label="汚水・雑排水", sewer_depth
     R.pumps = getattr(R, "pumps", []) + pumps
 
 
-def rain(R, plan, downspouts=None, roof_area=None, outfall=None):
+def rain(R, plan, downspouts=None, roof_area=None, outfall=None, septic=False, how=None):
     """雨水: 竪樋（なければ長辺の外壁に間隔 DOWNSPOUT_SPACING で仮定）から外周の雨水管で放流先へ。"""
     rg = Ring(ring_of(plan, rules.RAIN_OFFSET))
     A = roof_area or plan.outline.area / 1e6
-    how = "屋根伏図の竪樋"
+    how = how or "屋根伏図の竪樋"
     snow = getattr(plan, "snow_drop_roof", False)
     if snow:
         # 落雪屋根: 主屋根の雨水・融雪水は落雪スペースの地表へ。竪樋は庇・ポーチの分（屋根面積は庇下の面積）
@@ -286,7 +297,8 @@ def rain(R, plan, downspouts=None, roof_area=None, outfall=None):
     w = A / len(downspouts)                     # 竪樋1本あたりの屋根面積 [m2]
     site = getattr(plan, "site", None) or {}
     if outfall is None:
-        outfall = site.get("rain") or site.get("sewer")
+        # 浄化槽の位置は雨水の放流先にしない（雨水を浄化槽に入れない）
+        outfall = site.get("rain") or (None if septic else site.get("sewer"))
     pos = [(rg.proj(p), w) for p in downspouts]
     if outfall:
         sD = rg.proj(outfall)

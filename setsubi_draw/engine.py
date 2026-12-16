@@ -171,7 +171,7 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
         for k, v in sp_.items():
             plan.site[k] = tuple(v)
         finish_notes.append("放流先・引込み位置を建物条件の指定で設定: " + "・".join(
-            {"sewer": "公設汚水桝", "meter": "量水器", "rain": "雨水の放流先", "main": "給水本管"}.get(k, k) for k in sp_))
+            {"sewer": "浄化槽" if getattr(cond, "septic", False) else "公設汚水桝", "meter": "量水器", "rain": "雨水の放流先", "main": "給水本管"}.get(k, k) for k in sp_))
     floor_area = sum(r.area_m2 for r in plan.rooms)
     if not cond.total_area:
         cond.total_area = floor_area * max(1, cond.total_floors)
@@ -384,7 +384,19 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
                 if not getattr(floor, "case_drain", None) and any(r.use == "shop" for r in plan.rooms):
                     R.warnings.append("売場の冷ケース排水は、冷ケースピット掘込図がないため作図していません（TRIAL店舗では売場床下の"
                                       "横主管と VP65A の立上り 約20〜45か所。足利 31・北見 45・岩出 42）。冷ケースピット掘込図を共有してください。")
-                if any("トラックヤード" in t.text for t in plan.texts):
+                tpp = (cond.site_points or {}).get("trackyard_pump")
+                if tpp:
+                    R.sources.setdefault((round(tpp[0]), round(tpp[1])), []).append(
+                        "PD-1 トラックヤード排水ポンプ槽 600×600×1000H程度（標準図）・水中ポンプ")
+                    R.warnings.append("トラックヤードの排水は平面図の排水ポンプ槽の位置に PD-1（ピット 600×600×1000H 程度、"
+                                      "TRIAL標準図）を置きました。ポンプの吐出し先（雨水系か汚水系か）は荷受場の汚れの程度で決まるため、"
+                                      "設計者に確認してください（油・洗浄水を含むなら汚水系）。")
+                if cond.septic:
+                    n = math.ceil(0.075 * (cond.total_area or plan.outline.area / 1e6) / 10) * 10
+                    R.warnings.append(f"合併浄化槽の処理対象人員（JIS A 3302 店舗・マーケット n=0.075A）は 約{n} 人槽です"
+                                      "（延べ面積から。浄化槽の容量・構造は浄化槽設備図と浄化槽法・構造基準で決まり、本ソフトでは作図しない）。"
+                                      "雨水を除き、汚水・雑排水（GTを経た厨房排水・冷ケース排水を含む）を全て浄化槽へ入れます。")
+                if any("トラックヤード" in t.text for t in plan.texts) and not tpp:
                     R.warnings.append("トラックヤードの排水ピット・排水ポンプ（北見・岩出・足利の設計図では PD-1）は、ピットの資料がないため"
                                       "作図していません。トラックヤードの排水計画（ピット位置・放流先）の資料を共有してください。")
                 if getattr(floor, "case_drain", None):
@@ -397,10 +409,11 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
                 from . import outdoor
                 if gt_out and any(o[2] for o in outs):
                     outdoor.drain(R, plan, [(a, w) for a, w, gr in outs if not gr],
-                                  grease=[(a, w) for a, w, gr in outs if gr], sewer_depth=cond.sewer_depth or None, frost_depth=getattr(cond, "frost_depth", 0.0))
+                                  grease=[(a, w) for a, w, gr in outs if gr], sewer_depth=cond.sewer_depth or None, frost_depth=getattr(cond, "frost_depth", 0.0), septic=getattr(cond, "septic", False))
                 else:
-                    outdoor.drain(R, plan, [(a, w) for a, w, _ in outs], sewer_depth=cond.sewer_depth or None, frost_depth=getattr(cond, "frost_depth", 0.0))
-                outdoor.rain(R, plan, downspouts=_downspouts(cond, plan))
+                    outdoor.drain(R, plan, [(a, w) for a, w, _ in outs], sewer_depth=cond.sewer_depth or None, frost_depth=getattr(cond, "frost_depth", 0.0), septic=getattr(cond, "septic", False))
+                outdoor.rain(R, plan, downspouts=_downspouts(cond, plan), septic=getattr(cond, "septic", False),
+                             how="建物条件で指定した竪樋・樋桝の位置" if getattr(cond, "downspouts", None) else None)
                 continue
             groups = [(_outfall_clear(plan, g), g, True) for g in _cluster(ts, rules.OUTFALL_CLUSTER * 1000)]
             grid.cold_pen = 60.0
@@ -798,6 +811,14 @@ def _place_extinguishers(R, plan):
 
 def _downspouts(cond, plan):
     """屋根伏図（JWW）の「竪樋」の文字位置を平面図に重ねて外壁上の点にする。4本未満なら None（仮定配置）。"""
+    if getattr(cond, "downspouts", None):
+        ext = plan.outline.exterior
+        pts = []
+        for x, y in cond.downspouts:
+            q = ext.interpolate(ext.project(Point(x, y)))
+            if all(math.dist((q.x, q.y), r) > 1000 for r in pts):
+                pts.append((q.x, q.y))
+        return pts
     if not getattr(cond, "roof_plan", ""):
         return None
     try:
