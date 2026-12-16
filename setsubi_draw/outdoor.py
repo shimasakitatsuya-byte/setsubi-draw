@@ -196,6 +196,11 @@ def drain(R, plan, outlets, grease=None, label="汚水・雑排水", sewer_depth
     start = max(rules.PIT_START_DEPTH, (frost_depth or 0) + 0.15)
     known = sewer_depth or site.get("sewer_depth")
     depth = known or 99.0          # 公設桝の深さが分からないときはポンプを決めず、必要な深さを報告する
+    conn = 0.0
+    if known and site.get("sewer"):
+        # 最終桝から公設桝までの接続管（取付管）も同じ勾配で下がる分を差し引く
+        conn = math.dist(rg.pt(sD), site["sewer"]) / 1000
+        depth = known - rules.OUT_SLOPE * conn
     lmax = (depth - start) / rules.OUT_SLOPE * 1000      # 自然流下で届く延長 [mm]
     near = [(s, w) for s, w in pos if rg.fwd(s, sD)[1] <= lmax]
     far = [(s, w) for s, w in pos if rg.fwd(s, sD)[1] > lmax]
@@ -234,7 +239,8 @@ def drain(R, plan, outlets, grease=None, label="汚水・雑排水", sewer_depth
     if known:
         msg += (f" 管底深さの照合: 起点 {start:.2f}m{fr}＋勾配{rules.OUT_SLOPE * 100:.0f}/100×延長で、"
                 f"公設汚水桝の管底 {depth:.2f}m までに自然流下で届く延長は {lmax / 1000:.0f}m です"
-                f"（自然流下の最長 {mlen:.0f}m）。")
+                f"（自然流下の最長 {mlen:.0f}m"
+                + (f"、最終桝から公設桝までの接続管 約{conn:.0f}m の下がりを差し引き済み" if conn else "") + "）。")
     else:
         need = start + rules.OUT_SLOPE * mlen
         msg += (f" 公設汚水桝の管底深さが資料にないため全て自然流下としました。起点 {start:.2f}m{fr}＋勾配"

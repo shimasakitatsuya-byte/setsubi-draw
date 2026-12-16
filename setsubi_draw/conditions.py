@@ -89,6 +89,9 @@ class BuildingConditions:
     sp_layout: str = ""                # SPの並べ方 "column"（柱の通り芯）/ "gondola"（ゴンドラ通路）。空なら rules.SP_LAYOUT
     frost_depth: float = 0.0           # 凍結深度 [m]（特定行政庁の値。屋外の埋設管はこれより深く）
     sewer_depth: float = 0.0           # 公設汚水桝の管底深さ [m]（0=配置図の桝リストから、なければ rules.SEWER_DEPTH）
+    # 放流先・引込みの位置を図面座標(mm)で直接指定（PDFの開発図など配置図JWWで読めない資料から）:
+    #   {"sewer": (x, y), "meter": (x, y), "rain": (x, y)}。配置図の読取り結果より優先
+    site_points: dict = field(default_factory=dict)
     site_plan: str = ""                # 設備の配置図・外構図（JWW）: 公設汚水桝・量水器の位置
     fixture_table: str = ""            # 衛生器具表（機械設備図の器具表 JWW）: 室ごとの器具の種類と台数（推定より優先）
     finish_table: str = ""              # 内部仕上表（JWW/DXF/PDF）: 室ごとの天井高・備考（集水桝等）

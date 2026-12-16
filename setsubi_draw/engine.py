@@ -165,6 +165,13 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
             finish_notes.append(plan.site["note"])
         except Exception as ex:
             finish_notes.append(f"配置図を読めませんでした: {ex}")
+    sp_ = getattr(cond, "site_points", None) or {}
+    if sp_ and floor.level == min(f.level for f in cond.floors):
+        plan.site = dict(plan.site or {"sewer": None, "meter": None, "main": None, "rain": None, "sewer_depth": 0.0})
+        for k, v in sp_.items():
+            plan.site[k] = tuple(v)
+        finish_notes.append("放流先・引込み位置を建物条件の指定で設定: " + "・".join(
+            {"sewer": "公設汚水桝", "meter": "量水器", "rain": "雨水の放流先", "main": "給水本管"}.get(k, k) for k in sp_))
     floor_area = sum(r.area_m2 for r in plan.rooms)
     if not cond.total_area:
         cond.total_area = floor_area * max(1, cond.total_floors)
