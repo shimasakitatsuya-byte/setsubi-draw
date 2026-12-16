@@ -276,7 +276,12 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
     def _route_pipe(sysk, src, ts, outside, src_name=None):
         nonlocal drain_len
         R.sources.setdefault(src, []).append(src_name or ("屋外桝" if outside else sysk))
+        # 給水・給湯・排水は冷凍庫・冷蔵庫（プレファブ）の中・床下を通さない（凍結・結露・点検できない）
+        keep = grid.cold_pen
+        if sysk in ("CW", "HW", "D"):
+            grid.cold_pen = max(keep, 60.0)
         parent, cells = tree(sysk, src, ts, root_is_outside=outside)
+        grid.cold_pen = keep
         route = _label_route(sysk, src, ts, parent, cells)
         if sysk == "D":
             drain_len += list(zip(ts, router.path_lengths(grid, parent, cells)))
@@ -766,7 +771,7 @@ def _cold_notes(R, designs, cond):
     fr = getattr(cond, "frost_depth", 0.0)
     R.warnings.append("寒冷地: 給水・排水の屋外埋設管は凍結深度"
                       + (f" {fr:.2f}m" if fr else "") + " 以深とし、外壁貫通部・暖房のない室を通る給水管は"
-                      "保温＋凍結防止ヒーター、器具の給水には水抜栓を設けます。屋外の換気口・ファンは防雪フード付き。")
+                      "保温＋凍結防止ヒーター、器具の給水には水抜栓を設けます。屋外の換気口・ファンは防雪フード付き。通気管の大気開口部は霜で閉塞しないよう管径を1サイズ上げる（75A以上）か屋内に通気弁を設けます（寒冷地の通気管末端の凍結閉塞対策）。")
 
 
 def _place_extinguishers(R, plan):
