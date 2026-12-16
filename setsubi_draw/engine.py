@@ -778,7 +778,8 @@ def _downspouts(cond, plan):
         for t, (x, y) in T:
             if "竪樋" in t or "たてどい" in t:
                 q = ext.interpolate(ext.project(Point(x - off[0], y - off[1])))
-                pts.append((q.x, q.y))
+                if all(math.dist((q.x, q.y), r) > 1000 for r in pts):   # 同じ竪樋の文字が別レイヤに重複
+                    pts.append((q.x, q.y))
         if any("落雪" in t for t, _ in T):
             # 多雪地の落雪屋根: 主屋根に軒樋・竪樋を設けない（雪で壊れるため）。竪樋は庇・ポーチの分だけ
             plan.snow_drop_roof = True

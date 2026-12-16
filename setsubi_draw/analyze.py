@@ -336,6 +336,22 @@ def _largest_poly(g):
     return max(ps, key=lambda p: p.area) if ps else None
 
 
+def _add_enclosed(env, src, wall_half):
+    """壁線で閉じた領域が外形の外に残ることがある（外壁の線が1本だけの所でクロージングの形が崩れる）。
+    壁で囲まれて外につながらない 1m2 超の領域は建物の内部なので外形に加える。"""
+    from shapely.geometry import box as _box
+    bb = _box(*src.bounds).buffer(1000)
+    free = bb.difference(src)
+    enc = [g for g in getattr(free, "geoms", [free])
+           if g.area > 1e6 and g.distance(bb.exterior) > 1 and g.intersects(env.buffer(3000)) and not env.contains(g)]
+    if not enc:
+        return env
+    u = unary_union([env] + [g.buffer(wall_half * 2) for g in enc])
+    if u.geom_type == "MultiPolygon":
+        u = max(u.geoms, key=lambda g: g.area)
+    return Polygon(u.exterior)
+
+
 def detect_rooms(plan: Plan, wall_half: float = 60.0, gap_close: float = 150.0,
                  min_room_m2: float = 0.5, outline_close: float = 3000.0,
                  default_use: tuple | None = None, door_max: float = 2100.0,
@@ -358,13 +374,14 @@ def detect_rooms(plan: Plan, wall_half: float = 60.0, gap_close: float = 150.0,
     if env.geom_type == "MultiPolygon":
         env = max(env.geoms, key=lambda g: g.area)
     env = Polygon(env.exterior)
+    env = _add_enclosed(env, env_src, wall_half)
     # 壁線だけで閉じた外形（庇・軒先の点線を含まない）: これより外の領域は庇下・軒下
     env_w = None
     if extra:
         ew = wall_u.buffer(outline_close, join_style=2).buffer(-outline_close, join_style=2)
         if ew.geom_type == "MultiPolygon":
             ew = max(ew.geoms, key=lambda g: g.area)
-        env_w = Polygon(ew.exterior)
+        env_w = _add_enclosed(Polygon(ew.exterior), wall_u, wall_half)
     space = env.difference(walls_c)
     polys = list(space.geoms) if space.geom_type == "MultiPolygon" else [space]
     rooms = []

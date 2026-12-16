@@ -15,7 +15,8 @@ def read(spec: dict, plan) -> list:
     """ピット掘込図の排水点（指定層の半径 r の小円）を平面図の座標で返す。"""
     from . import jww_reader as jr, site_reader
     doc = jr.read(spec["path"])
-    lay, r0 = spec.get("layer", ""), float(spec.get("radius", 100))
+    lays = {x.strip() for x in str(spec.get("layer", "")).split(",")}   # 複数層は "1-4,1-C"
+    r0 = float(spec.get("radius", 100))
     E = list(jr.entities_mm(doc))
     T = [(e.text.strip(), (e.data[0], e.data[1])) for e in E if e.kind == "text" and e.text.strip()]
     off = spec.get("offset")
@@ -25,7 +26,7 @@ def read(spec: dict, plan) -> list:
         return []
     pts = []
     for e in E:
-        if e.kind == "arc" and f"{getattr(e, 'topgroup', e.group):X}-{e.layer:X}" == lay and abs(e.data[2] - r0) < 1:
+        if e.kind == "arc" and f"{getattr(e, 'topgroup', e.group):X}-{e.layer:X}" in lays and abs(e.data[2] - r0) < 1:
             p = (e.data[0] - off[0], e.data[1] - off[1])
             if plan.outline.contains(Point(p)) and all(math.dist(p, q) > 50 for q in pts):
                 pts.append(p)
