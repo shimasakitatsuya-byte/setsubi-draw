@@ -118,6 +118,40 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
     if getattr(cond, "_finish", None) is not None:
         from . import finish_table
         finish_notes = finish_table.apply(plan, cond._finish, floor.level)
+    if getattr(cond, "_fixtures", None) is not None:
+        from . import fixture_table
+        from .model import FixtureInsert
+        hit, miss = [], []
+        for r in plan.rooms:
+            c = cond._fixtures.lookup(r.name or "")
+            if not c:
+                continue
+            r.fixtures = fixture_table.place(r, c)
+            if r.use == "workroom" and not c.get("sump"):
+                q = r.poly.representative_point()
+                r.fixtures.append(FixtureInsert("sump", q.x, q.y, "床排水（作業室）"))
+            hit.append(r.name)
+        miss = [k for k in cond._fixtures.rooms if not any(cond._fixtures.lookup(r.name or "") is cond._fixtures.rooms[k]
+                                                           for r in plan.rooms)]
+        finish_notes.append(f"器具表: {len(hit)}室の器具の種類・台数を器具表から取りました（位置は推定）"
+                            + (f"。平面図で見つからない室: {'・'.join(miss)}" if miss else ""))
+    if getattr(cond, "_vent", None) is not None:
+        hit = []
+        for r in plan.rooms:
+            v = cond._vent.lookup(r.name or "")
+            if v:
+                r.vent_table = v
+                hit.append(r.name)
+        finish_notes.append(f"換気機器表: {len(hit)}室の換気量を機器表の風量にしました（{'・'.join(hit)}）")
+    plan.site = None
+    if getattr(cond, "site_plan", "") and floor.level == min(f.level for f in cond.floors):
+        from . import site_reader
+        try:
+            pt = [(t.text, (t.x, t.y)) for t in list(plan.texts) + list(getattr(plan, "other_texts", []))]
+            plan.site = site_reader.read(cond.site_plan, pt)
+            finish_notes.append(plan.site["note"])
+        except Exception as ex:
+            finish_notes.append(f"配置図を読めませんでした: {ex}")
     floor_area = sum(r.area_m2 for r in plan.rooms)
     if not cond.total_area:
         cond.total_area = floor_area * max(1, cond.total_floors)
@@ -341,8 +375,18 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
             continue
         elif sysk == "CW" and tank_room is None and cond.floors_above == 1 and cond.floors_below == 0:
             # 平屋で受水槽なし: 水道本管から量水器を経て直結給水。屋外（量水器側）から最寄りの外壁で引き込む
-            src = _outfall(plan, ts)
-            _route_pipe(sysk, src, ts, True, "給水引込み（屋外・量水器から直結）")
+            site = getattr(plan, "site", None) or {}
+            if site.get("meter"):
+                ext = plan.outline.exterior
+                q = ext.interpolate(ext.project(Point(site["meter"])))
+                src = (q.x, q.y)
+                _route_pipe(sysk, src, ts, True, "給水引込み（量水器から直結）")
+                R.routes.setdefault(sysk, []).append(Route(sysk, tuple(site["meter"]), [],
+                                                           [(tuple(site["meter"]), src, "CW 引込み")]))
+                R.sources.setdefault(tuple(round(v) for v in site["meter"]), []).append("量水器（配置図）")
+            else:
+                src = _outfall(plan, ts)
+                _route_pipe(sysk, src, ts, True, "給水引込み（屋外・量水器から直結）")
             R.warnings.append("給水は受水槽がないため水道直結とし、屋外（量水器側）から外壁を貫通して引き込みました。"
                               "量水器・引込み位置は配置図で確認してください。")
             continue
@@ -480,7 +524,11 @@ def _perimeter_drain(R, plan, outlets, gt=False, offset=None, label="排水"):
     def _arc(a, b):
         d = abs(a - b)
         return min(d, L - d)
-    if road:
+    site = getattr(plan, "site", None) or {}
+    if site.get("sewer"):
+        sD = ring.project(P(site["sewer"]))
+        why = "公設汚水桝（配置図）側"
+    elif road:
         rx = sum(t.x for t in road) / len(road); ry = sum(t.y for t in road) / len(road)
         sD = ring.project(P(rx, ry))
         why = "道路境界線側"
@@ -563,6 +611,9 @@ def _perimeter_drain(R, plan, outlets, gt=False, offset=None, label="排水"):
     for xy in pits:
         R.sources.setdefault(xy, []).append("屋外桝")
     R.sources.setdefault((pD.x, pD.y), []).append(f"最終桝（{label}）→公共汚水桝へ")
+    if site.get("sewer"):
+        segs.append(((pD.x, pD.y), tuple(site["sewer"]), "D 接続"))
+        R.sources.setdefault(tuple(round(v) for v in site["sewer"]), []).append("公設汚水桝（配置図）")
     tot = sum(w for _, w in outlets)
     R.routes.setdefault("D", []).append(Route("D", (pD.x, pD.y), [], segs))
     R.warnings.append(f"{label}は平屋のため器具群ごとに最寄りの外壁から屋外へ出し（外壁貫通 {len(outlets)} 箇所、"
@@ -818,6 +869,24 @@ def run_building(cond: BuildingConditions, res: float = 200.0, **load_kw) -> Bui
     align_notes = _align_floors(floors, load_kw)
     if cond.law_checklist:
         align_notes += _read_checklist(cond)
+    cond._vent = None
+    if getattr(cond, "vent_table", ""):
+        from . import vent_table
+        try:
+            cond._vent = vent_table.read(cond.vent_table)
+            align_notes += cond._vent.notes
+            align_notes.append(f"換気機器表: {len(cond._vent.items)}台の換気扇・ファンを読み取りました")
+        except Exception as ex:
+            align_notes.append(f"換気機器表を読めませんでした: {ex}")
+    cond._fixtures = None
+    if getattr(cond, "fixture_table", ""):
+        from . import fixture_table
+        try:
+            cond._fixtures = fixture_table.read(cond.fixture_table)
+            align_notes += cond._fixtures.notes
+            align_notes.append(f"器具表: {len(cond._fixtures.rooms)}室分の器具を読み取りました")
+        except Exception as ex:
+            align_notes.append(f"器具表を読めませんでした: {ex}")
     cond._finish = None
     if cond.finish_table:
         from . import finish_table

@@ -19,6 +19,9 @@ DRAWING_GROUPS = {
 }
 
 
+_NOT_RISER = ("屋外", "桝", "外壁", "阻集器", "量水器", "引込み", "配置図")
+
+
 def _off(p, s):
     dx, dy = LANE.get(s, (0, 0))
     return (p[0] + dx, p[1] + dy)
@@ -163,7 +166,7 @@ def write_dxf(res: Result, out_path: str, systems=None):
     for p, syss in res.sources.items():
         if p is None or not _src_visible(syss, systems):
             continue
-        name = syss[0] if (syss in (["屋外機"], ["屋外桝"]) or (len(syss) == 1 and any(k in syss[0] for k in ("屋外", "桝", "外壁", "阻集器")))) \
+        name = "/".join(dict.fromkeys(syss)) if (syss in (["屋外機"], ["屋外桝"]) or all(any(k in x for k in _NOT_RISER) for x in syss)) \
             else "立管(" + "/".join(syss) + ")"
         msp.add_circle(p, 250, dxfattribs={"layer": "M-機器"})
         msp.add_text(name, dxfattribs={**txt, "layer": "M-機器", "height": 180}).set_placement((p[0] + 300, p[1] + 300))
@@ -295,7 +298,7 @@ def write_png(res: Result, out_path: str, systems=None, title=""):
                     ax.add_patch(Circle((t.x, t.y), t.radius, fill=False, ec=color[s], lw=0.4,
                                         ls=(0, (4, 3)), alpha=0.8))
     for p, syss in res.sources.items():
-        name = syss[0] if (syss in (["屋外機"], ["屋外桝"]) or (len(syss) == 1 and any(k in syss[0] for k in ("屋外", "桝", "外壁", "阻集器")))) \
+        name = "/".join(dict.fromkeys(syss)) if (syss in (["屋外機"], ["屋外桝"]) or all(any(k in x for k in _NOT_RISER) for x in syss)) \
             else "立管(" + "/".join(syss) + ")"
         if p and _src_visible(syss, systems):
             ax.plot(*p, marker="*", color="k", ms=10)

@@ -30,6 +30,7 @@ class Room:
     direct_ceiling: bool = False      # 直天（天井なし・スラブ現し）
     finish_note: str = ""             # 内部仕上表の備考（例: 集水桝設置）
     merged_names: list = field(default_factory=list)   # 壁の欠落で統合された室の名前
+    vent_table: dict | None = None    # 換気機器表の値 {"ea": 排気m3/h, "sa": 給気m3/h, "ids": [...]}
 
     @property
     def area_m2(self) -> float:

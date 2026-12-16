@@ -147,12 +147,23 @@ def design_rooms(plan: Plan, opt: Options):
         elif u in rules.HABITABLE:
             d.exhaust_m3h = d.vent_req_m3h   # 第1種換気（全熱交換器）として給排バランス
 
+        sa = d.vent_req_m3h
+        vt = getattr(room, "vent_table", None)
+        if vt:
+            # 換気機器表がある室: 排気は機器表の風量（FE・FEK の合計）、給気は FS の風量（なければ第3種換気で給気ダクトなし）
+            if vt["ea"]:
+                d.exhaust_m3h = vt["ea"]
+                d.exhaust_basis = "換気機器表: " + "・".join(vt["ids"])
+            sa = vt["sa"]
+            if d.vent_req_m3h and max(vt["ea"], vt["sa"]) < d.vent_req_m3h:
+                d.warnings.append(f"換気機器表の風量 {max(vt['ea'], vt['sa']):.0f} m3/h が必要換気量 "
+                                  f"{d.vent_req_m3h:.0f} m3/h（{d.vent_basis}）より少ない。開口・他室からの流入を確認。")
         if not opt.ventilation:
-            d.vent_req_m3h = d.exhaust_m3h = 0
-        if d.vent_req_m3h:
-            n_g = max(1, math.ceil(d.vent_req_m3h / rules.TERMINAL_MAX_M3H))
+            d.vent_req_m3h = d.exhaust_m3h = sa = 0
+        if sa:
+            n_g = max(1, math.ceil(sa / rules.TERMINAL_MAX_M3H))
             for (x, y) in _grid_points(room, n_g, 300):
-                terms["OA"].append(Terminal("OA", x + 400, y, room.id, d.vent_req_m3h / n_g, "SA"))
+                terms["OA"].append(Terminal("OA", x + 400, y, room.id, sa / n_g, "SA"))
         if d.exhaust_m3h:
             n_g = max(1, math.ceil(d.exhaust_m3h / rules.TERMINAL_MAX_M3H))
             for (x, y) in _grid_points(room, n_g, 300):
