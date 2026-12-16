@@ -136,20 +136,42 @@ def _axis_pos(lines, lo, hi, smax):
 
 
 def _sp_column_grid(room: Room, r_mm: float, grid):
-    """柱（通り芯）に合わせたSP配置: スパンを散水半径から決まる最大間隔で割り切れる数に等分し、
-    梁（通り芯上）を避けて区画の中央に置く（北見の設計図: 柱割5.4m → 2.7m 間隔）。"""
-    if not grid:
+    """柱（通り芯）に合わせたSP配置: スパンを等分して梁（通り芯上）を避けた区画の中央に置く。
+    列間隔 sx・行間隔 sy は長方形配置で sx²+sy² ≦ (2r)²（対角の中心から各ヘッドまで r 以内）。
+    スパンの割り方を走査してヘッド数が最も少ないものを選ぶ
+    （北見: 柱割5.4m → 2.7m×2.7m、岩出: 7.5m/15m → 3.75m×3.6m 前後）。"""
+    if not grid or not grid[0] or not grid[1]:
         return None
-    smax = 2 * r_mm * 0.97 / math.sqrt(2)          # 正方形配置で対角が 2r に収まる間隔
+    D = 2 * r_mm
     minx, miny, maxx, maxy = room.poly.bounds
-    xs = _axis_pos(grid[0], minx, maxx, smax)
-    ys = _axis_pos(grid[1], miny, maxy, smax)
     area = room.poly.buffer(r_mm * 0.3)
-    pts = [(x, y) for x in xs for y in ys if area.contains(Point(x, y))]
-    if not pts:
+
+    def cands(lines):
+        sp = {round(b - a) for a, b in zip(lines[:-1], lines[1:]) if b - a > 500}
+        return sorted({v / n for v in sp for n in range(1, 8) if D * 0.45 <= v / n < D}, reverse=True)
+
+    def maxgap(pos):
+        return max((b - a for a, b in zip(pos[:-1], pos[1:])), default=0.0)
+
+    best = None
+    for first in (0, 1):
+        for c in cands(grid[first]):
+            p1 = _axis_pos(grid[first], (minx, miny)[first], (maxx, maxy)[first], c + 1)
+            g1 = maxgap(p1)
+            if g1 >= D:
+                continue
+            p2 = _axis_pos(grid[1 - first], (minx, miny)[1 - first], (maxx, maxy)[1 - first],
+                           math.sqrt(D ** 2 - g1 ** 2) - 1)
+            if maxgap(p2) ** 2 + g1 ** 2 > D ** 2 + 1:
+                continue
+            xs, ys = (p1, p2) if first == 0 else (p2, p1)
+            pts = [(x, y) for x in xs for y in ys if area.contains(Point(x, y))]
+            if pts and (best is None or len(pts) < len(best[0])):
+                best = (pts, xs, ys)
+    if best is None:
         return None
-    room._sp_grid = (xs, ys)
-    return pts
+    room._sp_grid = (best[1], best[2])
+    return best[0]
 
 
 def _sp_gondola(room: Room, r_mm: float, glines):
@@ -326,13 +348,15 @@ def design_rooms(plan: Plan, opt: Options):
             r = rules.SP_RADIUS[opt.building] * 1000
             gl = getattr(plan, "gondola_lines", None)
             grid = getattr(plan, "grid_lines", None)
+            import numpy as np
             pts = None
             if getattr(plan, "sp_layout", rules.SP_LAYOUT) == "column" and grid and A >= rules.SP_GRID_MIN_AREA:
                 pts = _sp_column_grid(room, r, grid)
                 if pts is not None:
                     pts = _fill_sp(room, r, pts)
                     d.warnings.append(f"SPヘッドは柱の通り芯に合わせ、スパンを等分して梁を避けた位置に並べました"
-                                      f"（{len(pts)}個、間隔は最大 {2 * r * 0.97 / math.sqrt(2) / 1000:.2f}m 以下）。")
+                                      f"（{len(pts)}個、列 {max(np.diff(room._sp_grid[0]), default=0) / 1000:.2f}m × "
+                                      f"行 {max(np.diff(room._sp_grid[1]), default=0) / 1000:.2f}m 以下、対角の半分が散水半径 {r / 1000:.1f}m 以内）。")
             if pts is None and u == "shop" and gl:
                 pts = _sp_gondola(room, r, gl)
                 if pts is not None:
