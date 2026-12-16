@@ -48,6 +48,9 @@ class FloorInfo:
     fire_polylines: list = field(default_factory=list)
     # ゴンドラ（陳列棚）レイアウトのレイヤ（JWW "G-L"）: 売場のSPを通路に沿って並べる
     gondola_layers: list = field(default_factory=list)
+    # 冷ケース（ショーケース）の排水: ピット掘込図（JWW）とその排水点の層・円の半径
+    #   例 {"path": "A-22.jww", "layer": "3-1", "radius": 100}（排水点は小円。平面図と共通の文字で位置合わせ）
+    case_drain: dict = field(default_factory=dict)
 
 
 @dataclass

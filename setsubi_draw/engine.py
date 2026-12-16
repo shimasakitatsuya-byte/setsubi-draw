@@ -371,6 +371,13 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
                     _route_pipe(sysk, src, g, outside, "外壁貫通")
                 grid.cold_pen = 0.0
                 outs = [(src, sum(t.load for t in g), any(t.room_id in food_ids for t in g)) for src, g, _ in groups]
+                if getattr(floor, "case_drain", None):
+                    from . import case_drain
+                    cpts = case_drain.read(floor.case_drain, plan)
+                    if cpts:
+                        outs += [(a, w, False) for a, w in case_drain.route(R, plan, cpts)]
+                    else:
+                        R.warnings.append("冷ケースの排水点を読み取れませんでした（ピット掘込図の層・円の半径を確認）。")
                 from . import outdoor
                 if gt_out and any(o[2] for o in outs):
                     outdoor.drain(R, plan, [(a, w) for a, w, gr in outs if not gr],
