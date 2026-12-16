@@ -194,9 +194,11 @@ class _Archive:
         fn = self.READERS.get(name)
         if fn is None:
             raise ValueError(f"未対応の図形クラス {name}")
-        obj = getattr(self, fn)()
-        self.objs[self.n] = obj
+        # MFC CArchive は内容を読む前にオブジェクト番号を割り当てる（ブロック定義の中の図形はその後の番号）
+        my = self.n
         self.n += 1
+        obj = getattr(self, fn)()
+        self.objs[my] = obj
         return obj
 
     def read_list(self):
@@ -273,6 +275,13 @@ def read(path: str) -> JwwDoc:
         for _ in range(16):
             r.u32(); r.u32()
     start = _find_list_start(b, doc.version)
+    if start < 0:
+        # 古い形式（ファイル版 4.20 でもクラスのスキーマ番号が 230 等）: "CData" の直前のスキーマ番号を使う
+        i = b.find(b"CData", 100)
+        while i >= 0 and start < 0:
+            if b[i - 6:i - 4] == b"\xff\xff":
+                start = _find_list_start(b, struct.unpack_from("<H", b, i - 4)[0])
+            i = b.find(b"CData", i + 5)
     if start < 0:
         raise ValueError("図形データが見つかりません")
     _find_layer_names(b, start, doc)
