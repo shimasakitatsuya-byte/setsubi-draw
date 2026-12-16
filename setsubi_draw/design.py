@@ -216,7 +216,7 @@ def design_rooms(plan: Plan, opt: Options):
             d.exhaust_basis = (f"売場の換気: {rules.SHOP_ACH}回/h × {A:.1f}m2 × {h}m = {q:.0f} m3/h → 壁付給気ファン "
                                f"{d.shop_fans}台 × {d.shop_fan_m3h:.0f} m3/h（ダクトなし。排気はバックヤードの換気扇・扉ガラリ経由）")
             d.warnings.append(f"売場はダクトを設けず、外壁の給気ファン {d.shop_fans} 台（FL+4,000以上、羽板上向き）とし、"
-                              f"{rules.SHOP_ACH}回/h（シックハウス対策の24時間換気）を確保します。在室人数による必要換気量 "
+                              f"{rules.SHOP_ACH}回/h（利府の設計図の実績。シックハウス対策の24時間換気は令20条の8で居室 0.3回/h 以上、これを上回る）を確保します。在室人数による必要換気量 "
                               f"{d.vent_req_m3h:.0f} m3/h（{d.vent_basis}）は空調設備（別途工事）の外気取入れで満たすことを確認してください。")
             d.exhaust_m3h = 0
             sa = 0

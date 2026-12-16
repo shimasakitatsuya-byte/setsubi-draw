@@ -241,7 +241,8 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
         if not d.shop_fans:
             continue
         from shapely.ops import linemerge as _lm
-        ext = d.room.poly.exterior.intersection(plan.outline.exterior.buffer(600))
+        # 外壁に面する部分（外壁との間にフカシ壁・二重壁の細い隙間があっても外壁側とみなす: 2m以内）
+        ext = d.room.poly.exterior.intersection(plan.outline.exterior.buffer(2000))
         ls_ = [g for g in getattr(ext, "geoms", [ext]) if g.geom_type == "LineString"]
         if ls_:
             ext = _lm(ls_) if len(ls_) > 1 else ls_[0]
@@ -702,7 +703,7 @@ def _cold_notes(R, designs, cond):
     cold = lambda r: r.use in ("cold", "outdoor", "eave") or "風除" in r.name or (r.use == "storage" and r.area_m2 >= 100)
     sp = sorted({d.room.name for d in designs if cold(d.room) and getattr(d, "sp_heads", 0)})
     if sp:
-        R.warnings.append("寒冷地: 暖房のない部分（" + "・".join(sp) + "）のSPは凍結のおそれがあるため、"
+        R.warnings.append("寒冷地: 暖房のない部分（" + "・".join(sp) + "。暖房の有無は空調設計で確認）のSPは凍結のおそれがあるため、"
                           "不凍液充填（冷蔵・冷凍庫）または乾式・予作動式とし、横引き管は暖房区域を通すか保温＋"
                           "凍結防止ヒーターとします（所轄消防と協議）。")
     fr = getattr(cond, "frost_depth", 0.0)
