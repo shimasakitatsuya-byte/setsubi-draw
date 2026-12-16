@@ -295,6 +295,12 @@ def rain(R, plan, downspouts=None, roof_area=None, outfall=None, septic=False, h
                           f" {len(downspouts or [])} 本分だけ作図しました。")
         if not downspouts:
             return
+    read_note = ""
+    if downspouts and A / len(downspouts) > rules.DOWNSPOUT_MAX_AREA:
+        # 屋根伏図の「竪樋」が代表の数本だけ（鳥取大杙 A-10 4本→機械-03 約30本、赤穂細野 屋根伏図 4本）:
+        # 1本あたりが雨水立て管 100A の許容屋根面積（SHASE-S206, 100mm/h で約470m²）を超えるなら代表の記載とみなす
+        read_note = (f"屋根伏図の竪樋 {len(downspouts)} 本では1本あたり {A / len(downspouts):.0f}m² と過大なため代表の記載とみなし、")
+        downspouts = None
     if not downspouts:
         how = f"竪樋の位置が読めないため、長辺の外壁に {rules.DOWNSPOUT_SPACING:.0f}m 間隔で仮定"
         ext = plan.outline.minimum_rotated_rectangle.exterior
@@ -314,7 +320,7 @@ def rain(R, plan, downspouts=None, roof_area=None, outfall=None, septic=False, h
                         Point(a[0] + (b[0] - a[0]) * (v - a[1]) / (b[1] - a[1]), v)
                     q = plan.outline.exterior.interpolate(plan.outline.exterior.project(p))
                     downspouts.append((q.x, q.y))
-                how = "竪樋の位置が読めないため、長辺（軒側）の外壁の柱ごと（通り芯の位置）に仮定"
+                how = (read_note or "竪樋の位置が読めないため、") + "長辺（軒側）の外壁の柱ごと（通り芯の位置）に仮定"
                 continue
             n = max(2, int(L / 1000 // rules.DOWNSPOUT_SPACING) + 1)
             for i in range(n):

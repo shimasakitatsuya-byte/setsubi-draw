@@ -383,7 +383,8 @@ def load_jww(path: str, wall_layers: list[str] | None = None, name_layers: list[
 
     def lname(e):
         g = getattr(e, "topgroup", e.group)
-        return doc.layer_names.get((g, e.layer)) or ""
+        n = doc.layer_names.get((g, e.layer)) or ""
+        return "" if not n.strip(" *＊") else n     # 「*」だけの名前は名前なし扱い（赤穂細野: 什器レイヤ E-0 が「*」）
 
     def lid(e):
         return f"{getattr(e, 'topgroup', e.group):X}-{e.layer:X}"
