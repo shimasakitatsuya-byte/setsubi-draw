@@ -322,6 +322,55 @@ def merge_split_names(texts, line_gap=1500.0, side_gap=3500.0):
     return [t for t in out if id(t) not in gone]
 
 
+def _drop_leaders(walls, texts, tol=20.0, near=1200.0, max_seg=4):
+    """壁レイヤに混ざった引出し線（文字から室へ斜めに引いた線）を除く。
+
+    両端が他の線につながらない短い線のつながり（最大4本）で、一端が文字の近くにあり、
+    斜めの線を含むものを引出し線とみなす。壁の角（2本がつながる点）は両端がつながっているので消えない。
+    """
+    from collections import defaultdict
+    if not walls or not texts:
+        return walls
+    key = lambda p: (round(p[0] / tol), round(p[1] / tol))
+    def nbrs(k):
+        return [(k[0] + i, k[1] + j) for i in (-1, 0, 1) for j in (-1, 0, 1)]
+    at = defaultdict(list)
+    for i, w in enumerate(walls):
+        for p in (w.coords[0], w.coords[-1]):
+            at[key(p)].append(i)
+    def deg(p, skip):
+        return len({j for k in nbrs(key(p)) for j in at.get(k, []) if j != skip})
+    tp = [(t.x, t.y) for t in texts]
+    def near_text(p):
+        return any(abs(p[0] - x) < near * 3 and abs(p[1] - y) < near for x, y in tp)
+    def diag(w):
+        (x1, y1), (x2, y2) = w.coords[0], w.coords[-1]
+        return abs(x1 - x2) > 100 and abs(y1 - y2) > 100
+    drop = set()
+    for i, w in enumerate(walls):
+        if i in drop:
+            continue
+        for end in (w.coords[0], w.coords[-1]):
+            if deg(end, i) or not near_text(end):
+                continue
+            chain, cur, p = [i], i, (w.coords[-1] if end == w.coords[0] else w.coords[0])
+            ok = False
+            while len(chain) <= max_seg:
+                nx = {j for k in nbrs(key(p)) for j in at.get(k, []) if j != cur and j not in chain}
+                if not nx:
+                    ok = True          # 自由端で終わる
+                    break
+                if len(nx) > 1:
+                    break              # 分岐（壁につながる）
+                cur = nx.pop(); chain.append(cur)
+                c = walls[cur].coords
+                p = c[-1] if key(c[0]) in nbrs(key(p)) else c[0]
+            if ok and any(diag(walls[j]) for j in chain):
+                drop.update(chain)
+                break
+    return [w for i, w in enumerate(walls) if i not in drop]
+
+
 def load_jww(path: str, wall_layers: list[str] | None = None, name_layers: list[str] | None = None,
              fire_layers: list[str] | None = None) -> Plan:
     """Jw_cad（.jww）を読み込む。座標は用紙mm×レイヤグループ縮尺で実寸[mm]にする。
@@ -379,6 +428,7 @@ def load_jww(path: str, wall_layers: list[str] | None = None, name_layers: list[
         elif is_wall(e):
             # 点線・鎖線（庇・隠れ線・通り芯）は室の区切りにせず、建物外形の補助にだけ使う
             (dashed if 2 <= e.style <= 8 else walls).append(ls)
+    walls = _drop_leaders(walls, texts + other_texts)
     walls_by_layer = bool(walls)
     if not walls and not wall_layers:
         # レイヤ名がない図面: 通り芯・図枠のような「図面全体に渡る長い線」が主のレイヤを除き、残りを壁候補とする

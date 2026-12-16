@@ -116,6 +116,8 @@ def _is_name(t: str) -> bool:
     """室名になり得る文字列か（寸法値・記号・英数字の羅列を除く）"""
     if re.fullmatch(r"[\d.,]+\s*(坪|ｍ\^u2|m\^u2|㎡|m2|ｍ2)", t.strip()):   # 面積の表記（例: 3.3坪）
         return False
+    if re.search(r"(防火|防煙)区画|区画壁|延焼|境界線", t):     # 区画・境界の注記は室名ではない
+        return False
     return bool(re.search(r"[\u3040-\u30ff\u4e00-\u9fff]", t)) and len(t) <= 15
 
 

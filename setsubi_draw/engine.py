@@ -101,6 +101,10 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
     from .model import Text
     for hx, hy, hn in getattr(floor, "label_hints", None) or []:
         plan.texts.append(Text(float(hx) + (off[0] if off else 0), float(hy) + (off[1] if off else 0), hn))
+    from shapely.geometry import LineString as _LS
+    for pl in getattr(floor, "fire_polylines", None) or []:
+        pts = [(float(x) + (off[0] if off else 0), float(y) + (off[1] if off else 0)) for x, y in pl]
+        plan.fire_lines.extend(_LS([a, b]) for a, b in zip(pts[:-1], pts[1:]))
     analyze.detect_rooms(plan, default_use=None if is_cad else MAIN_USE.get(cond.fire_use),
                          door_max=2400.0 if is_cad else 2100.0)
     if is_cad and MAIN_USE.get(cond.fire_use):
@@ -294,8 +298,13 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
                 for src, g, outside in groups:
                     _route_pipe(sysk, src, g, outside, "外壁貫通")
                 grid.cold_pen = 0.0
-                _perimeter_drain(R, plan, [(src, sum(t.load for t in g)) for src, g, _ in groups],
-                                 grease=[any(t.room_id in food_ids for t in g) for _, g, _ in groups] if gt_out else None)
+                outs = [(src, sum(t.load for t in g), any(t.room_id in food_ids for t in g)) for src, g, _ in groups]
+                if gt_out and any(o[2] for o in outs):
+                    _perimeter_drain(R, plan, [(a, w) for a, w, gr in outs if not gr], label="汚水・一般排水")
+                    _perimeter_drain(R, plan, [(a, w) for a, w, gr in outs if gr], gt=True,
+                                     offset=rules.PERIM_OFFSET + 0.6, label="作業室雑排水")
+                else:
+                    _perimeter_drain(R, plan, [(a, w) for a, w, _ in outs])
                 continue
             groups = [(_outfall_clear(plan, g), g, True) for g in _cluster(ts, rules.OUTFALL_CLUSTER * 1000)]
             grid.cold_pen = 60.0
@@ -449,7 +458,7 @@ def _outfall_clear(plan, ts):
     return _outfall(plan, ts)
 
 
-def _perimeter_drain(R, plan, outlets, grease=None):
+def _perimeter_drain(R, plan, outlets, gt=False, offset=None, label="排水"):
     """平屋の屋外排水: 各出口を建物外周（外壁から1m外）の排水管でつなぎ、放流先（道路側）の最終桝へ流す。
 
     桝は起点・合流点・屈曲点と、直線部で管径の120倍以内ごとに設ける（下水道法施行令8条の考え方）。
@@ -457,10 +466,13 @@ def _perimeter_drain(R, plan, outlets, grease=None):
     from shapely.geometry import Point as P
     if not outlets:
         return
-    ring = plan.outline.buffer(rules.PERIM_OFFSET * 1000, join_style=2).simplify(400).exterior
-    # 小さな凹凸を除いた外周（500mm未満の出入りは直線とみなす）
-    ring = ring.buffer(500, join_style=2).buffer(-500, join_style=2).exterior if \
-        ring.buffer(500, join_style=2).buffer(-500, join_style=2).geom_type == "Polygon" else ring
+    poly = plan.outline.buffer((offset or rules.PERIM_OFFSET) * 1000, join_style=2).simplify(400)
+    # 小さな凹凸を除いた外周（1m未満の出入りは直線とみなす: 面のクロージング＋オープニング）
+    sm = poly.buffer(500, join_style=2).buffer(-1000, join_style=2).buffer(500, join_style=2)
+    if sm.geom_type == "MultiPolygon":
+        sm = max(sm.geoms, key=lambda g: g.area)
+    ring = sm.exterior if (sm.geom_type == "Polygon" and not sm.is_empty and sm.area > 0.9 * poly.area) \
+        else poly.exterior
     L = ring.length
     pos = [(ring.project(P(xy)), w) for xy, w in outlets]
     # 放流先: 図面の「道路境界線」の文字に最も近い外周上の点。なければ全出口からの合計延長が最小の点
@@ -525,35 +537,35 @@ def _perimeter_drain(R, plan, outlets, grease=None):
         segs.append((xy, (q.x, q.y), f"D {size}A {slope}"))
     pD = ring.interpolate(sD)
     gt_note = ""
-    if grease and any(grease):
-        # 屋外グリース阻集器: 流れの向き（最終桝へ時計回り/反時計回り）ごとに、最も下流の油脂系統の出口の
-        # すぐ下流へ1台。油脂系統はすべてこの阻集器を通ってから最終桝へ流れる。
-        gts = []
-        for fwd in (True, False):
-            gs = [s for (s, _), g in zip(pos, grease) if g and _dirs(s) == fwd]
-            if not gs:
-                continue
+    if gt:
+        # 油脂を含む排水（作業室の雑排水）だけの系統: 屋外のグリース阻集器1台を通してから最終桝へ。
+        # 両側から流れてくる場合は最終桝の手前（合流後）に、片側だけなら最も下流の出口のすぐ下流に置く。
+        sides = {_dirs(s) for s, _ in pos}
+        if len(sides) == 2:
+            s_gt = sD
+            out = ring.interpolate(sD)
+            c = plan.outline.centroid
+            d = math.hypot(out.x - c.x, out.y - c.y) or 1.0
+            gxy = (out.x, out.y)
+            pD = P(out.x + (out.x - c.x) / d * rules.GT_OUT_OFFSET * 1000, out.y + (out.y - c.y) / d * rules.GT_OUT_OFFSET * 1000)
+            segs.append((gxy, (pD.x, pD.y), "D 100A 1/100"))
+        else:
+            fwd = sides.pop()
             rem = (lambda s: (sD - s) % L) if fwd else (lambda s: (s - sD) % L)
-            s_last = min(gs, key=rem)
+            s_last = min((s for s, _ in pos), key=rem)
             step = min(rules.GT_OUT_OFFSET * 1000, rem(s_last))
-            s_gt = (s_last + step) % L if fwd else (s_last - step) % L
-            q = ring.interpolate(s_gt)
-            gts.append((q.x, q.y))
-            # 阻集器より上流で合流する油脂を含まない系統（便所等の汚水）
-            up = [i for i, ((s, _), g) in enumerate(zip(pos, grease)) if not g and _dirs(s) == fwd and rem(s) > rem(s_gt)]
-            if up:
-                R.warnings.append(f"屋外グリース阻集器の上流に油脂を含まない系統が {len(up)} 箇所合流します。"
-                                  "汚水（便所）は阻集器を通さないよう別系統の桝で最終桝へつないでください。")
-        for xy in gts:
-            R.sources.setdefault((round(xy[0]), round(xy[1])), []).append("GT グリース阻集器（屋外・埋込形）")
-        gt_note = (f"油脂を含む排水（{sum(grease)} 系統）は屋外のグリース阻集器 {len(gts)} 台にまとめて通しました"
-                   "（昭50建告1597号第2第四号、容量は SHASE-S217 により器具・使用状況から選定）。")
+            q = ring.interpolate((s_last + step) % L if fwd else (s_last - step) % L)
+            gxy = (q.x, q.y)
+        R.sources.setdefault((round(gxy[0]), round(gxy[1])), []).append("GT グリース阻集器（屋外・埋込形）")
+        gt_note = (f"作業室の油脂を含む排水（{len(outlets)} 系統）は便所等の汚水と別の屋外排水管で集め、"
+                   "屋外のグリース阻集器 1 台を通してから最終桝へ流しました（昭50建告1597号第2第四号。"
+                   "汚水は阻集器に入れない。容量は SHASE-S217 により器具・使用状況から選定）。")
     for xy in pits:
         R.sources.setdefault(xy, []).append("屋外桝")
-    R.sources.setdefault((pD.x, pD.y), []).append("最終桝→公共汚水桝へ")
+    R.sources.setdefault((pD.x, pD.y), []).append(f"最終桝（{label}）→公共汚水桝へ")
     tot = sum(w for _, w in outlets)
     R.routes.setdefault("D", []).append(Route("D", (pD.x, pD.y), [], segs))
-    R.warnings.append(f"排水は平屋のため器具群ごとに最寄りの外壁から屋外へ出し（外壁貫通 {len(outlets)} 箇所、"
+    R.warnings.append(f"{label}は平屋のため器具群ごとに最寄りの外壁から屋外へ出し（外壁貫通 {len(outlets)} 箇所、"
                       f"冷凍庫・冷蔵庫の下は通さない）、外周の屋外排水管（{rules.PERIM_MIN}A以上・桝 {len(pits) + 1} 箇所）で"
                       f"{why}の最終桝へ集めました（合計 {tot:.0f} DFU）。公共汚水桝の位置・放流先は配置図で確認してください。")
     if gt_note:

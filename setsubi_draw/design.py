@@ -182,7 +182,7 @@ def design_rooms(plan: Plan, opt: Options):
             (u == "toilet" and not any(f.kind in ("wc_fv", "wc_tank", "urinal") for f in room.fixtures))
         if need_est:
             room.fixtures = room.fixtures + [f for f in _estimate_fixtures(room)
-                                             if not (f.kind == "lav" and room.fixtures)]
+                                             if not (f.kind == "lav" and any(g.kind == "lav" for g in room.fixtures))]
             if room.fixtures:
                 d.warnings.append("衛生器具が図面から読めないため、室の大きさから推定しました（" +
                                   "・".join(sorted({rules.FIXTURES[f.kind][0] for f in room.fixtures})) +
@@ -242,7 +242,7 @@ def design_rooms(plan: Plan, opt: Options):
 def _estimate_fixtures(room):
     """器具が描かれていない（記号が名前のない図形の）便所・給湯室に器具を推定配置する。★
 
-    便所: 約3m2に1台の大便器（男子便所は半数を小便器）、2台に1台の洗面器。給湯室: 流し1台。
+    便所: 約4m2に1台の便器（男子は4割が大便器・6割が小便器）、洗面器は女子2台・男子3台に1台。給湯室: 流し1台。
     器具は室の長辺の壁沿いに並べる。
     """
     from .model import FixtureInsert
@@ -271,12 +271,16 @@ def _estimate_fixtures(room):
         kinds = ["wc_tank", "lav"]
         return [FixtureInsert(k, *(lambda p: (p.x, p.y))(ring.interpolate((i + 0.5) / 2 * 0.5, normalized=True)),
                               "推定") for i, k in enumerate(kinds)]
-    n = max(1, round(A / 3.0))
+    # 便器（大＋小）約4m2に1台、男子は4割を大便器・残りを小便器、洗面器は女子 便器2台に1台・男子 3台に1台
+    # （吉岡店 器具表で較正: 客用男17.7m2=大2小3洗1 / 客用女17.5m2=大4洗2 / 従業員男8.4m2=大1小2洗1）★
+    n = max(1, round(A / 4.0))
     male = "男" in (room.name or "")
-    kinds = []
-    for i in range(n):
-        kinds.append("urinal" if male and i % 2 == 1 else "wc_tank")
-    kinds += ["lav"] * max(1, n // 2)
+    if male:
+        nw = max(1, round(n * 0.4))
+        kinds = ["wc_tank"] * nw + ["urinal"] * (n - nw)
+        kinds += ["lav"] * max(1, n // 3)
+    else:
+        kinds = ["wc_tank"] * n + ["lav"] * max(1, n // 2)
     return [FixtureInsert(k, *(lambda p: (p.x, p.y))(ring.interpolate((i + 0.5) / len(kinds) * 0.5, normalized=True)),
                           "推定") for i, k in enumerate(kinds)]
 

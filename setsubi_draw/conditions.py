@@ -44,6 +44,8 @@ class FloorInfo:
     offset: tuple | None = None  # 図面の平行移動 [mm]（未指定なら通り芯符号で自動）
     # 室名の補足 [(x, y, 室名)]（図面座標 mm）: 室名が室の外に書かれている図面用
     label_hints: list = field(default_factory=list)
+    # 防火区画線の補足 [[(x, y), ...], ...]（図面座標 mm）: 区画線が専用レイヤにない図面用（防煙区画と同じ層など）
+    fire_polylines: list = field(default_factory=list)
 
 
 @dataclass
