@@ -523,6 +523,15 @@ def _add_kitchen(R, plan, ksh, terms, opt):
         R.warnings.append(f"厨房図 {path}: 平面図への位置合わせができませんでした。")
         return
     n = {"CW": 0, "HW": 0, "D": 0}
+    # 位置合わせの検証: 接続点の大半が指定の室（＋1.5m）に入らなければ、合わせ違いとして使わない
+    tgt = [r.poly.buffer(1500) for r in plan.rooms if label and r.name.startswith(label)]
+    if tgt and ks.connections:
+        inside = sum(any(g.contains(Point(*align.apply((c.x * k, -c.y * k), tf))) for g in tgt)
+                     for c in ks.connections)
+        if inside < 0.6 * len(ks.connections):
+            R.warnings.append(f"厨房図 {path.split("/")[-1]}: 接続点 {len(ks.connections)} 個のうち {label} に入るのは "
+                              f"{inside} 個だけで、位置合わせが合っていません。この厨房図は使わず、器具は室の大きさから推定します。")
+            return
     for c in ks.connections:
         x, y = align.apply((c.x * k, -c.y * k), tf)
         rid = next((r.id for r in plan.rooms if r.poly.contains(Point(x, y))), None)
@@ -538,6 +547,18 @@ def _add_kitchen(R, plan, ksh, terms, opt):
             continue
         terms[c.kind].append(Terminal(c.kind, x, y, rid, load, note, c.size))
         n[c.kind] += 1
+    # 厨房図の接続点が入った室では、室の大きさから推定した流し・手洗器を取り除く（二重計上を避ける）。
+    # 床排水（集水桝）は厨房図に含まれない設備工事なので残す
+    got = {t.room_id for k in ("CW", "D") for t in terms[k][len(terms[k]) - n[k]:]} if (n["CW"] or n["D"]) else set()
+    for d in R.designs:
+        if d.room.id in got and any("室の大きさから推定" in w for w in d.warnings):
+            est = {rules.FIXTURES[f.kind][0] for f in d.room.fixtures if f.kind != "sump"}
+            for k in ("CW", "HW", "D", "V"):
+                terms[k][:] = [t for t in terms[k] if not (t.room_id == d.room.id and t.label in est | {"通気"})]
+            d.room.fixtures = [f for f in d.room.fixtures if f.kind == "sump"]
+            d.warnings = [w for w in d.warnings if "室の大きさから推定" not in w]
+            d.warnings.append(f"厨房図の接続点（給水{n['CW']}・排水{n['D']}）を使い、推定した流し・手洗器は外しました"
+                              "（床排水の集水桝は設備工事として残す）。")
     R.kitchens.append(dict(path=path, page=page + 1, room=label, n=n,
                                                        rotation=tf[0] * 90, score=round(float(tf[3]), 2),
                                                        indirect=sum(c.indirect for c in ks.connections),
