@@ -327,7 +327,7 @@ def design_rooms(plan: Plan, opt: Options):
             gl = getattr(plan, "gondola_lines", None)
             grid = getattr(plan, "grid_lines", None)
             pts = None
-            if rules.SP_LAYOUT == "column" and grid and A >= rules.SP_GRID_MIN_AREA:
+            if getattr(plan, "sp_layout", rules.SP_LAYOUT) == "column" and grid and A >= rules.SP_GRID_MIN_AREA:
                 pts = _sp_column_grid(room, r, grid)
                 if pts is not None:
                     pts = _fill_sp(room, r, pts)
