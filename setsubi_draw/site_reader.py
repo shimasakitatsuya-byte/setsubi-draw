@@ -35,11 +35,20 @@ def read(path: str, plan_texts) -> dict:
     doc = jr.read(path)
     T = [(e.text.strip(), (e.data[0], e.data[1])) for e in jr.entities_mm(doc) if e.kind == "text" and e.text.strip()]
     off, n = _offset(T, plan_texts)
-    out = {"sewer": None, "meter": None, "main": None, "note": ""}
+    out = {"sewer": None, "meter": None, "main": None, "rain": None, "sewer_depth": None, "note": ""}
+    # 桝リストの「既設公共桝」の行: 管底深さ [mm]（利府 機械-03: 既設公共桝 1630）
+    for t, (x, y) in T:
+        if re.search(r"既設公共桝|公共汚水桝.*管底", t):
+            row = sorted([(xx, tt) for tt, (xx, yy) in T if abs(yy - y) < 250 and xx > x and re.fullmatch(r"\d{3,4}", tt)])
+            vals = [int(tt) for _, tt in row if 300 <= int(tt) <= 5000]
+            if vals:
+                out["sewer_depth"] = vals[0] / 1000
+                break
     if off is None:
         out["note"] = "配置図を平面図に重ねられませんでした（共通の文字が足りない）"
         return out
     mv = lambda xy: (xy[0] - off[0], xy[1] - off[1])
+    out["roads"] = [mv(xy) for t, xy in T if "道路境界" in t]
     for t, xy in T:
         if out["sewer"] is None and re.search(r"公設汚水桝|公共汚水桝|汚水公設桝", t):
             out["sewer"] = mv(xy)
@@ -47,6 +56,10 @@ def read(path: str, plan_texts) -> dict:
             out["meter"] = mv(xy)
         elif out["main"] is None and re.search(r"給水本管|水道本管", t):
             out["main"] = mv(xy)
+        elif out["rain"] is None and re.search(r"公設雨水桝|公共雨水桝", t):
+            out["rain"] = mv(xy)
     out["note"] = (f"配置図を平面図に重ねました（共通の文字 {n} 個で位置合わせ）: "
-                   + "・".join(k for k, v in (("公設汚水桝", out["sewer"]), ("量水器", out["meter"])) if v))
+                   + "・".join(k for k, v in (("公設汚水桝", out["sewer"]), ("量水器", out["meter"]), ("公設雨水桝", out["rain"])) if v)
+                   + (f"、道路境界線 {len(out['roads'])} 箇所" if out.get("roads") else "")
+                   + (f"、公設汚水桝の管底 {out['sewer_depth']:.2f}m（桝リスト）" if out["sewer_depth"] else ""))
     return out

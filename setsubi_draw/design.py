@@ -61,6 +61,8 @@ class RoomDesign:
     cooling_kw: float = 0.0
     indoor_units: list = field(default_factory=list)
     sp_heads: int = 0
+    shop_fans: int = 0                # 売場の壁付給気ファンの台数（ダクトなし）
+    shop_fan_m3h: float = 0.0
     smoke_m3min: float = 0.0
     warnings: list = field(default_factory=list)
 
@@ -98,7 +100,12 @@ def _sprinkler_points(room: Room, r_mm: float):
             p = Point(minx + dx * (i + .5), miny + dy * (j + .5))
             if room.poly.buffer(r_mm * 0.3).contains(p):
                 pts.append((p.x, p.y))
-    for _ in range(50):
+    return _fill_sp(room, r_mm, pts)
+
+
+def _fill_sp(room, r_mm, pts):
+    """未警戒部分が残れば、その中心にヘッドを追加する。"""
+    for _ in range(80):
         cover = unary_union([Point(p).buffer(r_mm, 32) for p in pts]) if pts else Point(0, 0).buffer(0)
         rest = room.poly.difference(cover)
         if rest.area < 1e4:   # 0.01m2未満は誤差
@@ -107,6 +114,48 @@ def _sprinkler_points(room: Room, r_mm: float):
         c = g.representative_point()
         pts.append((c.x, c.y))
     return pts
+
+
+def _sp_gondola(room: Room, r_mm: float, glines):
+    """売場のSP: ゴンドラ（陳列棚）の上を避け、通路にヘッドが並ぶ長方形配置を探す。
+    列間隔 sx・行間隔 sy は sx²+sy² ≦ (2r)²（利府・吉岡の設計図: 3.5〜4.1m × 3.2m）。
+    間隔・向き・原点のずれを走査し、ゴンドラ上に来るヘッドが最も少ない配置を選ぶ。読めない場合は None。"""
+    import numpy as np
+    import shapely
+    from shapely.ops import polygonize
+    inner = [g for g in glines if g.intersects(room.poly)]
+    if len(inner) < 20:
+        return None
+    bodies = [q for q in polygonize(unary_union(inner)) if 0.2e6 <= q.area <= 60e6]
+    if not bodies:
+        return None
+    body = unary_union(bodies).buffer(150)
+    shapely.prepare(body)
+    area = room.poly.buffer(r_mm * 0.3)
+    shapely.prepare(area)
+    minx, miny, maxx, maxy = room.poly.bounds
+    best = None
+    D = 2 * r_mm * 0.97
+    for sx in np.arange(3000.0, min(rules.SP_AISLE_MAX * 1000, D * 0.85) + 1, 200.0):
+        sy = math.sqrt(D ** 2 - sx ** 2)
+        for (ax, ay) in ((sx, sy), (sy, sx)):
+            for ox in np.arange(0, ax, 300.0):
+                for oy in np.arange(0, ay, 300.0):
+                    xs = np.arange(minx - ax + ox, maxx + ax, ax)
+                    ys = np.arange(miny - ay + oy, maxy + ay, ay)
+                    X, Y = np.meshgrid(xs, ys)
+                    X, Y = X.ravel(), Y.ravel()
+                    m = shapely.contains_xy(area, X, Y)
+                    X, Y = X[m], Y[m]
+                    on = int(shapely.contains_xy(body, X, Y).sum())
+                    sc = on * 1.0 + len(X) * 0.35
+                    if best is None or sc < best[0]:
+                        best = (sc, X.copy(), Y.copy(), on, ax, ay)
+    if best is None:
+        return None
+    _, X, Y, on, ax, ay = best
+    room._sp_grid = (ax, ay, on)
+    return list(zip(X.tolist(), Y.tolist()))
 
 
 def design_rooms(plan: Plan, opt: Options):
@@ -158,6 +207,19 @@ def design_rooms(plan: Plan, opt: Options):
             if d.vent_req_m3h and max(vt["ea"], vt["sa"]) < d.vent_req_m3h:
                 d.warnings.append(f"換気機器表の風量 {max(vt['ea'], vt['sa']):.0f} m3/h が必要換気量 "
                                   f"{d.vent_req_m3h:.0f} m3/h（{d.vent_basis}）より少ない。開口・他室からの流入を確認。")
+        elif u == "shop" and opt.ventilation:
+            # 売場: ダクトを設けず、外壁の給気ファン（壁付・FL+4,000以上）で 0.5回/h 相当を確保する。
+            # 在室人数による換気量（令20条の2）は空調設備（別途工事）の外気取入れで満たす（利府・吉岡の設計図）。
+            q = rules.SHOP_ACH * A * h
+            d.shop_fans = max(1, math.ceil(q / rules.SHOP_FAN_M3H))
+            d.shop_fan_m3h = math.ceil(q / d.shop_fans / 10) * 10
+            d.exhaust_basis = (f"売場の換気: {rules.SHOP_ACH}回/h × {A:.1f}m2 × {h}m = {q:.0f} m3/h → 壁付給気ファン "
+                               f"{d.shop_fans}台 × {d.shop_fan_m3h:.0f} m3/h（ダクトなし。排気はバックヤードの換気扇・扉ガラリ経由）")
+            d.warnings.append(f"売場はダクトを設けず、外壁の給気ファン {d.shop_fans} 台（FL+4,000以上、羽板上向き）とし、"
+                              f"{rules.SHOP_ACH}回/h（シックハウス対策の24時間換気）を確保します。在室人数による必要換気量 "
+                              f"{d.vent_req_m3h:.0f} m3/h（{d.vent_basis}）は空調設備（別途工事）の外気取入れで満たすことを確認してください。")
+            d.exhaust_m3h = 0
+            sa = 0
         if not opt.ventilation:
             d.vent_req_m3h = d.exhaust_m3h = sa = 0
         if sa:
@@ -219,9 +281,22 @@ def design_rooms(plan: Plan, opt: Options):
         in_scope = opt.sp_scope is None or u in opt.sp_scope
         # 室名のない室: 範囲に "unknown" を含む場合のみ、10m2以上をヘッドの対象にする（小さいものはプレファブ内の区切り等）
         unk_ok = u != "unknown" or (bool(opt.sp_scope) and "unknown" in opt.sp_scope and A >= 10)
-        if opt.sprinkler and u not in rules.SP_EXEMPT_USES and unk_ok and in_scope:
+        nm = room.name or ""
+        sp_inc = any(k in nm for k in rules.SP_INCLUDE_NAMES)       # 荷受けステージ等（屋内的用途）
+        sp_exc = any(k in nm for k in rules.SP_EXEMPT_NAMES)        # ポンプ室等（規則13条3項）
+        if sp_exc and opt.sprinkler:
+            d.warnings.append("SPヘッドを設けない（消防法施行規則13条3項: 機械室その他これらに類する室）。補助散水栓で包含。")
+        if opt.sprinkler and not sp_exc and (sp_inc or (u not in rules.SP_EXEMPT_USES and unk_ok and in_scope)):
             r = rules.SP_RADIUS[opt.building] * 1000
-            pts = _sprinkler_points(room, r)
+            gl = getattr(plan, "gondola_lines", None)
+            pts = _sp_gondola(room, r, gl) if (u == "shop" and gl) else None
+            if pts is not None:
+                pts = _fill_sp(room, r, pts)
+                ax_, ay_, on_ = room._sp_grid
+                d.warnings.append(f"SPヘッドはゴンドラの上を避けて通路に並ぶ長方形配置にしました（{len(pts)}個、"
+                                  f"{ax_ / 1000:.1f}m × {ay_ / 1000:.1f}m、ゴンドラ上に残るヘッド {on_} 個は棚上に散水障害がないか確認）。")
+            else:
+                pts = _sprinkler_points(room, r)
             d.sp_heads = len(pts)
             for (x, y) in pts:
                 terms["SP"].append(Terminal("SP", x, y, room.id, 1, "SPヘッド", radius=r))

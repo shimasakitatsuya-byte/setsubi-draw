@@ -388,8 +388,17 @@ def load_jww(path: str, wall_layers: list[str] | None = None, name_layers: list[
     def lid(e):
         return f"{getattr(e, 'topgroup', e.group):X}-{e.layer:X}"
 
+    # "A-8:ortho" = そのレイヤは水平・垂直の線だけを壁にする（プレファブ冷蔵庫の斜線ハッチを除く）
+    ortho_layers = {w.split(":")[0] for w in (wall_layers or []) if w.endswith(":ortho")}
     if wall_layers:
-        is_wall = lambda e: lid(e) in wall_layers or lname(e) in wall_layers
+        wall_layers = [w.split(":")[0] for w in wall_layers]
+
+        def is_wall(e):
+            if lid(e) in ortho_layers and e.kind == "line":
+                x1, y1, x2, y2 = e.data[:4]
+                if min(abs(x1 - x2), abs(y1 - y2)) > 0.01 * max(abs(x1 - x2), abs(y1 - y2), 1):
+                    return False
+            return lid(e) in wall_layers or lname(e) in wall_layers
     else:
         is_wall = lambda e: _match(lname(e), WALL_LAYER_HINTS + ["パネル"]) and not _match(lname(e), FIRE_LAYER_HINTS) \
             and not _match(lname(e), BEAM_LAYER_HINTS)

@@ -46,6 +46,8 @@ class FloorInfo:
     label_hints: list = field(default_factory=list)
     # 防火区画線の補足 [[(x, y), ...], ...]（図面座標 mm）: 区画線が専用レイヤにない図面用（防煙区画と同じ層など）
     fire_polylines: list = field(default_factory=list)
+    # ゴンドラ（陳列棚）レイアウトのレイヤ（JWW "G-L"）: 売場のSPを通路に沿って並べる
+    gondola_layers: list = field(default_factory=list)
 
 
 @dataclass
@@ -65,7 +67,8 @@ class BuildingConditions:
     smoke_natural: bool = False          # 自然排煙が可能（開放可能部分≧床面積1/50）
     kitchen_kw: float = 20.0             # 厨房の火気使用量 [kW]
     hood_coef: int = 40                  # 40KQ(フードなし)/30KQ(I型)/20KQ(II型)
-    vent: str = "pipe"                   # pipe（通気管）/ aav（通気弁・通気金物）
+    vent: str = "pipe"                   # pipe（通気管）/ aav（通気弁・通気金物）/ auto（機械設備図から判別）
+    mech_spec: str = ""                  # 機械設備特記仕様書（JWW）
     hot_water: str = "auto"              # auto / central / local / none
     outdoor_unit_xy: tuple | None = None  # 屋外機位置 [mm]（未指定なら外壁上に自動）
     floors: list = field(default_factory=lambda: [FloorInfo()])
@@ -78,6 +81,10 @@ class BuildingConditions:
     #   {"path": "惣菜.pdf", "page": 5, "scale": 50, "room": "惣菜作業室"}  page省略時は自動検出
     kitchen_sheets: list = field(default_factory=list)
     vent_table: str = ""               # 換気設備機器表（JWW）: 室ごとの換気扇・給気ファンの風量（計算値より優先）
+    cold_region: bool = False          # 寒冷地（給水の地下型水抜栓・凍結深度・SP不凍液の注記）
+    roof_plan: str = ""                # 屋根伏図（JWW）: 竪樋の位置（雨水）
+    frost_depth: float = 0.0           # 凍結深度 [m]（特定行政庁の値。屋外の埋設管はこれより深く）
+    sewer_depth: float = 0.0           # 公設汚水桝の管底深さ [m]（0=配置図の桝リストから、なければ rules.SEWER_DEPTH）
     site_plan: str = ""                # 設備の配置図・外構図（JWW）: 公設汚水桝・量水器の位置
     fixture_table: str = ""            # 衛生器具表（機械設備図の器具表 JWW）: 室ごとの器具の種類と台数（推定より優先）
     finish_table: str = ""              # 内部仕上表（JWW/DXF/PDF）: 室ごとの天井高・備考（集水桝等）

@@ -1,0 +1,336 @@
+"""平屋の屋外配管（外周の排水・雨水・給水引込み）。
+
+2026-12-16 利府店の設計図との答え合わせで分かったことを反映:
+- 外周を自然流下させると、遠い系統は公設汚水桝より深くなる → 桝ごとに管底深さを計算し、
+  届かない系統は屋外の汚水ポンプ槽（PU）に集めて圧送する（利府 PU-1×2、圧送管75A）。
+- グリース阻集器は作業室の雑排水を集めた位置（作業室の近く）に置き、その下流を汚水と合流させる（利府 TZ-1 東側）。
+- 雨水は竪樋から外周の雨水管・雨水桝で公設雨水桝（または側溝）へ（利府 A01〜A33）。
+- 給水は量水器から建物外周を地中で回し、器具群の近くで引き込む（売場の天井・防火区画を通さない）。
+"""
+from __future__ import annotations
+
+import math
+
+from shapely.geometry import Point, LineString
+from shapely.ops import substring
+
+from . import rules, sizing
+from .model import Route
+
+
+def ring_of(plan, offset_m):
+    """外壁から offset_m 外側の外周線（1m未満の凹凸はならす）。"""
+    poly = plan.outline.buffer(offset_m * 1000, join_style=2).simplify(400)
+    sm = poly.buffer(500, join_style=2).buffer(-1000, join_style=2).buffer(500, join_style=2)
+    if sm.geom_type == "MultiPolygon":
+        sm = max(sm.geoms, key=lambda g: g.area)
+    if sm.geom_type == "Polygon" and not sm.is_empty and sm.area > 0.9 * poly.area:
+        return sm.exterior
+    return poly.exterior
+
+
+class Ring:
+    def __init__(self, ring):
+        self.r = ring
+        self.L = ring.length
+        cs = list(ring.coords[:-1])
+        self.verts = []
+        for i, c in enumerate(cs):        # 屈曲点（30°以上向きが変わる頂点）
+            a, b = cs[i - 1], cs[(i + 1) % len(cs)]
+            v1 = (c[0] - a[0], c[1] - a[1]); v2 = (b[0] - c[0], b[1] - c[1])
+            n1, n2 = math.hypot(*v1), math.hypot(*v2)
+            if n1 > 1 and n2 > 1 and (v1[0] * v2[0] + v1[1] * v2[1]) / (n1 * n2) < math.cos(math.radians(30)):
+                self.verts.append(ring.project(Point(c)))
+
+    def proj(self, xy):
+        return self.r.project(Point(xy))
+
+    def pt(self, s):
+        q = self.r.interpolate(s % self.L)
+        return (q.x, q.y)
+
+    def fwd(self, s, t):
+        """s から t へ進む向き（True = 座標の増える向き）と距離（短い方）。"""
+        f = (t - s) % self.L
+        return (f <= self.L - f), min(f, self.L - f)
+
+    def arc_pts(self, s, t, fwd):
+        """s→t の弧上の点列（向き指定）。"""
+        L = self.L
+        if fwd:
+            e = s + ((t - s) % L)
+        else:
+            e = s - ((s - t) % L)
+        lo, hi = min(s, e), max(s, e)
+        pts = []
+        # 2周分の線上で切り出す
+        k0 = math.floor(lo / L)
+        for k in range(k0, math.floor(hi / L) + 1):
+            a, b = max(lo, k * L), min(hi, (k + 1) * L)
+            if b - a < 1:
+                continue
+            g = substring(self.r, a - k * L, b - k * L)
+            cs = list(g.coords) if g.geom_type == "LineString" else [g.coords[0]]
+            if pts and cs and math.dist(pts[-1], cs[0]) < 1:
+                cs = cs[1:]
+            pts += cs
+        if not fwd:
+            pts = pts[::-1]
+        return pts
+
+    def on_arc(self, x, s, t, fwd):
+        """x が s→t の弧（向き fwd）上にあるか。"""
+        L = self.L
+        if fwd:
+            return (x - s) % L <= (t - s) % L + 1e-6
+        return (s - x) % L <= (s - t) % L + 1e-6
+
+
+def _pits_on(rg, a, b, fwd, size):
+    """弧 a→b に置く中間桝（管径×120以内）と屈曲点の桝。"""
+    d = ((b - a) % rg.L) if fwd else ((a - b) % rg.L)
+    out = []
+    step = size * 120
+    k = int(d // step)
+    for i in range(1, k + 1):
+        out.append(rg.pt(a + (d * i / (k + 1)) * (1 if fwd else -1)))
+    for v in rg.verts:
+        if rg.on_arc(v, a, b, fwd) and abs((v - a) % rg.L) > 1 and abs((b - v) % rg.L) > 1:
+            out.append(rg.pt(v))
+    return out
+
+
+def gravity_net(R, rg, sink, outlets, label_prefix="D"):
+    """outlets = [(s, w)] を弧に沿って sink（位置 s）へ自然流下で集める。区間ごとに負荷を積み上げて管径を決める。
+    戻り値: (区間リスト, 桝座標リスト, 最大延長[m])"""
+    segs, pits = [], []
+    if not outlets:
+        return segs, pits, 0.0
+    dirs = [(s, w, *rg.fwd(s, sink)) for s, w in outlets]
+    brk = sorted({s for s, _ in outlets} | {sink} | set(rg.verts))
+    brk = brk + [brk[0] + rg.L]
+    maxlen = max(d for _, _, _, d in dirs) / 1000
+    for a, b in zip(brk[:-1], brk[1:]):
+        if b - a < 1:
+            continue
+        mid = (a + b) / 2 % rg.L
+        w = 0.0
+        fw_any = None
+        for s, ws, fwd, _ in dirs:
+            if rg.on_arc(mid, s, sink, fwd):
+                w += ws
+                fw_any = fwd
+        if w <= 0:
+            continue
+        size, slope = sizing.drain_size(w, rules.PERIM_MIN)
+        pts = rg.arc_pts(a % rg.L, b % rg.L, True)
+        for p, q in zip(pts[:-1], pts[1:]):
+            segs.append((p, q, f"{label_prefix} {size}A {slope}"))
+        pa, pb = (a, b) if fw_any else (b, a)
+        pits += _pits_on(rg, pa % rg.L, pb % rg.L, fw_any, size)
+    pits += [rg.pt(s) for s, _ in outlets]
+    return segs, pits, maxlen
+
+
+def drain(R, plan, outlets, grease=None, label="汚水・雑排水", sewer_depth=None, frost_depth=0.0):
+    """平屋の屋外排水。outlets / grease = [((x, y) 外壁の出口, 負荷DFU)]。
+    grease（油脂を含む作業室の雑排水）は作業室の近くの屋外GTに集め、GTの出口を汚水系に合流させる。"""
+    if not outlets and not grease:
+        return
+    rg = Ring(ring_of(plan, rules.PERIM_OFFSET))
+    notes = []
+    site = getattr(plan, "site", None) or {}
+    road = [t for t in list(plan.texts) + list(getattr(plan, "other_texts", [])) if "道路境界" in t.text]
+    pos = [(rg.proj(xy), w) for xy, w in outlets]
+    for xy, w in list(outlets) + list(grease or []):     # 外壁の出口 → 外周の桝
+        q = rg.pt(rg.proj(xy))
+        size, slope = sizing.drain_size(w, 75)
+        R.routes.setdefault("D", []).append(Route("D", xy, [], [(xy, q, f"D {size}A {slope}")]))
+    # ---- グリース阻集器: 油脂系統を作業室の近く（負荷の重心の出口）に集める
+    if grease:
+        gp = sorted([(rg.proj(xy), w) for xy, w in grease])
+        # 屋外1台にまとめる（2026-12-16 ユーザー決定）。集める管が GT_COLLECT_MAX を超える場合は注意を出す
+        if len(gp) > 1:
+            gaps = [((gp[(i + 1) % len(gp)][0] - gp[i][0]) % rg.L, i) for i in range(len(gp))]
+            st = (max(gaps)[1] + 1) % len(gp)
+            gp = gp[st:] + gp[:st]
+        groups, cur = [], []
+        for q in gp:
+            cur.append(q)
+        if cur:
+            groups.append(cur)
+        mlen = 0
+        for grp in groups:
+            sc = min((s_ for s_, _ in grp), key=lambda c: sum(w * rg.fwd(s_, c)[1] for s_, w in grp))
+            segs, pits, ml = gravity_net(R, rg, sc, [(s_, w) for s_, w in grp if abs(s_ - sc) > 1])
+            mlen = max(mlen, ml)
+            R.routes.setdefault("D", []).append(Route("D", rg.pt(sc), [], segs))
+            for p in pits:
+                R.sources.setdefault((round(p[0]), round(p[1])), []).append("屋外桝（雑排水）")
+            gxy = rg.pt(sc)
+            R.sources.setdefault((round(gxy[0]), round(gxy[1])), []).append("GT グリース阻集器（屋外・埋込形）")
+            pos.append((sc, sum(w for _, w in grp)))
+        notes.append(f"作業室の油脂を含む排水（{len(grease)} 系統）は作業室の近くの屋外グリース阻集器 {len(groups)} 台に集め"
+                     f"（集める管の最長 {mlen:.0f}m）、阻集器を出てから汚水系に合流させました（昭50建告1597号第2第四号。"
+                     "汚水は阻集器に入れない。容量は SHASE-S217 により器具・使用状況から選定）。")
+        if mlen > rules.GT_COLLECT_MAX:
+            notes.append(f"油脂系統を阻集器へ集める屋外管が {mlen:.0f}m と長く（目安 {rules.GT_COLLECT_MAX:.0f}m）、"
+                         "管内で油脂が冷えて固まるおそれがあります。勾配を確保し掃除口を増やすか、"
+                         "作業室のまとまりごとに阻集器を分ける案も検討してください。")
+    # ---- 放流先
+    if site.get("sewer"):
+        sD = rg.proj(site["sewer"]); why = "公設汚水桝（配置図）"
+    elif road:
+        rx = sum(t.x for t in road) / len(road); ry = sum(t.y for t in road) / len(road)
+        sD = rg.proj((rx, ry)); why = "道路境界線側の最終桝"
+    elif site.get("roads"):
+        # 配置図の道路境界線のうち、器具群からの外周延長の合計が最小になる側に最終桝（公設桝は前面道路にある）
+        cands = [rg.proj(xy) for xy in site["roads"]]
+        sD = min(cands, key=lambda c: sum(w * rg.fwd(s, c)[1] for s, w in pos))
+        why = "道路境界線側（配置図）の最終桝"
+    else:
+        sD = min((s for s, _ in pos), key=lambda c: sum(w * rg.fwd(s, c)[1] for s, w in pos))
+        why = "外周延長が最小となる位置の最終桝（放流先は配置図で確認）"
+    # ---- 深さの照合: 起点の管底 + 勾配×延長 が公設桝の管底より深くなる出口は、ポンプで圧送する
+    # 起点の管底: 標準 0.6m。寒冷地は管の上端が凍結深度より深くなるよう 凍結深度＋0.15m（100A管＋余裕）
+    start = max(rules.PIT_START_DEPTH, (frost_depth or 0) + 0.15)
+    known = sewer_depth or site.get("sewer_depth")
+    depth = known or 99.0          # 公設桝の深さが分からないときはポンプを決めず、必要な深さを報告する
+    lmax = (depth - start) / rules.OUT_SLOPE * 1000      # 自然流下で届く延長 [mm]
+    near = [(s, w) for s, w in pos if rg.fwd(s, sD)[1] <= lmax]
+    far = [(s, w) for s, w in pos if rg.fwd(s, sD)[1] > lmax]
+    segs, pits, mlen = gravity_net(R, rg, sD, near)
+    pumps = []
+    if far:
+        # 向きごとに、遠い出口を延長 lmax 以内のまとまりに分け、まとまりの最下流にポンプ槽を置く
+        for side in (True, False):
+            fs = sorted([(s, w) for s, w in far if rg.fwd(s, sD)[0] == side], key=lambda q: rg.fwd(q[0], sD)[1])
+            while fs:
+                head = fs[0]
+                grp = [q for q in fs if rg.fwd(head[0], q[0])[1] <= lmax * 0.9]
+                fs = [q for q in fs if q not in grp]
+                d0 = rg.fwd(head[0], sD)[1]
+                sp = (head[0] + (2000 if side else -2000)) % rg.L if d0 > 2000 else head[0]
+                g2, p2, _ = gravity_net(R, rg, sp, grp)
+                segs += g2; pits += p2
+                pxy = rg.pt(sp)
+                pumps.append((sp, sum(w for _, w in grp)))
+                R.sources.setdefault((round(pxy[0]), round(pxy[1])), []).append("PU 汚水ポンプ槽（屋外・水中ポンプ2台交互）")
+                pts = rg.arc_pts(sp, sD, side)
+                segs += [(p, q, f"D 圧送 {rules.PUMP_PIPE}A") for p, q in zip(pts[:-1], pts[1:])]
+    pD = rg.pt(sD)
+    for p in pits:
+        R.sources.setdefault((round(p[0]), round(p[1])), []).append("屋外桝")
+    R.sources.setdefault((round(pD[0]), round(pD[1])), []).append(f"最終桝（{label}）")
+    if site.get("sewer"):
+        segs.append((pD, tuple(site["sewer"]), "D 接続"))
+        R.sources.setdefault(tuple(round(v) for v in site["sewer"]), []).append("公設汚水桝（配置図）")
+    R.routes.setdefault("D", []).append(Route("D", pD, [], segs))
+    tot = sum(w for _, w in pos)
+    msg = (f"{label}は平屋のため器具群ごとに最寄りの外壁から屋外へ出し（外壁貫通 {len(outlets) + len(grease or [])} 箇所、"
+           f"冷凍庫・冷蔵庫・売場の下は通さない）、外周の屋外排水管（{rules.PERIM_MIN}A以上）で{why}へ集めました"
+           f"（合計 {tot:.0f} DFU、屋外桝 約{len(set(pits)) + 1} 箇所）。")
+    fr = f"（凍結深度 {frost_depth:.2f}m 以深）" if frost_depth else ""
+    if known:
+        msg += (f" 管底深さの照合: 起点 {start:.2f}m{fr}＋勾配{rules.OUT_SLOPE * 100:.0f}/100×延長で、"
+                f"公設汚水桝の管底 {depth:.2f}m までに自然流下で届く延長は {lmax / 1000:.0f}m です"
+                f"（自然流下の最長 {mlen:.0f}m）。")
+    else:
+        need = start + rules.OUT_SLOPE * mlen
+        msg += (f" 公設汚水桝の管底深さが資料にないため全て自然流下としました。起点 {start:.2f}m{fr}＋勾配"
+                f"{rules.OUT_SLOPE * 100:.0f}/100×最長 {mlen:.0f}m で、最終桝の管底は GL-{need:.2f}m 程度になります。"
+                f"公設汚水桝がこれより浅い場合は汚水ポンプ槽で圧送が必要です（下水道課で既設桝の深さを確認）。")
+    if pumps:
+        msg += (f" それより遠い {sum(1 for _ in far)} 系統は屋外の汚水ポンプ槽 {len(pumps)} 箇所に集め、"
+                f"圧送管 {rules.PUMP_PIPE}A で最終桝へ送ります（汚水・汚物用水中ポンプ、2台交互運転。容量は流入量から選定）。")
+    R.warnings.append(msg)
+    R.warnings += notes
+    R.pumps = getattr(R, "pumps", []) + pumps
+
+
+def rain(R, plan, downspouts=None, roof_area=None, outfall=None):
+    """雨水: 竪樋（なければ長辺の外壁に間隔 DOWNSPOUT_SPACING で仮定）から外周の雨水管で放流先へ。"""
+    rg = Ring(ring_of(plan, rules.RAIN_OFFSET))
+    A = roof_area or plan.outline.area / 1e6
+    how = "屋根伏図の竪樋"
+    snow = getattr(plan, "snow_drop_roof", False)
+    if snow:
+        # 落雪屋根: 主屋根の雨水・融雪水は落雪スペースの地表へ。竪樋は庇・ポーチの分（屋根面積は庇下の面積）
+        eave = sum(r.area_m2 for r in plan.rooms if r.use == "eave")
+        A = roof_area or max(eave, 20.0 * max(1, len(downspouts or [])))
+        R.warnings.append("屋根は落雪式（屋根伏図に落雪スペース）のため、主屋根には軒樋・竪樋を設けません"
+                          "（多雪地では雪荷重で樋が壊れるため）。屋根の雨水・融雪水は落雪スペースの地表から"
+                          "構内の集水桝・側溝へ流します（外構工事・配置図の集水桝で確認）。雨水管はポーチ・庇の竪樋"
+                          f" {len(downspouts or [])} 本分だけ作図しました。")
+        if not downspouts:
+            return
+    if not downspouts:
+        how = f"竪樋の位置が読めないため、長辺の外壁に {rules.DOWNSPOUT_SPACING:.0f}m 間隔で仮定"
+        ext = plan.outline.minimum_rotated_rectangle.exterior
+        cs = list(ext.coords)
+        sides = sorted([(math.dist(cs[i], cs[i + 1]), cs[i], cs[i + 1]) for i in range(4)], reverse=True)[:2]
+        downspouts = []
+        for L, a, b in sides:
+            n = max(2, int(L / 1000 // rules.DOWNSPOUT_SPACING) + 1)
+            for i in range(n):
+                t = (i + 0.5) / n
+                p = Point(a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t)
+                q = plan.outline.exterior.interpolate(plan.outline.exterior.project(p))
+                downspouts.append((q.x, q.y))
+    w = A / len(downspouts)                     # 竪樋1本あたりの屋根面積 [m2]
+    site = getattr(plan, "site", None) or {}
+    if outfall is None:
+        outfall = site.get("rain") or site.get("sewer")
+    pos = [(rg.proj(p), w) for p in downspouts]
+    if outfall:
+        sD = rg.proj(outfall)
+    else:
+        sD = min((s for s, _ in pos), key=lambda c: sum(rg.fwd(s, c)[1] for s, _ in pos))
+    segs, pits = [], []
+    dirs = [(s, ws, *rg.fwd(s, sD)) for s, ws in pos]
+    brk = sorted({s for s, _ in pos} | {sD} | set(rg.verts))
+    brk = brk + [brk[0] + rg.L]
+    for a, b in zip(brk[:-1], brk[1:]):
+        if b - a < 1:
+            continue
+        mid = (a + b) / 2 % rg.L
+        area = sum(ws for s, ws, fwd, _ in dirs if rg.on_arc(mid, s, sD, fwd))
+        if area <= 0:
+            continue
+        area_eff = area * rules.RAIN_INTENSITY / 100.0
+        size = next((d for d, mx in rules.RAIN_PIPE_AREA if area_eff <= mx), rules.RAIN_PIPE_AREA[-1][0])
+        pts = rg.arc_pts(a % rg.L, b % rg.L, True)
+        segs += [(p, q, f"RD {size}A 1/100") for p, q in zip(pts[:-1], pts[1:])]
+    for p, (s, _) in zip(downspouts, pos):
+        q = rg.pt(s)
+        segs.append((p, q, "RD 100A"))
+        pits.append(q)
+        R.sources.setdefault((round(p[0]), round(p[1])), []).append("竪樋")
+    for q in pits:
+        R.sources.setdefault((round(q[0]), round(q[1])), []).append("雨水桝")
+    pD = rg.pt(sD)
+    R.sources.setdefault((round(pD[0]), round(pD[1])), []).append("最終雨水桝")
+    if outfall:
+        segs.append((pD, tuple(outfall), "RD 接続"))
+        R.sources.setdefault(tuple(round(v) for v in outfall), []).append(
+            "公設雨水桝（配置図）" if site.get("rain") else "雨水放流先（公設桝・側溝は配置図で確認）")
+    R.routes.setdefault("RD", []).append(Route("RD", pD, [], segs))
+    R.warnings.append(f"雨水は{how}（{len(downspouts)} 本、1本あたり屋根 {w:.0f}m²）から外周の雨水管（外壁から"
+                      f"{rules.RAIN_OFFSET:.1f}m）・雨水桝で放流先へ流しました。管径は SHASE-S206 の雨水横管"
+                      f"（勾配1/100、降雨強度 {rules.RAIN_INTENSITY:.0f}mm/h）の許容屋根面積で選定。汚水とは分流"
+                      "（放流先・降雨強度は所管の下水道・道路管理者で確認）。")
+
+
+def water_entry(R, plan, meter_xy, entry_xy, cold=False, frost_depth=0.0):
+    """給水引込み: 量水器から建物外周を地中で回し、器具群に近い引込み位置（entry_xy, 外壁上）まで。"""
+    rg = Ring(ring_of(plan, rules.PERIM_OFFSET + 0.4))
+    sm, se = rg.proj(meter_xy), rg.proj(entry_xy)
+    fwd, d = rg.fwd(sm, se)
+    pts = [tuple(meter_xy)] + rg.arc_pts(sm, se, fwd) + [tuple(entry_xy)]
+    lab = f"CW 50A 埋設 GL-{frost_depth + 0.1:.1f}m以深" if frost_depth else "CW 50A 埋設"
+    segs = [(p, q, lab) for p, q in zip(pts[:-1], pts[1:]) if math.dist(p, q) > 1]
+    R.routes.setdefault("CW", []).append(Route("CW", tuple(meter_xy), [], segs))
+    R.sources.setdefault((round(meter_xy[0]), round(meter_xy[1])), []).append("量水器（配置図）")
+    if cold:
+        R.sources.setdefault((round(entry_xy[0]) + 1, round(entry_xy[1]) + 1), []).append("地下型水抜栓（凍結防止）")
+    return d / 1000

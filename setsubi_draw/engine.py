@@ -10,6 +10,7 @@ import re
 from collections import defaultdict
 from dataclasses import dataclass, field
 
+from shapely.ops import unary_union
 from shapely.geometry import Point, LineString
 
 from . import io_input, analyze, design, router, sizing, rules, requirements
@@ -105,6 +106,18 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
     for pl in getattr(floor, "fire_polylines", None) or []:
         pts = [(float(x) + (off[0] if off else 0), float(y) + (off[1] if off else 0)) for x, y in pl]
         plan.fire_lines.extend(_LS([a, b]) for a, b in zip(pts[:-1], pts[1:]))
+    plan.gondola_lines = []
+    if getattr(floor, "gondola_layers", None) and path.lower().endswith(".jww"):
+        from . import jww_reader as jr
+        gd = jr.read(path)
+        lay = set(floor.gondola_layers)
+        for e in jr.entities_mm(gd):
+            if e.kind == "line" and f"{getattr(e, 'topgroup', e.group):X}-{e.layer:X}" in lay:
+                x0, y0, x1, y1 = e.data[:4]
+                if off:
+                    x0 += off[0]; x1 += off[0]; y0 += off[1]; y1 += off[1]
+                if math.hypot(x1 - x0, y1 - y0) > 50:
+                    plan.gondola_lines.append(_LS([(x0, y0), (x1, y1)]))
     analyze.detect_rooms(plan, default_use=None if is_cad else MAIN_USE.get(cond.fire_use),
                          door_max=2400.0 if is_cad else 2100.0)
     if is_cad and MAIN_USE.get(cond.fire_use):
@@ -223,6 +236,30 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
                                  f"{s} {sizing.duct_size(load.get(c, 0), load.get(c, 0) >= total * 0.99)}")
             R.routes.setdefault(sysk, []).append(Route(sysk, (p.x, p.y), ts, rt))
 
+    # ---------------- 売場の壁付給気ファン（ダクトなし）: 室の外壁部分に等間隔
+    for d in designs:
+        if not d.shop_fans:
+            continue
+        from shapely.ops import linemerge as _lm
+        ext = d.room.poly.exterior.intersection(plan.outline.exterior.buffer(600))
+        ls_ = [g for g in getattr(ext, "geoms", [ext]) if g.geom_type == "LineString"]
+        if ls_:
+            ext = _lm(ls_) if len(ls_) > 1 else ls_[0]
+        segs_ = [g for g in getattr(ext, "geoms", [ext]) if g.geom_type == "LineString" and g.length > 2000]
+        if not segs_:
+            segs_ = [d.room.poly.exterior]
+        tot = sum(g.length for g in segs_)
+        # 外壁部分の延長に沿って等間隔（全長を台数で割った中央の位置）
+        for k in range(d.shop_fans):
+            pos_ = (k + 0.5) / d.shop_fans * tot
+            for g in segs_:
+                if pos_ <= g.length:
+                    break
+                pos_ -= g.length
+            q = g.interpolate(min(pos_, g.length))
+            R.sources.setdefault((round(q.x), round(q.y)), []).append(
+                f"OA 給気ファン FS（壁付 {d.shop_fan_m3h:.0f}m3/h・FL+4,000以上）")
+
     # ---------------- 配管（排水: 勾配が必要なので最優先）
     drain_len = []
     buried = floor.level == min(f.level for f in cond.floors) and cond.floors_below == 0
@@ -333,12 +370,13 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
                     _route_pipe(sysk, src, g, outside, "外壁貫通")
                 grid.cold_pen = 0.0
                 outs = [(src, sum(t.load for t in g), any(t.room_id in food_ids for t in g)) for src, g, _ in groups]
+                from . import outdoor
                 if gt_out and any(o[2] for o in outs):
-                    _perimeter_drain(R, plan, [(a, w) for a, w, gr in outs if not gr], label="汚水・一般排水")
-                    _perimeter_drain(R, plan, [(a, w) for a, w, gr in outs if gr], gt=True,
-                                     offset=rules.PERIM_OFFSET + 0.6, label="作業室雑排水")
+                    outdoor.drain(R, plan, [(a, w) for a, w, gr in outs if not gr],
+                                  grease=[(a, w) for a, w, gr in outs if gr], sewer_depth=cond.sewer_depth or None, frost_depth=getattr(cond, "frost_depth", 0.0))
                 else:
-                    _perimeter_drain(R, plan, [(a, w) for a, w, _ in outs])
+                    outdoor.drain(R, plan, [(a, w) for a, w, _ in outs], sewer_depth=cond.sewer_depth or None, frost_depth=getattr(cond, "frost_depth", 0.0))
+                outdoor.rain(R, plan, downspouts=_downspouts(cond, plan))
                 continue
             groups = [(_outfall_clear(plan, g), g, True) for g in _cluster(ts, rules.OUTFALL_CLUSTER * 1000)]
             grid.cold_pen = 60.0
@@ -369,7 +407,7 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
                         [_label_route(sysk, src, ts, parent, cells)]
                 R._cw_relabel = _relabel
             continue
-        elif sysk == "V" and getattr(cond, "vent", "pipe") == "aav":
+        elif sysk == "V" and _vent_mode(cond) == "aav":
             R.warnings.append(f"通気は通気弁（通気金物）とし、通気管は作図していません（器具群 {len(ts)} 箇所に通気弁）。"
                               "通気弁は SHASE-S218 適合品・点検口のある位置に設けてください。")
             continue
@@ -377,18 +415,21 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
             # 平屋で受水槽なし: 水道本管から量水器を経て直結給水。屋外（量水器側）から最寄りの外壁で引き込む
             site = getattr(plan, "site", None) or {}
             if site.get("meter"):
-                ext = plan.outline.exterior
-                q = ext.interpolate(ext.project(Point(site["meter"])))
-                src = (q.x, q.y)
-                _route_pipe(sysk, src, ts, True, "給水引込み（量水器から直結）")
-                R.routes.setdefault(sysk, []).append(Route(sysk, tuple(site["meter"]), [],
-                                                           [(tuple(site["meter"]), src, "CW 引込み")]))
-                R.sources.setdefault(tuple(round(v) for v in site["meter"]), []).append("量水器（配置図）")
+                # 量水器から建物外周を地中で回し、器具群に近い外壁で引き込む（売場の天井・防火区画を通さない）
+                from . import outdoor
+                entry = _outfall_clear(plan, ts)
+                L = outdoor.water_entry(R, plan, site["meter"], entry, cold=getattr(cond, "cold_region", False),
+                                           frost_depth=getattr(cond, "frost_depth", 0.0))
+                _route_pipe(sysk, entry, ts, True, "給水引込み（外壁）")
+                R.warnings.append(f"給水は量水器から建物の外周を地中（埋設、延長 約{L:.0f}m）で回し、器具群に近い外壁から"
+                                  "引き込みました（売場の天井と防火区画を通さない）。"
+                                  + (f"寒冷地のため引込み部に地下型水抜栓を設け、埋設深さは凍結深度（{getattr(cond, 'frost_depth', 0) or '所轄の値'}m）以深とします。"
+                                     if getattr(cond, "cold_region", False) else ""))
             else:
                 src = _outfall(plan, ts)
                 _route_pipe(sysk, src, ts, True, "給水引込み（屋外・量水器から直結）")
-            R.warnings.append("給水は受水槽がないため水道直結とし、屋外（量水器側）から外壁を貫通して引き込みました。"
-                              "量水器・引込み位置は配置図で確認してください。")
+                R.warnings.append("給水は受水槽がないため水道直結とし、屋外（量水器側）から外壁を貫通して引き込みました。"
+                                  "量水器・引込み位置は配置図で確認してください。")
             continue
         elif sysk in ("SP", "FH") and pump_room is not None:
             # 消火ポンプ室（消火水槽・加圧送水装置）がある場合はそこを起点にする
@@ -417,6 +458,11 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
         R.routes["R"] = [Route("R", (p.x, p.y), terms["R"],
                                router.segments(grid, parent, lambda c: "R " + sizing.refrigerant_size(load.get(c, 0))))]
 
+    if terms.get("V") and getattr(cond, "vent", "pipe") == "auto":
+        R.warnings.append(f"通気方式: {getattr(cond, '_vent_why', '')}としました。")
+    _place_extinguishers(R, plan)
+    if getattr(cond, "cold_region", False):
+        _cold_notes(R, designs, cond)
     _find_penetrations(R, cond)
     _check_section(R, cond, floor, drain_len)
 
@@ -621,6 +667,114 @@ def _perimeter_drain(R, plan, outlets, gt=False, offset=None, label="排水"):
                       f"{why}の最終桝へ集めました（合計 {tot:.0f} DFU）。公共汚水桝の位置・放流先は配置図で確認してください。")
     if gt_note:
         R.warnings.append(gt_note)
+
+
+def _vent_mode(cond):
+    """通気方式: cond.vent が "auto" なら機械設備図（器具表・換気機器表・配置図）の文字から判別する。
+    「通気弁・BAV・ドルゴ・通気金物」があれば通気弁、なければ通気管（利府=通気管、吉岡=通気弁）。"""
+    v = getattr(cond, "vent", "pipe")
+    if v != "auto":
+        return v
+    if getattr(cond, "_vent_auto", None):
+        return cond._vent_auto
+    import re as _re
+    mode, why = "pipe", "機械設備図に通気弁の指定がないため通気管"
+    for pth in (cond.fixture_table, cond.site_plan, cond.vent_table, getattr(cond, "mech_spec", "")):
+        if not pth or not pth.lower().endswith(".jww"):
+            continue
+        try:
+            from . import jww_reader as jr
+            doc = jr.read(pth)
+            if any(e.kind == "text" and _re.search(r"通気弁|BAV|ドルゴ|通気金物", e.text) for e in jr.entities_mm(doc)):
+                mode, why = "aav", "機械設備図に通気弁（通気金物）の指定があるため通気弁"
+                break
+        except Exception:
+            pass
+    if not any((cond.fixture_table, cond.site_plan, cond.vent_table, getattr(cond, "mech_spec", ""))):
+        why = "機械設備図がないため標準の通気管"
+    cond._vent_auto = mode
+    cond._vent_why = why
+    return mode
+
+
+def _cold_notes(R, designs, cond):
+    """寒冷地: 暖房のない部分（冷蔵庫・風除室・倉庫・荷捌き・庇下）の水配管は凍結する。"""
+    cold = lambda r: r.use in ("cold", "outdoor", "eave") or "風除" in r.name or (r.use == "storage" and r.area_m2 >= 100)
+    sp = sorted({d.room.name for d in designs if cold(d.room) and getattr(d, "sp_heads", 0)})
+    if sp:
+        R.warnings.append("寒冷地: 暖房のない部分（" + "・".join(sp) + "）のSPは凍結のおそれがあるため、"
+                          "不凍液充填（冷蔵・冷凍庫）または乾式・予作動式とし、横引き管は暖房区域を通すか保温＋"
+                          "凍結防止ヒーターとします（所轄消防と協議）。")
+    fr = getattr(cond, "frost_depth", 0.0)
+    R.warnings.append("寒冷地: 給水・排水の屋外埋設管は凍結深度"
+                      + (f" {fr:.2f}m" if fr else "") + " 以深とし、外壁貫通部・暖房のない室を通る給水管は"
+                      "保温＋凍結防止ヒーター、器具の給水には水抜栓を設けます。屋外の換気口・ファンは防雪フード付き。")
+
+
+def _place_extinguishers(R, plan):
+    """消火器（消防法施行規則6条6項: 防火対象物の各部分から歩行距離20m以下）。
+    歩行距離を直線距離 rules.EXT_RADIUS に読み替え、床の各部分を覆うよう貪欲法で置き、最寄りの壁際へ寄せる。"""
+    import numpy as np
+    import shapely
+    rooms = [r for r in plan.rooms if r.use not in ("outdoor", "eave", "void")]
+    if not rooms:
+        return
+    floor_ = unary_union([r.poly for r in rooms])
+    minx, miny, maxx, maxy = floor_.bounds
+    g = 2000.0
+    X, Y = np.meshgrid(np.arange(minx + g / 2, maxx, g), np.arange(miny + g / 2, maxy, g))
+    X, Y = X.ravel(), Y.ravel()
+    m = shapely.contains_xy(floor_, X, Y)
+    P = np.c_[X[m], Y[m]]
+    if not len(P):
+        return
+    rad = rules.EXT_RADIUS * 1000
+    todo = np.ones(len(P), bool)
+    chosen = []
+    while todo.any():
+        D = np.sqrt(((P[:, None, :] - P[None, todo, :]) ** 2).sum(-1)) <= rad
+        k = int(D.sum(1).argmax())
+        chosen.append(P[k])
+        todo[todo] &= ~D[k]
+    out = []
+    for x, y in chosen:
+        rm = next((r for r in rooms if r.poly.contains(Point(x, y))), None)
+        if rm is not None:
+            q = rm.poly.exterior.interpolate(rm.poly.exterior.project(Point(x, y)))
+            d = math.hypot(q.x - x, q.y - y)
+            if d < 6000:
+                x, y = x + (q.x - x) * (1 - 300 / max(d, 300)), y + (q.y - y) * (1 - 300 / max(d, 300))
+        out.append((x, y))
+        R.sources.setdefault((round(x), round(y)), []).append("消火器 ABC10型")
+    R.extinguishers = out
+    R.warnings.append(f"消火器（ABC10型）{len(out)} 本を、床の各部分から歩行距離20m以下（消防法施行規則6条6項）となるよう"
+                      f"直線距離 {rules.EXT_RADIUS:.0f}m の範囲で配置しました（棚・壁の回り込みで歩行距離が延びる所は追加）。")
+
+
+def _downspouts(cond, plan):
+    """屋根伏図（JWW）の「竪樋」の文字位置を平面図に重ねて外壁上の点にする。4本未満なら None（仮定配置）。"""
+    if not getattr(cond, "roof_plan", ""):
+        return None
+    try:
+        from . import jww_reader as jr, site_reader
+        doc = jr.read(cond.roof_plan)
+        T = [(e.text.strip(), (e.data[0], e.data[1])) for e in jr.entities_mm(doc) if e.kind == "text" and e.text.strip()]
+        off, n = site_reader._offset(T, [(t.text, (t.x, t.y)) for t in list(plan.texts) + list(getattr(plan, "other_texts", []))])
+        if off is None:
+            return None
+        ext = plan.outline.exterior
+        pts = []
+        for t, (x, y) in T:
+            if "竪樋" in t or "たてどい" in t:
+                q = ext.interpolate(ext.project(Point(x - off[0], y - off[1])))
+                pts.append((q.x, q.y))
+        if any("落雪" in t for t, _ in T):
+            # 多雪地の落雪屋根: 主屋根に軒樋・竪樋を設けない（雪で壊れるため）。竪樋は庇・ポーチの分だけ
+            plan.snow_drop_roof = True
+            return pts
+        return pts if len(pts) >= 4 else None
+    except Exception:
+        return None
 
 
 def _cluster(ts, dmax):

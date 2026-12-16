@@ -9,9 +9,9 @@ from .engine import Result
 
 # 系統ごとの作図オフセット（同一経路の重なり回避）[mm]
 LANE = {"CW": (0, 0), "HW": (120, 120), "D": (-120, -120), "V": (-240, -240), "DR": (240, 240),
-        "SP": (60, -60), "FH": (-60, 60), "R": (0, 0), "OA": (0, 0), "EA": (0, 0), "SE": (0, 0)}
+        "SP": (60, -60), "FH": (-60, 60), "RD": (0, 0), "R": (0, 0), "OA": (0, 0), "EA": (0, 0), "SE": (0, 0)}
 DRAWING_GROUPS = {
-    "衛生": ["CW", "HW", "D", "V"],
+    "衛生": ["CW", "HW", "D", "V", "RD"],
     "空調": ["R", "DR"],
     "換気": ["OA", "EA"],
     "排煙": ["SE"],
@@ -19,7 +19,7 @@ DRAWING_GROUPS = {
 }
 
 
-_NOT_RISER = ("屋外", "桝", "外壁", "阻集器", "量水器", "引込み", "配置図")
+_NOT_RISER = ("屋外", "桝", "外壁", "阻集器", "量水器", "引込み", "配置図", "ファン", "消火器", "ポンプ", "雨水", "竪樋", "水抜栓", "圧送")
 
 
 def _off(p, s):
@@ -32,9 +32,9 @@ def _src_visible(syss, systems):
     if not systems:
         return True
     t = "/".join(syss)
-    tags = {"D": ("桝", "外壁貫通", "阻集器"), "CW": ("給水", "受水槽"), "HW": ("給湯",),
+    tags = {"D": ("桝", "外壁貫通", "阻集器", "汚水ポンプ", "圧送"), "RD": ("雨水", "竪樋"), "CW": ("給水", "受水槽"), "HW": ("給湯",),
             "V": ("通気",), "DR": ("DR", "ドレン"), "SP": ("SP", "消火", "スプリンクラー"),
-            "FH": ("FH", "消火"), "R": ("屋外機", "冷媒"), "EA": ("EA",), "OA": ("OA",), "SE": ("排煙",)}
+            "FH": ("FH", "消火"), "R": ("屋外機", "冷媒"), "EA": ("EA",), "OA": ("OA",), "SE": ("排煙",), "CW_": ()}
     return any(any(k in t for k in tags.get(s, (s,))) for s in systems)
 
 
@@ -252,7 +252,7 @@ def write_png(res: Result, out_path: str, systems=None, title=""):
     systems = systems or list(rules.SYSTEMS)
     color = {"CW": "#1f77b4", "HW": "#d62728", "D": "#2ca02c", "V": "#7f7f7f", "R": "#9467bd",
              "DR": "#17becf", "OA": "#1f9bcf", "EA": "#ff7f0e", "SP": "#e377c2", "FH": "#b30000",
-             "SE": "#8c564b"}
+             "SE": "#8c564b", "RD": "#6a3d9a"}
     fig, ax = plt.subplots(figsize=(16, 11))
     lines = res.plan.raw_lines or res.plan.walls
     for w in lines:
