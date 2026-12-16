@@ -843,7 +843,8 @@ def _place_extinguishers(R, plan):
     for x, y in chosen:
         rm = next((r for r in rooms if r.poly.contains(Point(x, y))), None)
         if rm is not None:
-            q = rm.poly.exterior.interpolate(rm.poly.exterior.project(Point(x, y)))
+            bd = rm.poly.boundary
+            q = bd.interpolate(bd.project(Point(x, y)))
             d = math.hypot(q.x - x, q.y - y)
             if d < 6000:
                 x, y = x + (q.x - x) * (1 - 300 / max(d, 300)), y + (q.y - y) * (1 - 300 / max(d, 300))

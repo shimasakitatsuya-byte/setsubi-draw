@@ -483,6 +483,17 @@ def detect_rooms(plan: Plan, wall_half: float = 60.0, gap_close: float = 150.0,
             r.name, r.use = "通路", "corridor"     # 細長い名前のない室（幅4m以下・長さが幅の5倍以上）
         elif default_use and r.use == "unknown" and not r.name and r.area_m2 >= 100:
             r.name, r.use = default_use
+    # 結合・縮小の結果が面のない図形（GeometryCollection 等）になった室は、最大の面だけ残す（鳥取大杙）
+    keep = []
+    for r in rooms:
+        if r.poly.geom_type != "Polygon":
+            polys = [g for g in getattr(r.poly, "geoms", []) if g.geom_type == "Polygon" and g.area > 0]
+            polys += [p_ for g in getattr(r.poly, "geoms", []) if g.geom_type == "MultiPolygon" for p_ in g.geoms]
+            if not polys:
+                continue
+            r.poly = max(polys, key=lambda g: g.area)
+        keep.append(r)
+    rooms = keep
     for i, r in enumerate(rooms):
         r.id = i
     # 器具

@@ -83,16 +83,14 @@ def read(path: str, plan_texts) -> dict:
         out["note"] = "配置図を平面図に重ねられませんでした（共通の文字が足りない）"
         return out
     out["roads"] = [mv(xy) for t, xy in T if "道路境界" in t]
-    for t, xy in T:
-        if out["sewer"] is None and re.search(r"公設汚水桝|公共汚水桝|汚水公設桝", t):
-            out["sewer"] = mv(xy)
-        elif out["rain"] is None and re.search(r"公設雨水桝|公共雨水桝", t):
-            out["rain"] = mv(xy)
-    # 量水器・給水本管: 注記（※…）や引込み部の断面図にも同じ語が出るので、建物に最も近い文字を採る
+    # 配置図に参考図（別の店の配置など）が並ぶこともあるので、同じ語が複数あれば建物に最も近い文字を採る
     import math
     ctr = (sum(xy[0] for _, xy in plan_texts) / max(1, len(plan_texts)), sum(xy[1] for _, xy in plan_texts) / max(1, len(plan_texts)))
     pick = lambda pat: min((mv(xy) for t, xy in T if re.search(pat, t) and not t.startswith("※") and len(t) <= 30),
                            key=lambda q: math.dist(q, ctr), default=None)
+    # 「最終桝（公設桝）」（鳥取大杙 A-22）も公設汚水桝とみなす。「公設雨水桝」は除く
+    out["sewer"] = pick(r"公設汚水桝|公共汚水桝|汚水公設桝|(最終桝|^)[（(]?公設桝")
+    out["rain"] = pick(r"公設雨水桝|公共雨水桝")
     out["meter"] = pick(r"量水器")
     out["main"] = pick(r"給水本管|水道本管")
     # 量水器の文字は引出線の先にあることが多い → 給水管（レイヤ名に KYUUSUI/給水）の端点のうち文字に最も近いもの
@@ -107,6 +105,8 @@ def read(path: str, plan_texts) -> dict:
                 out["meter"] = mv(q)
     if out["meter"] is None:          # 「メーター」は引込み部の断面図にも書かれるので「量水器」を優先
         out["meter"] = pick(r"メーター")
+    if out["meter"] is None:          # 量水器の記載がなく「既存給水引込」だけの配置図（鳥取大杙）
+        out["meter"] = pick(r"給水引込")
     if out["sewer"] is None:          # 下水道処理区域外: 合併浄化槽が放流先
         sp = next((mv(xy) for t, xy in T if re.fullmatch(r"(合併)?浄化槽", t)), None)
         if sp:
