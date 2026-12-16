@@ -163,6 +163,9 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
             pt = [(t.text, (t.x, t.y)) for t in list(plan.texts) + list(getattr(plan, "other_texts", []))]
             plan.site = site_reader.read(cond.site_plan, pt)
             finish_notes.append(plan.site["note"])
+            if plan.site.get("septic") and not cond.septic:
+                cond.septic = True
+                finish_notes.append("配置図に「浄化槽」があり公設汚水桝がないため、汚水・雑排水の放流先を合併浄化槽としました。")
         except Exception as ex:
             finish_notes.append(f"配置図を読めませんでした: {ex}")
     sp_ = getattr(cond, "site_points", None) or {}
@@ -329,13 +332,28 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
         from shapely.ops import nearest_points
         out = [t for t in ts if t.room_id not in food_ids]
         notes = []
+        # 部門ごとに1台: 隣り合う同じ部門の作業室（鮮魚・刺身・寿司など）は1台にまとめる
+        # （伊達保原・岩出・北見の設計図: GT-2 鮮魚＋寿司 80L。精肉・惣菜はそれぞれ1台）
+        def dept(r):
+            n = r.name or ""
+            return next((k for k, ws in rules.GREASE_DEPTS.items() if any(w in n for w in ws)), f"室{r.id}")
+        groups = []
         for rid in sorted(food_ids):
-            rt = [t for t in ts if t.room_id == rid]
+            r = plan.rooms[rid]
+            g = next((g for g in groups if dept(plan.rooms[g[0]]) == dept(r)
+                      and min(plan.rooms[x].poly.distance(r.poly) for x in g) < rules.GREASE_DEPT_GAP * 1000), None)
+            if g:
+                g.append(rid)
+            else:
+                groups.append([rid])
+        for grp in groups:
+            rt = [t for t in ts if t.room_id in grp]
             if not rt:
                 continue
-            room = plan.rooms[rid]
             ox, oy = _outfall_clear(plan, rt)
             last = min(rt, key=lambda t: math.hypot(t.x - ox, t.y - oy))     # 最終（最下流）の排水器具
+            rid = last.room_id
+            room = plan.rooms[rid]
             d = math.hypot(ox - last.x, oy - last.y) or 1.0
             step = min(rules.GT_OFFSET * 1000, d)
             p = Point(last.x + (ox - last.x) / d * step, last.y + (oy - last.y) / d * step)
@@ -344,10 +362,11 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
                 p = nearest_points(inner, p)[0]
             gx, gy = p.x, p.y
             dist = math.hypot(gx - last.x, gy - last.y)
-            name = f"GT グリース阻集器（{room.name}）"
+            gname = "＋".join(dict.fromkeys(plan.rooms[x].name for x in grp))
+            name = f"GT グリース阻集器（{gname}）"
             _route_pipe("D", (gx, gy), rt, False, name)
             out.append(Terminal("D", gx, gy, rid, sum(t.load for t in rt), "GT出口", max(t.min_size for t in rt)))
-            notes.append(f"{room.name}（最終器具から{dist / 1000:.1f}m）")
+            notes.append(f"{gname}（最終器具から{dist / 1000:.1f}m）")
             if dist > rules.GT_MAX_DIST * 1000:
                 R.warnings.append(f"[{room.name}] グリース阻集器が最終の排水器具から{dist / 1000:.1f}mで、"
                                   f"{rules.GT_MAX_DIST:.0f}mを超えています。位置を確認してください。")
@@ -520,27 +539,48 @@ def _add_kitchen(R, plan, ksh, terms, opt):
     from . import kitchen_reader as kr, align
     from .model import Terminal
     path = ksh["path"]
-    page = ksh.get("page")
-    page = (page - 1) if page else kr.find_plumbing_page(path)
-    if page is None:
-        R.warnings.append(f"厨房図 {path}: 給水・給湯・排水設備図のページが見つかりません。")
-        return
-    scale = ksh.get("scale", 50)
-    ks = kr.read_sheet(path, page, scale)
-    pg = pymupdf.open(path)[page]
-    k = 25.4 / 72.0 * scale
-    H = pg.rect.height
     part = []
-    for a, b in kr._segments(pg):
-        A, B = (a[0] * k, -a[1] * k), (b[0] * k, -b[1] * k)
-        orth = abs(A[0] - B[0]) < 1 or abs(A[1] - B[1]) < 1
-        if (math.dist(A, B) > 800 and orth and max(abs(a[0] - b[0]), abs(a[1] - b[1])) < 0.5 * H
-                and a[1] < 0.85 * H and b[1] < 0.85 * H and a[0] > 0.3 * pg.rect.width):
-            part.append((A, B))
+    if path.lower().endswith(".jww") or open(path, "rb").read(8) == b"JwwData.":
+        # JWW の厨房図: 文字がそのまま読めるので注記と引出線から接続点を取る（kitchen_jww）
+        from . import kitchen_jww
+        ks, segs, _box = kitchen_jww.read(path)
+        page = 0
+        scale = ksh.get("scale") or ks.scale
+        k = 25.4 / 72.0 * scale
+        # 室の壁だけを使う: 接続点の外接矩形 ±2.5m の中の長い水平・垂直線（図枠・表は除く）
+        cxs = [c.x * k for c in ks.connections]
+        cys = [-c.y * k for c in ks.connections]
+        bx = (min(cxs) - 2500, min(cys) - 2500, max(cxs) + 2500, max(cys) + 2500)
+        inb = lambda P: bx[0] <= P[0] <= bx[2] and bx[1] <= P[1] <= bx[3]
+        for a, b in segs:
+            A, B = (a[0] * k, -a[1] * k), (b[0] * k, -b[1] * k)
+            if math.dist(A, B) > 2000 and (abs(A[0] - B[0]) < 1 or abs(A[1] - B[1]) < 1) and inb(A) and inb(B):
+                part.append((A, B))
+        if not ks.connections:
+            R.warnings.append(f"厨房図 {path.split('/')[-1]}: 給水・給湯・排水の接続注記が見つかりません。")
+            return
+    else:
+        page = ksh.get("page")
+        page = (page - 1) if page else kr.find_plumbing_page(path)
+        if page is None:
+            R.warnings.append(f"厨房図 {path}: 給水・給湯・排水設備図のページが見つかりません。")
+            return
+        scale = ksh.get("scale", 50)
+        ks = kr.read_sheet(path, page, scale)
+        pg = pymupdf.open(path)[page]
+        k = 25.4 / 72.0 * scale
+        H = pg.rect.height
+        for a, b in kr._segments(pg):
+            A, B = (a[0] * k, -a[1] * k), (b[0] * k, -b[1] * k)
+            orth = abs(A[0] - B[0]) < 1 or abs(A[1] - B[1]) < 1
+            if (math.dist(A, B) > 800 and orth and max(abs(a[0] - b[0]), abs(a[1] - b[1])) < 0.5 * H
+                    and a[1] < 0.85 * H and b[1] < 0.85 * H and a[0] > 0.3 * pg.rect.width):
+                part.append((A, B))
     pl = [(l.coords[0], l.coords[1]) for l in plan.walls + plan.raw_lines
           if l.length > 800 and (abs(l.coords[0][0] - l.coords[1][0]) < 1 or abs(l.coords[0][1] - l.coords[1][1]) < 1)]
     label = ksh.get("room", "")
-    lab = next((t for t in plan.texts if label and label in t.text), None)
+    labels = [x for x in label.split(",") if x]          # 「鮮魚作業室,刺身作業室」のように1枚の厨房図が複数室にまたがる場合
+    lab = next((t for t in plan.texts if labels and labels[0] in t.text), None)
     center = (lab.x, lab.y) if lab else None
     tf = align.align(part, pl, center, 15000 if center else 1e9)
     if tf is None:
@@ -548,7 +588,7 @@ def _add_kitchen(R, plan, ksh, terms, opt):
         return
     n = {"CW": 0, "HW": 0, "D": 0}
     # 位置合わせの検証: 接続点の大半が指定の室（＋1.5m）に入らなければ、合わせ違いとして使わない
-    tgt = [r.poly.buffer(1500) for r in plan.rooms if label and r.name.startswith(label)]
+    tgt = [r.poly.buffer(1500) for r in plan.rooms if labels and any(r.name.startswith(x) for x in labels)]
     if tgt and ks.connections:
         inside = sum(any(g.contains(Point(*align.apply((c.x * k, -c.y * k), tf))) for g in tgt)
                      for c in ks.connections)

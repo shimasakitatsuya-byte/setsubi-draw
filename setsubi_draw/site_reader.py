@@ -23,6 +23,35 @@ def _offset(site_texts, plan_texts):
     return (sorted(d[0] for d in near)[len(near) // 2], sorted(d[1] for d in near)[len(near) // 2]), len(near)
 
 
+def _similarity(site_texts, plan_texts):
+    """縮尺・回転が違う配置図（利府は同縮尺、伊達保原は 1/600 で 88° 回転）: 共通の文字2つで相似変換を作り、
+    他の共通文字が 3m 以内に重なる数が最も多いものを選ぶ。戻り値: (変換関数, 一致数) または (None, 0)"""
+    import math
+    one = lambda T: {t: xy for t, xy in _uniq(T).items() if len(t) >= 3 and not re.fullmatch(r"[\d.,\s]+", t)}
+    a, b = one(site_texts), one(plan_texts)
+    keys = sorted(a.keys() & b.keys())[:60]
+    best, bn = None, 0
+    for i in range(len(keys)):
+        for j in range(i + 1, len(keys)):
+            p1, p2, q1, q2 = a[keys[i]], a[keys[j]], b[keys[i]], b[keys[j]]
+            dp = math.dist(p1, p2)
+            if dp < 20000 / 3:
+                continue
+            s_ = math.dist(q1, q2) / dp
+            if not 0.1 < s_ < 10:
+                continue
+            th = math.atan2(q2[1] - q1[1], q2[0] - q1[0]) - math.atan2(p2[1] - p1[1], p2[0] - p1[0])
+            c, sn = math.cos(th) * s_, math.sin(th) * s_
+
+            def f(xy, p1=p1, q1=q1, c=c, sn=sn):
+                dx, dy = xy[0] - p1[0], xy[1] - p1[1]
+                return (q1[0] + c * dx - sn * dy, q1[1] + sn * dx + c * dy)
+            n = sum(1 for k in keys if math.dist(f(a[k]), b[k]) < 3000)
+            if n > bn:
+                best, bn = f, n
+    return (best, bn) if bn >= 2 else (None, 0)
+
+
 def _uniq(T):
     c = Counter(t for t, _ in T)
     return {t: xy for t, xy in T if c[t] == 1}
@@ -33,7 +62,8 @@ def read(path: str, plan_texts) -> dict:
     座標は平面図の座標系（mm）。plan_texts は [(文字, (x, y))]。"""
     from . import jww_reader as jr
     doc = jr.read(path)
-    T = [(e.text.strip(), (e.data[0], e.data[1])) for e in jr.entities_mm(doc) if e.kind == "text" and e.text.strip()]
+    ents = list(jr.entities_mm(doc))
+    T = [(e.text.strip(), (e.data[0], e.data[1])) for e in ents if e.kind == "text" and e.text.strip()]
     off, n = _offset(T, plan_texts)
     out = {"sewer": None, "meter": None, "main": None, "rain": None, "sewer_depth": None, "note": ""}
     # 桝リストの「既設公共桝」の行: 管底深さ [mm]（利府 機械-03: 既設公共桝 1630）
@@ -44,22 +74,45 @@ def read(path: str, plan_texts) -> dict:
             if vals:
                 out["sewer_depth"] = vals[0] / 1000
                 break
-    if off is None:
+    sim, ns = _similarity(T, plan_texts)
+    if sim is not None and (off is None or ns > n + 1):
+        mv, n, how = sim, ns, "縮尺・回転を合わせて"
+    elif off is not None:
+        mv, how = (lambda xy: (xy[0] - off[0], xy[1] - off[1])), ""
+    else:
         out["note"] = "配置図を平面図に重ねられませんでした（共通の文字が足りない）"
         return out
-    mv = lambda xy: (xy[0] - off[0], xy[1] - off[1])
     out["roads"] = [mv(xy) for t, xy in T if "道路境界" in t]
     for t, xy in T:
         if out["sewer"] is None and re.search(r"公設汚水桝|公共汚水桝|汚水公設桝", t):
             out["sewer"] = mv(xy)
-        elif out["meter"] is None and re.search(r"量水器|メーター", t):
-            out["meter"] = mv(xy)
-        elif out["main"] is None and re.search(r"給水本管|水道本管", t):
-            out["main"] = mv(xy)
         elif out["rain"] is None and re.search(r"公設雨水桝|公共雨水桝", t):
             out["rain"] = mv(xy)
-    out["note"] = (f"配置図を平面図に重ねました（共通の文字 {n} 個で位置合わせ）: "
-                   + "・".join(k for k, v in (("公設汚水桝", out["sewer"]), ("量水器", out["meter"]), ("公設雨水桝", out["rain"])) if v)
+    # 量水器・給水本管: 注記（※…）や引込み部の断面図にも同じ語が出るので、建物に最も近い文字を採る
+    import math
+    ctr = (sum(xy[0] for _, xy in plan_texts) / max(1, len(plan_texts)), sum(xy[1] for _, xy in plan_texts) / max(1, len(plan_texts)))
+    pick = lambda pat: min((mv(xy) for t, xy in T if re.search(pat, t) and not t.startswith("※") and len(t) <= 30),
+                           key=lambda q: math.dist(q, ctr), default=None)
+    out["meter"] = pick(r"量水器")
+    out["main"] = pick(r"給水本管|水道本管")
+    # 量水器の文字は引出線の先にあることが多い → 給水管（レイヤ名に KYUUSUI/給水）の端点のうち文字に最も近いもの
+    wl = [(e.data[0], e.data[1], e.data[2], e.data[3]) for e in ents if e.kind == "line"
+          and re.search(r"KYUUSUI|給水", doc.layer_names.get((getattr(e, "topgroup", e.group), e.layer), "") or "")]
+    if out["meter"] and wl:
+        lab = [xy for t, xy in T if re.search(r"量水器", t) and not t.startswith("※") and math.dist(mv(xy), out["meter"]) < 1]
+        if lab:
+            ends = [p_ for x1, y1, x2, y2 in wl for p_ in ((x1, y1), (x2, y2))]
+            q = min(ends, key=lambda p_: math.dist(p_, lab[0]))
+            if math.dist(q, lab[0]) < 40000 * (1 if not how else 1):
+                out["meter"] = mv(q)
+    if out["meter"] is None:          # 「メーター」は引込み部の断面図にも書かれるので「量水器」を優先
+        out["meter"] = pick(r"メーター")
+    if out["sewer"] is None:          # 下水道処理区域外: 合併浄化槽が放流先
+        sp = next((mv(xy) for t, xy in T if re.fullmatch(r"(合併)?浄化槽", t)), None)
+        if sp:
+            out["sewer"], out["septic"] = sp, True
+    out["note"] = (f"配置図を平面図に{how}重ねました（共通の文字 {n} 個で位置合わせ）: "
+                   + "・".join(k for k, v in (("浄化槽" if out.get("septic") else "公設汚水桝", out["sewer"]), ("量水器", out["meter"]), ("公設雨水桝", out["rain"])) if v)
                    + (f"、道路境界線 {len(out['roads'])} 箇所" if out.get("roads") else "")
                    + (f"、公設汚水桝の管底 {out['sewer_depth']:.2f}m（桝リスト）" if out["sewer_depth"] else ""))
     return out

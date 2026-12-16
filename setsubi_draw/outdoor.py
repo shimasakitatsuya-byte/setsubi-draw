@@ -194,7 +194,10 @@ def drain(R, plan, outlets, grease=None, label="汚水・雑排水", sewer_depth
     # ---- 深さの照合: 起点の管底 + 勾配×延長 が公設桝の管底より深くなる出口は、ポンプで圧送する
     # 起点の管底: 標準 0.6m。寒冷地は管の上端が凍結深度より深くなるよう 凍結深度＋0.15m（100A管＋余裕）
     start = max(rules.PIT_START_DEPTH, (frost_depth or 0) + 0.15)
-    known = sewer_depth or site.get("sewer_depth")
+    # 浄化槽（大型の合併浄化槽）は原水ポンプ槽を内蔵するので、流入の深さで建物側の汚水ポンプを決めない
+    # （伊達保原 浄化槽設備図: ダイカン DTR-D2 480人槽 原水ポンプ槽付き、流入管底 GL-1.53）
+    given = sewer_depth or site.get("sewer_depth")
+    known = None if septic else given
     depth = known or 99.0          # 公設桝の深さが分からないときはポンプを決めず、必要な深さを報告する
     conn = 0.0
     if known and site.get("sewer"):
@@ -242,9 +245,11 @@ def drain(R, plan, outlets, grease=None, label="汚水・雑排水", sewer_depth
                 "処理水の放流先（側溝・水路）と放流同意は浄化槽設備図で確認してください。")
     if septic and not known:
         need = start + rules.OUT_SLOPE * mlen + (rules.OUT_SLOPE * math.dist(pD, site["sewer"]) / 1000 if site.get("sewer") else 0)
-        msg += (f" 下水道処理区域外のため放流先は敷地内の合併浄化槽です。浄化槽の流入管底は機種と据付深さで決まるので、"
-                f"屋外排水は全て自然流下とし、起点 {start:.2f}m{fr}＋勾配{rules.OUT_SLOPE * 100:.0f}/100×最長 {mlen:.0f}m"
-                f"（接続管を含む）から、浄化槽の流入管底は GL-{need:.2f}m 程度が必要です（浄化槽の選定条件として設計者・メーカーへ渡す）。"
+        msg += (f" 下水道処理区域外のため放流先は敷地内の合併浄化槽です。浄化槽は原水ポンプ槽付き（大型の合併浄化槽の標準）とし、"
+                f"建物側の屋外排水は全て自然流下（建物側に汚水ポンプなし）。起点 {start:.2f}m{fr}＋勾配{rules.OUT_SLOPE * 100:.0f}/100×最長 {mlen:.0f}m"
+                f"（接続管を含む）から、浄化槽の流入管底は GL-{need:.2f}m 程度です（浄化槽の選定条件として設計者・メーカーへ渡す）"
+                + (f"。建物条件の流入深さ GL-{given:.2f}m より深くなるので、原水ポンプ槽の深さを確認してください" if given and need > given + 0.05 else "")
+                + "。"
                 "雨水は浄化槽に入れない（浄化槽法・構造基準）。処理水の放流先（側溝・水路）と放流同意は浄化槽設備図で確認してください。")
     elif known:
         msg += (f" 管底深さの照合: 起点 {start:.2f}m{fr}＋勾配{rules.OUT_SLOPE * 100:.0f}/100×延長で、"
@@ -299,43 +304,59 @@ def rain(R, plan, downspouts=None, roof_area=None, outfall=None, septic=False, h
     if outfall is None:
         # 浄化槽の位置は雨水の放流先にしない（雨水を浄化槽に入れない）
         outfall = site.get("rain") or (None if septic else site.get("sewer"))
-    pos = [(rg.proj(p), w) for p in downspouts]
-    if outfall:
-        sD = rg.proj(outfall)
+    pos_all = [(rg.proj(p), w) for p in downspouts]
+    # 放流先が複数（例: 伊達保原 機械-03 の西・東の開発桝と北の集水桝）なら、竪樋を外周に沿って近い放流先へ分ける
+    outs = [tuple(o) for o in outfall] if outfall and isinstance(outfall[0], (tuple, list)) else ([tuple(outfall)] if outfall else [None])
+    if len(outs) > 1:
+        so = [rg.proj(o) for o in outs]
+        grp = {i: [] for i in range(len(outs))}
+        for p, q in zip(downspouts, pos_all):
+            grp[min(range(len(outs)), key=lambda i: rg.fwd(q[0], so[i])[1])].append((p, q))
+        groups = [(outs[i], v) for i, v in grp.items() if v]
     else:
-        sD = min((s for s, _ in pos), key=lambda c: sum(rg.fwd(s, c)[1] for s, _ in pos))
-    segs, pits = [], []
-    dirs = [(s, ws, *rg.fwd(s, sD)) for s, ws in pos]
-    brk = sorted({s for s, _ in pos} | {sD} | set(rg.verts))
-    brk = brk + [brk[0] + rg.L]
-    for a, b in zip(brk[:-1], brk[1:]):
-        if b - a < 1:
-            continue
-        mid = (a + b) / 2 % rg.L
-        area = sum(ws for s, ws, fwd, _ in dirs if rg.on_arc(mid, s, sD, fwd))
-        if area <= 0:
-            continue
-        area_eff = area * rules.RAIN_INTENSITY / 100.0
-        size = next((d for d, mx in rules.RAIN_PIPE_AREA if area_eff <= mx), rules.RAIN_PIPE_AREA[-1][0])
-        pts = rg.arc_pts(a % rg.L, b % rg.L, True)
-        segs += [(p, q, f"RD {size}A 1/100") for p, q in zip(pts[:-1], pts[1:])]
-    for p, (s, _) in zip(downspouts, pos):
-        q = rg.pt(s)
-        segs.append((p, q, "RD 100A"))
-        pits.append(q)
-        R.sources.setdefault((round(p[0]), round(p[1])), []).append("竪樋")
-    for q in pits:
-        R.sources.setdefault((round(q[0]), round(q[1])), []).append("雨水桝")
-    pD = rg.pt(sD)
-    R.sources.setdefault((round(pD[0]), round(pD[1])), []).append("最終雨水桝")
-    if outfall:
-        segs.append((pD, tuple(outfall), "RD 接続"))
-        R.sources.setdefault(tuple(round(v) for v in outfall), []).append(
-            "公設雨水桝（配置図）" if site.get("rain") else "雨水放流先（公設桝・側溝は配置図で確認）")
-    R.routes.setdefault("RD", []).append(Route("RD", pD, [], segs))
+        groups = [(outs[0], list(zip(downspouts, pos_all)))]
+    kk = (getattr(rules, "RAIN_SLOPE", 0.01) / 0.01) ** 0.5     # 表は勾配 1/100 の値。満流流量は √勾配 に比例（マニング式）
+    for outfall, gp in groups:
+        dsp = [p for p, _ in gp]
+        pos = [q for _, q in gp]
+        if outfall:
+            sD = rg.proj(outfall)
+        else:
+            sD = min((s for s, _ in pos), key=lambda c: sum(rg.fwd(s, c)[1] for s, _ in pos))
+        segs, pits = [], []
+        dirs = [(s, ws, *rg.fwd(s, sD)) for s, ws in pos]
+        brk = sorted({s for s, _ in pos} | {sD} | set(rg.verts))
+        brk = brk + [brk[0] + rg.L]
+        for a_, b_ in zip(brk[:-1], brk[1:]):
+            if b_ - a_ < 1:
+                continue
+            mid = (a_ + b_) / 2 % rg.L
+            area = sum(ws for s, ws, fwd, _ in dirs if rg.on_arc(mid, s, sD, fwd))
+            if area <= 0:
+                continue
+            area_eff = area * rules.RAIN_INTENSITY / 100.0
+            size = next((d for d, mx in rules.RAIN_PIPE_AREA if area_eff <= mx * kk), rules.RAIN_PIPE_AREA[-1][0])
+            pts = rg.arc_pts(a_ % rg.L, b_ % rg.L, True)
+            segs += [(p, q, f"RD {size}A 1/{round(1 / getattr(rules, 'RAIN_SLOPE', 0.01))}") for p, q in zip(pts[:-1], pts[1:])]
+        for p, (s_, _) in zip(dsp, pos):
+            q = rg.pt(s_)
+            segs.append((p, q, "RD 100A"))
+            pits.append(q)
+            R.sources.setdefault((round(p[0]), round(p[1])), []).append("竪樋")
+        for q in pits:
+            R.sources.setdefault((round(q[0]), round(q[1])), []).append("雨水桝")
+        pD = rg.pt(sD)
+        R.sources.setdefault((round(pD[0]), round(pD[1])), []).append("最終雨水桝")
+        if outfall:
+            segs.append((pD, tuple(outfall), "RD 接続"))
+            R.sources.setdefault(tuple(round(v) for v in outfall), []).append(
+                "雨水放流先（配置図）" if site.get("rain") or len(groups) > 1 else "雨水放流先（公設桝・側溝は配置図で確認）")
+        R.routes.setdefault("RD", []).append(Route("RD", pD, [], segs))
+    if len(groups) > 1:
+        R.warnings.append(f"雨水は放流先 {len(groups)} か所へ系統を分けました（竪樋を外周に沿って近い放流先へ）。")
     R.warnings.append(f"雨水は{how}（{len(downspouts)} 本、1本あたり屋根 {w:.0f}m²）から外周の雨水管（外壁から"
                       f"{rules.RAIN_OFFSET:.1f}m）・雨水桝で放流先へ流しました。管径は SHASE-S206 の雨水横管"
-                      f"（勾配1/100、降雨強度 {rules.RAIN_INTENSITY:.0f}mm/h）の許容屋根面積で選定。汚水とは分流"
+                      f"（勾配1/{round(1 / getattr(rules, 'RAIN_SLOPE', 0.01))}、降雨強度 {rules.RAIN_INTENSITY:.0f}mm/h）の許容屋根面積で選定。汚水とは分流"
                       "（放流先・降雨強度は所管の下水道・道路管理者で確認）。")
 
 

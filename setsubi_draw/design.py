@@ -29,6 +29,8 @@ class Options:
     air_conditioning: bool = True
     sp_scope: tuple | None = None     # 条例等でSPヘッドを設ける室用途を限定する場合（None=全域）
     sp_aux: bool = False              # ヘッドを設けない部分に補助散水栓を設ける
+    sp_loading: bool = True           # 荷受けステージ・トラックヤードにSPヘッドを設ける（屋内的用途）
+    cold_region: bool = False         # 寒冷地（プレファブ冷蔵庫にもSP）
 
     @classmethod
     def from_conditions(cls, c, judg):
@@ -39,7 +41,8 @@ class Options:
                    shop_ceiling_h=getattr(c, "shop_ceiling_h", 0.0),
                    hot_water=judg["HW"].required and getattr(c, "hot_water", "auto") != "local", hydrant=judg["FH"].required, smoke=judg["SE"].required,
                    ventilation=judg["VENT"].required, air_conditioning=judg["AC"].required,
-                   sp_scope=_sp_rule(c, "scope_uses"), sp_aux=bool(_sp_rule(c, "aux_hydrant")))
+                   sp_scope=_sp_rule(c, "scope_uses"), sp_aux=bool(_sp_rule(c, "aux_hydrant")),
+                   sp_loading=getattr(c, "sp_loading", True), cold_region=getattr(c, "cold_region", False))
 
 
 def _sp_rule(c, key):
@@ -109,8 +112,9 @@ def _fill_sp(room, r_mm, pts):
     """未警戒部分が残れば、その中心にヘッドを追加する。"""
     for _ in range(80):
         cover = unary_union([Point(p).buffer(r_mm, 32) for p in pts]) if pts else Point(0, 0).buffer(0)
-        rest = room.poly.difference(cover)
-        if rest.area < 1e4:   # 0.01m2未満は誤差
+        # 幅 0.4m 未満の細い残り（壁厚・室の輪郭のずれ）は警戒の対象外（壁の線上にヘッドを置かない。伊達保原の答え合わせ）
+        rest = room.poly.difference(cover).buffer(-200).buffer(200)
+        if rest.is_empty or rest.area < 1e4:   # 0.01m2未満は誤差
             break
         g = max(rest.geoms, key=lambda g: g.area) if hasattr(rest, "geoms") else rest
         c = g.representative_point()
@@ -365,11 +369,21 @@ def design_rooms(plan: Plan, opt: Options):
         # 室名のない室: 範囲に "unknown" を含む場合のみ、10m2以上をヘッドの対象にする（小さいものはプレファブ内の区切り等）
         unk_ok = u != "unknown" or (bool(opt.sp_scope) and "unknown" in opt.sp_scope and A >= 10)
         nm = room.name or ""
-        sp_inc = any(k in nm for k in rules.SP_INCLUDE_NAMES)       # 荷受けステージ等（屋内的用途）
+        # 荷受けステージ等: 屋内的用途（床面積に算入）なら対象（利府・吉岡・北見）、開放の庇下なら対象外（伊達保原）
+        sp_inc = opt.sp_loading and any(k in nm for k in rules.SP_INCLUDE_NAMES)
+        if not opt.sp_loading and any(k in nm for k in rules.SP_INCLUDE_NAMES + ("トラックヤード",)):
+            in_scope = False
+            if opt.sprinkler:
+                d.warnings.append("荷受け・トラックヤードは開放の庇下（床面積に算入しない）としてSPヘッドを設けません（建物条件 sp_loading=False）。")
+        # 寒冷地: プレファブ冷蔵庫・冷凍庫にもヘッド（乾式・予作動式または不凍液。北見・伊達保原の設計図）
+        cold_sp = opt.cold_region and u == "cold"
         sp_exc = any(k in nm for k in rules.SP_EXEMPT_NAMES)        # ポンプ室等（規則13条3項）
         if sp_exc and opt.sprinkler:
             d.warnings.append("SPヘッドを設けない（消防法施行規則13条3項: 機械室その他これらに類する室）。補助散水栓で包含。")
-        if opt.sprinkler and not sp_exc and (sp_inc or (u not in rules.SP_EXEMPT_USES and unk_ok and in_scope)):
+        if opt.sprinkler and not sp_exc and (sp_inc or cold_sp or (u not in rules.SP_EXEMPT_USES and unk_ok and in_scope)):
+            if cold_sp:
+                d.warnings.append("寒冷地のためプレファブ冷蔵・冷凍庫にもSPヘッドを設けます（庫内は凍結するので乾式・予作動式"
+                                  "または不凍液充填の配管とする。所轄消防と協議）。")
             r = rules.SP_RADIUS[opt.building] * 1000
             gl = getattr(plan, "gondola_lines", None)
             grid = getattr(plan, "grid_lines", None)

@@ -94,6 +94,7 @@ class BuildingConditions:
     #   {"sewer": (x, y), "meter": (x, y), "rain": (x, y)}。配置図の読取り結果より優先
     site_points: dict = field(default_factory=dict)
     downspouts: list = field(default_factory=list)  # 竪樋・樋桝の位置 [(x, y)] を直接指定（配置図の「樋桝」を平面図座標へ変換したもの等）
+    sp_loading: bool = True            # 荷受けステージ・トラックヤードにSPヘッド（屋内的用途で床面積に算入）。開放の庇下なら False
     septic: bool = False               # 下水道処理区域外 → 汚水・雑排水の放流先は敷地内の合併浄化槽（site_points["sewer"] に位置）
     site_plan: str = ""                # 設備の配置図・外構図（JWW）: 公設汚水桝・量水器の位置
     fixture_table: str = ""            # 衛生器具表（機械設備図の器具表 JWW）: 室ごとの器具の種類と台数（推定より優先）
