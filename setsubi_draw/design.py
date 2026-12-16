@@ -116,6 +116,42 @@ def _fill_sp(room, r_mm, pts):
     return pts
 
 
+def _axis_pos(lines, lo, hi, smax):
+    """通り芯の間を必要な数で等分し、その区画の中央に並べる（端の通り芯の外は隣の間隔で延長）。"""
+    pos = []
+    for a, b in zip(lines[:-1], lines[1:]):
+        n = max(1, math.ceil((b - a) / smax - 1e-6))
+        s = (b - a) / n
+        pos += [a + s * (k + 0.5) for k in range(n)]
+    if len(lines) >= 2:
+        s0 = (lines[1] - lines[0]) / max(1, math.ceil((lines[1] - lines[0]) / smax - 1e-6))
+        s1 = (lines[-1] - lines[-2]) / max(1, math.ceil((lines[-1] - lines[-2]) / smax - 1e-6))
+        p = lines[0] - s0 / 2
+        while p > lo:
+            pos.insert(0, p); p -= s0
+        p = lines[-1] + s1 / 2
+        while p < hi:
+            pos.append(p); p += s1
+    return [p for p in pos if lo - smax / 2 <= p <= hi + smax / 2]
+
+
+def _sp_column_grid(room: Room, r_mm: float, grid):
+    """柱（通り芯）に合わせたSP配置: スパンを散水半径から決まる最大間隔で割り切れる数に等分し、
+    梁（通り芯上）を避けて区画の中央に置く（北見の設計図: 柱割5.4m → 2.7m 間隔）。"""
+    if not grid:
+        return None
+    smax = 2 * r_mm * 0.97 / math.sqrt(2)          # 正方形配置で対角が 2r に収まる間隔
+    minx, miny, maxx, maxy = room.poly.bounds
+    xs = _axis_pos(grid[0], minx, maxx, smax)
+    ys = _axis_pos(grid[1], miny, maxy, smax)
+    area = room.poly.buffer(r_mm * 0.3)
+    pts = [(x, y) for x in xs for y in ys if area.contains(Point(x, y))]
+    if not pts:
+        return None
+    room._sp_grid = (xs, ys)
+    return pts
+
+
 def _sp_gondola(room: Room, r_mm: float, glines):
     """売場のSP: ゴンドラ（陳列棚）の上を避け、通路にヘッドが並ぶ長方形配置を探す。
     列間隔 sx・行間隔 sy は sx²+sy² ≦ (2r)²（利府・吉岡の設計図: 3.5〜4.1m × 3.2m）。
@@ -289,13 +325,22 @@ def design_rooms(plan: Plan, opt: Options):
         if opt.sprinkler and not sp_exc and (sp_inc or (u not in rules.SP_EXEMPT_USES and unk_ok and in_scope)):
             r = rules.SP_RADIUS[opt.building] * 1000
             gl = getattr(plan, "gondola_lines", None)
-            pts = _sp_gondola(room, r, gl) if (u == "shop" and gl) else None
-            if pts is not None:
-                pts = _fill_sp(room, r, pts)
-                ax_, ay_, on_ = room._sp_grid
-                d.warnings.append(f"SPヘッドはゴンドラの上を避けて通路に並ぶ長方形配置にしました（{len(pts)}個、"
-                                  f"{ax_ / 1000:.1f}m × {ay_ / 1000:.1f}m、ゴンドラ上に残るヘッド {on_} 個は棚上に散水障害がないか確認）。")
-            else:
+            grid = getattr(plan, "grid_lines", None)
+            pts = None
+            if rules.SP_LAYOUT == "column" and grid and A >= rules.SP_GRID_MIN_AREA:
+                pts = _sp_column_grid(room, r, grid)
+                if pts is not None:
+                    pts = _fill_sp(room, r, pts)
+                    d.warnings.append(f"SPヘッドは柱の通り芯に合わせ、スパンを等分して梁を避けた位置に並べました"
+                                      f"（{len(pts)}個、間隔は最大 {2 * r * 0.97 / math.sqrt(2) / 1000:.2f}m 以下）。")
+            if pts is None and u == "shop" and gl:
+                pts = _sp_gondola(room, r, gl)
+                if pts is not None:
+                    pts = _fill_sp(room, r, pts)
+                    ax_, ay_, on_ = room._sp_grid
+                    d.warnings.append(f"SPヘッドはゴンドラの上を避けて通路に並ぶ長方形配置にしました（{len(pts)}個、"
+                                      f"{ax_ / 1000:.1f}m × {ay_ / 1000:.1f}m、ゴンドラ上に残るヘッド {on_} 個は棚上に散水障害がないか確認）。")
+            if pts is None:
                 pts = _sprinkler_points(room, r)
             d.sp_heads = len(pts)
             for (x, y) in pts:

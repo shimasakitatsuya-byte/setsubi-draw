@@ -514,12 +514,46 @@ def load_jww(path: str, wall_layers: list[str] | None = None, name_layers: list[
         from shapely.ops import unary_union as _uu
         body = _uu([w.buffer(1500) for w in walls]) if walls else None
         plan.outline_lines = [d for d in dashed if body is None or body.intersects(d)]
+    plan.grid_lines = _grid_lines(doc, lid, plan)
     try:
         plan.grid = jr.grid_labels(doc)
     except Exception:
         plan.grid = {"x": {}, "y": {}}
     plan.jww_layers = {f"{g:X}-{l:X}": n for (g, l), n in doc.layer_names.items() if n}
     return plan
+
+
+def _grid_lines(doc, lid, plan):
+    """通り芯（柱の中心線）: 建物の幅の半分以上ある水平・垂直の破線・一点鎖線。最も多く持つレイヤのものを使う。
+    戻り値 (xs, ys) 昇順。読めなければ None。"""
+    from . import jww_reader as jr
+    from collections import defaultdict
+    ws = list(plan.walls)
+    if not ws:
+        return None
+    xs0 = [c[0] for w in ws for c in w.coords]; ys0 = [c[1] for w in ws for c in w.coords]
+    W, H = max(xs0) - min(xs0), max(ys0) - min(ys0)
+    by = defaultdict(lambda: ([], []))
+    for e in jr.entities_mm(doc):
+        if e.kind != "line" or not (2 <= e.style <= 8):
+            continue
+        x1, y1, x2, y2 = e.data[:4]
+        if abs(x1 - x2) < 1 and abs(y1 - y2) >= 0.5 * H and min(xs0) - 500 <= x1 <= max(xs0) + 500:
+            by[lid(e)][0].append(x1)
+        elif abs(y1 - y2) < 1 and abs(x1 - x2) >= 0.5 * W and min(ys0) - 500 <= y1 <= max(ys0) + 500:
+            by[lid(e)][1].append(y1)
+    if not by:
+        return None
+    k = max(by, key=lambda k: min(len(set(round(v) for v in by[k][0])), len(set(round(v) for v in by[k][1]))))
+
+    def uniq(v):
+        out = []
+        for a in sorted(v):
+            if not out or a - out[-1] > 300:
+                out.append(a)
+        return out
+    xs, ys = uniq(by[k][0]), uniq(by[k][1])
+    return (xs, ys) if len(xs) >= 3 and len(ys) >= 3 else None
 
 
 def translate(plan: Plan, dx: float, dy: float) -> Plan:
@@ -535,6 +569,9 @@ def translate(plan: Plan, dx: float, dy: float) -> Plan:
     for f in plan.fixtures:
         f.x += dx
         f.y += dy
+    gl = getattr(plan, "grid_lines", None)
+    if gl:
+        plan.grid_lines = ([x + dx for x in gl[0]], [y + dy for y in gl[1]])
     g = getattr(plan, "grid", None)
     if g:
         plan.grid = {"x": {k: v + dx for k, v in g["x"].items()}, "y": {k: v + dy for k, v in g["y"].items()}}
