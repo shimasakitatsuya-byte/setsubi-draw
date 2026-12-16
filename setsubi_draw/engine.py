@@ -479,12 +479,17 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
             if site.get("meter"):
                 # 量水器から建物外周を地中で回し、器具群に近い外壁で引き込む（売場の天井・防火区画を通さない）
                 from . import outdoor
-                entry = _outfall_clear(plan, ts)
-                L = outdoor.water_entry(R, plan, site["meter"], entry, cold=getattr(cond, "cold_region", False),
-                                           frost_depth=getattr(cond, "frost_depth", 0.0))
-                _route_pipe(sysk, entry, ts, True, "給水引込み（外壁）")
-                R.warnings.append(f"給水は量水器から建物の外周を地中（埋設、延長 約{L:.0f}m）で回し、器具群に近い外壁から"
-                                  "引き込みました（売場の天井と防火区画を通さない）。"
+                # 防火区画ごとに器具をまとめ、区画ごとに外壁から引き込む（区画を屋内で貫通しない）
+                tgroups = _by_compartment(plan, ts)
+                L = 0.0
+                for tg in tgroups:
+                    entry = _outfall_clear(plan, tg)
+                    L += outdoor.water_entry(R, plan, site["meter"], entry, cold=getattr(cond, "cold_region", False),
+                                             frost_depth=getattr(cond, "frost_depth", 0.0))
+                    _route_pipe(sysk, entry, tg, True, "給水引込み（外壁）")
+                R.warnings.append(f"給水は量水器から建物の外周を地中（埋設、延長 約{L:.0f}m）で回し、"
+                                  + (f"防火区画ごと（{len(tgroups)} か所）に" if len(tgroups) > 1 else "")
+                                  + "器具群に近い外壁から引き込みました（売場の天井と防火区画を通さない）。"
                                   + (f"寒冷地のため引込み部に地下型水抜栓を設け、埋設深さは凍結深度（{getattr(cond, 'frost_depth', 0) or '所轄の値'}m）以深とします。"
                                      if getattr(cond, "cold_region", False) else ""))
             else:
@@ -923,6 +928,40 @@ def _outfall(plan, ts):
     return (p.x, p.y)
 
 
+def _compartments(plan):
+    """防火区画線で建物外形を分けた区画（区画線がなければ外形1つ）。"""
+    from shapely.ops import split as _split
+    from shapely.geometry import LineString as _LS
+    parts = [plan.outline]
+    for ls in getattr(plan, "fire_lines", []) or []:
+        # 区画線を少し延ばして外形を確実に切る
+        (x0, y0), (x1, y1) = ls.coords[0], ls.coords[-1]
+        d = math.hypot(x1 - x0, y1 - y0) or 1.0
+        ux, uy = (x1 - x0) / d * 600, (y1 - y0) / d * 600
+        ext = _LS([(x0 - ux, y0 - uy), (x1 + ux, y1 + uy)])
+        out = []
+        for p in parts:
+            try:
+                out += [g for g in _split(p, ext).geoms if g.area > 1e6]
+            except Exception:
+                out.append(p)
+        parts = out
+    return parts
+
+
+def _by_compartment(plan, ts):
+    """器具（端末）を防火区画ごとに分ける。区画が1つなら1組。"""
+    parts = _compartments(plan)
+    if len(parts) <= 1:
+        return [ts]
+    groups = {}
+    for t in ts:
+        pt = Point(t.x, t.y)
+        i = min(range(len(parts)), key=lambda k: parts[k].distance(pt))
+        groups.setdefault(i, []).append(t)
+    return list(groups.values())
+
+
 def _find_penetrations(R: Result, cond: BuildingConditions):
     """防火区画線（DXFの区画レイヤ）と、竪穴区画（PS/DS/EPS/階段の外周）の貫通箇所を求める。"""
     plan = R.plan
@@ -935,10 +974,15 @@ def _find_penetrations(R: Result, cond: BuildingConditions):
     if not barriers:
         return
     seen = set()
+    # 地上1階で地下なし → 排水は床下埋設（_route の「最下階のため排水は床下埋設」）
+    buried_drain = getattr(R.floor, "level", 1) <= 1 and cond.floors_below == 0
     for s, routes in R.routes.items():
         treat = rules.PEN_SMOKE if s == "SE" else rules.PEN_DUCT if s in DUCT_SYSTEMS else rules.PEN_PIPE
         for rt in routes:
             for a, b, lab in rt.segments:
+                # 最下階の床下（土中）・屋外埋設の管は区画の壁・床を貫通しない（基礎の下を通る）。赤穂細野のズレ点検
+                if ("床下" in lab or "埋設" in lab or (s == "D" and buried_drain)):
+                    continue
                 seg = LineString([a, b])
                 for ls, kind in barriers:
                     x = seg.intersection(ls)
