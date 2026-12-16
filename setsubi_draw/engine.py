@@ -353,7 +353,9 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
         if not ts:
             continue
         R.floor_loads[sysk] = sum(t.load for t in ts)
-        gt_out = rules.GT_MODE == "outdoor" and buried
+        # GT: 温暖地は屋外1台（吉岡・利府の設計図、2026-12-16 ユーザー決定）。寒冷地は油脂が冷えて固まり凍結もするため
+        # 作業室ごとの室内型（最終の排水器具から3m以内。北見の設計図、2026-12-16 ユーザー決定）
+        gt_out = rules.GT_MODE == "outdoor" and buried and not getattr(cond, "cold_region", False)
         if sysk == "D" and food_ids and not gt_out:
             ts = _grease_traps(ts)
         if sysk == "D" and buried:
