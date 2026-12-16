@@ -20,7 +20,16 @@ from .model import Route
 
 def ring_of(plan, offset_m):
     """外壁から offset_m 外側の外周線（1m未満の凹凸はならす）。"""
-    poly = plan.outline.buffer(offset_m * 1000, join_style=2).simplify(400)
+    from shapely.validation import make_valid
+    poly = make_valid(plan.outline).buffer(offset_m * 1000, join_style=2).simplify(400)
+    if poly.geom_type == "MultiPolygon":
+        poly = max(poly.geoms, key=lambda g: g.area)
+    # 幅 10m 以下の切欠き（トラックヤード・荷捌の凹み等）は埋めて、その下（屋外の舗装下）を通す。
+    # 鳥取大杙: 外周線がトラックヤードの凹みに沿って入り込み、汚水管が約50m遠回りしてポンプ槽が必要と判定していた
+    # （機械-04 では西側の汚水主管はトラックヤード脇を直線で通り、全て自然流下）
+    cl = poly.buffer(5000, join_style=2).buffer(-5000, join_style=2)
+    if cl.geom_type == "Polygon" and not cl.is_empty and poly.area <= cl.area < poly.area * 1.15:
+        poly = cl.simplify(400)
     sm = poly.buffer(500, join_style=2).buffer(-1000, join_style=2).buffer(500, join_style=2)
     if sm.geom_type == "MultiPolygon":
         sm = max(sm.geoms, key=lambda g: g.area)
