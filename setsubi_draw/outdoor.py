@@ -190,7 +190,7 @@ def drain(R, plan, outlets, grease=None, label="汚水・雑排水", sewer_depth
         why = "道路境界線側（配置図）の最終桝"
     else:
         sD = min((s for s, _ in pos), key=lambda c: sum(w * rg.fwd(s, c)[1] for s, w in pos))
-        why = "外周延長が最小となる位置の最終桝（放流先は配置図で確認）"
+        why = "仮の最終桝（公設汚水桝の位置が資料にないため外周延長が最小の位置に仮置き。下水道台帳・配置図で位置と深さを確認するまで確定しない）"
     # ---- 深さの照合: 起点の管底 + 勾配×延長 が公設桝の管底より深くなる出口は、ポンプで圧送する
     # 起点の管底: 標準 0.6m。寒冷地は管の上端が凍結深度より深くなるよう 凍結深度＋0.15m（100A管＋余裕）
     start = max(rules.PIT_START_DEPTH, (frost_depth or 0) + 0.15)

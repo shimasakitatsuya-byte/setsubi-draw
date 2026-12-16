@@ -19,6 +19,7 @@ class Options:
     kitchen_kw: float = 20.0          # 厨房の火気使用器具 燃料消費量 [kW]
     hood_coef: int = rules.FIRE_ROOM_COEF
     ceiling_h: float = 2.7            # 天井高 [m]
+    shop_ceiling_h: float = 0.0       # 売場の平均天井高 [m]（仕上表にない場合。A-07 平均天井高算定表など）
     hot_water: bool = True            # 中央式給湯を作図するか
     drain_for_ac: bool = True         # 空調ドレン管を作図するか
     hydrant: bool = False             # 屋内消火栓を作図するか
@@ -35,6 +36,7 @@ class Options:
             "fireproof" if c.structure == "fireproof" else "other"
         return cls(building=b, sprinkler=judg["SP"].required, special_building=c.special_building,
                    kitchen_kw=c.kitchen_kw, hood_coef=c.hood_coef, ceiling_h=c.ceiling_h,
+                   shop_ceiling_h=getattr(c, "shop_ceiling_h", 0.0),
                    hot_water=judg["HW"].required and getattr(c, "hot_water", "auto") != "local", hydrant=judg["FH"].required, smoke=judg["SE"].required,
                    ventilation=judg["VENT"].required, air_conditioning=judg["AC"].required,
                    sp_scope=_sp_rule(c, "scope_uses"), sp_aux=bool(_sp_rule(c, "aux_hydrant")))
@@ -223,8 +225,8 @@ def design_rooms(plan: Plan, opt: Options):
     for room in plan.rooms:
         d = RoomDesign(room)
         A = room.area_m2
-        h = room.ceiling_h or opt.ceiling_h
         u = room.use
+        h = room.ceiling_h or (opt.shop_ceiling_h if u == "shop" and opt.shop_ceiling_h else opt.ceiling_h)
         if u == "unknown":
             d.warnings.append("室名が判定できません（室名文字を確認）。設備は配置していません。")
         if room.merged_names:
@@ -247,6 +249,13 @@ def design_rooms(plan: Plan, opt: Options):
             d.exhaust_basis = (f"令20条の3・昭45建告1826: {opt.hood_coef}KQ = {opt.hood_coef}×"
                                f"{rules.FIRE_ROOM_K}×{opt.kitchen_kw}kW → {d.exhaust_m3h:.0f} m3/h")
             d.warnings.append("厨房の火気使用量Qは仮定値。器具リストで要確認。")
+        elif u == "workroom" and "惣菜" in (room.name or "") and not getattr(room, "vent_table", None):
+            v = max(d.vent_req_m3h, rules.SOZAI_HOOD_M3H)
+            d.exhaust_m3h = math.ceil(v / 10) * 10
+            d.exhaust_basis = (f"惣菜のフード排気の目安 {rules.SOZAI_HOOD_M3H:.0f} m3/h（足利 FEK-1〜5 計7,590・北見 約6,400 の設計図。"
+                               "電気式のフライヤー・スチコンは令20条の3の火気使用室に当たらないが、油煙・熱の排出のため）")
+            d.warnings.append(f"惣菜作業室はフード排気 {d.exhaust_m3h:.0f} m3/h・給気 {d.exhaust_m3h * rules.SOZAI_MAKEUP_RATIO:.0f} m3/h"
+                              "（目安。厨房機器の発熱・フード寸法で確定）としました。")
         elif u in rules.EXHAUST_ACH:
             ach = rules.EXHAUST_ACH[u]
             d.exhaust_m3h = max(50, math.ceil(ach * A * h / 10) * 10)
@@ -255,6 +264,8 @@ def design_rooms(plan: Plan, opt: Options):
             d.exhaust_m3h = d.vent_req_m3h   # 第1種換気（全熱交換器）として給排バランス
 
         sa = d.vent_req_m3h
+        if d.exhaust_basis.startswith("惣菜のフード排気"):
+            sa = math.ceil(d.exhaust_m3h * rules.SOZAI_MAKEUP_RATIO / 10) * 10
         vt = getattr(room, "vent_table", None)
         if vt:
             # 換気機器表がある室: 排気は機器表の風量（FE・FEK の合計）、給気は FS の風量（なければ第3種換気で給気ダクトなし）
@@ -266,16 +277,23 @@ def design_rooms(plan: Plan, opt: Options):
                 d.warnings.append(f"換気機器表の風量 {max(vt['ea'], vt['sa']):.0f} m3/h が必要換気量 "
                                   f"{d.vent_req_m3h:.0f} m3/h（{d.vent_basis}）より少ない。開口・他室からの流入を確認。")
         elif u == "shop" and opt.ventilation:
-            # 売場: ダクトを設けず、外壁の給気ファン（壁付・FL+4,000以上）で 0.5回/h 相当を確保する。
-            # 在室人数による換気量（令20条の2）は空調設備（別途工事）の外気取入れで満たす（利府・吉岡の設計図）。
             q = rules.SHOP_ACH * A * h
-            d.shop_fans = max(1, math.ceil(q / rules.SHOP_FAN_M3H))
-            d.shop_fan_m3h = math.ceil(q / d.shop_fans / 10) * 10
-            d.exhaust_basis = (f"売場の換気: {rules.SHOP_ACH}回/h × {A:.1f}m2 × {h}m = {q:.0f} m3/h → 壁付給気ファン "
-                               f"{d.shop_fans}台 × {d.shop_fan_m3h:.0f} m3/h（ダクトなし。排気はバックヤードの換気扇・扉ガラリ経由）")
-            d.warnings.append(f"売場はダクトを設けず、外壁の給気ファン {d.shop_fans} 台（FL+4,000以上、羽板上向き）とし、"
-                              f"{rules.SHOP_ACH}回/h（利府の設計図の実績。シックハウス対策の24時間換気は令20条の8で居室 0.3回/h 以上、これを上回る）を確保します。在室人数による必要換気量 "
-                              f"{d.vent_req_m3h:.0f} m3/h（{d.vent_basis}）は空調設備（別途工事）の外気取入れで満たすことを確認してください。")
+            if not rules.SHOP_WALL_FANS:
+                d.exhaust_basis = (f"売場の換気: 換気扇・ダクトを設けず、空調機の外気取入れとバックヤードの給排気で換気"
+                                   f"（岩出・足利の設計図）。必要換気量 {d.vent_req_m3h:.0f} m3/h（{d.vent_basis}）")
+                d.warnings.append(f"売場には換気扇・ダクトを設けません（岩出・足利の設計図）。必要換気量 {d.vent_req_m3h:.0f} m3/h"
+                                  f"（{d.vent_basis}、天井高 {h}m）は空調設備（別途工事）の外気取入れ（全熱交換器等）と"
+                                  "バックヤードの給気ファン・有圧換気扇で満たすことを確認してください。")
+            else:
+                # 売場: ダクトを設けず、外壁の給気ファン（壁付・FL+4,000以上）で 0.5回/h 相当を確保する。
+                # 在室人数による換気量（令20条の2）は空調設備（別途工事）の外気取入れで満たす（利府・吉岡の設計図）。
+                d.shop_fans = max(1, math.ceil(q / rules.SHOP_FAN_M3H))
+                d.shop_fan_m3h = math.ceil(q / d.shop_fans / 10) * 10
+                d.exhaust_basis = (f"売場の換気: {rules.SHOP_ACH}回/h × {A:.1f}m2 × {h}m = {q:.0f} m3/h → 壁付給気ファン "
+                                   f"{d.shop_fans}台 × {d.shop_fan_m3h:.0f} m3/h（ダクトなし。排気はバックヤードの換気扇・扉ガラリ経由）")
+                d.warnings.append(f"売場はダクトを設けず、外壁の給気ファン {d.shop_fans} 台（FL+4,000以上、羽板上向き）とし、"
+                                  f"{rules.SHOP_ACH}回/h（利府の設計図の実績。シックハウス対策の24時間換気は令20条の8で居室 0.3回/h 以上、これを上回る）を確保します。在室人数による必要換気量 "
+                                  f"{d.vent_req_m3h:.0f} m3/h（{d.vent_basis}）は空調設備（別途工事）の外気取入れで満たすことを確認してください。")
             d.exhaust_m3h = 0
             sa = 0
         if not opt.ventilation:
@@ -294,7 +312,14 @@ def design_rooms(plan: Plan, opt: Options):
             kw = A * rules.COOLING_W_PER_M2.get(u, 150) / 1000
             d.cooling_kw = kw
             n = max(1, math.ceil(A / rules.INDOOR_UNIT_MAX_AREA), math.ceil(kw / rules.INDOOR_UNIT_KW[-1]))
+            if u == "shop":
+                # 売場: 空冷パッケージ 25kW 同時ツイン（岩出・足利の設計図 約110W/m2）
+                n = max(1, math.ceil(kw / rules.SHOP_PAC_KW))
+                d.warnings.append(f"売場の空調は空冷パッケージ {rules.SHOP_PAC_KW:g}kW 同時ツイン × {n} 組"
+                                  f"（{rules.COOLING_W_PER_M2['shop']}W/m2 × {A:.0f}m2 = {kw:.0f}kW。岩出・足利の設計図の実績）。")
             unit = next(c for c in rules.INDOOR_UNIT_KW if c >= kw / n - 1e-6) if kw / n <= rules.INDOOR_UNIT_KW[-1] else rules.INDOOR_UNIT_KW[-1]
+            if u == "shop":
+                unit = rules.SHOP_PAC_KW
             for (x, y) in _grid_points(room, n, 600):
                 d.indoor_units.append((x, y, unit))
                 terms["R"].append(Terminal("R", x, y + 300, room.id, unit, f"{unit}kW"))
