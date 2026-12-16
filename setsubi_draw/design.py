@@ -180,6 +180,27 @@ def _sp_column_grid(room: Room, r_mm: float, grid):
     return best[0]
 
 
+def _sp_rect(room: Room, r_mm: float, pitch: float):
+    """売場: 短辺方向を pitch 以下で等分、長辺方向は対角の半分が r 以内になる最大間隔で等分した長方形配置。
+    TRIAL の設計図（鳥取大杙 機械-09: 2.8m × 4.1〜4.4m、伊達保原 機械-08: 2.8m × 3.6〜4.0m）。
+    柱の通り芯には合わせない（梁の下を避ける必要がない高さ: 売場は天井なしで梁下にヘッド）。"""
+    D = 2 * r_mm
+    minx, miny, maxx, maxy = room.poly.bounds
+    W, H = maxx - minx, maxy - miny
+    short_x = W <= H
+    Ls, Ll = (W, H) if short_x else (H, W)
+    ns = max(1, math.ceil(Ls / pitch - 1e-6)); ps = Ls / ns
+    pl_max = math.sqrt(max(D ** 2 - ps ** 2, 1.0)) - 1
+    nl = max(1, math.ceil(Ll / pl_max - 1e-6)); pl = Ll / nl
+    a_s = [(k + 0.5) * ps for k in range(ns)]; a_l = [(k + 0.5) * pl for k in range(nl)]
+    xs = [minx + v for v in (a_s if short_x else a_l)]
+    ys = [miny + v for v in (a_l if short_x else a_s)]
+    area = room.poly.buffer(r_mm * 0.3)
+    pts = [(x, y) for x in xs for y in ys if area.contains(Point(x, y))]
+    room._sp_grid = (xs, ys)
+    return pts or None
+
+
 def _sp_gondola(room: Room, r_mm: float, glines):
     """売場のSP: ゴンドラ（陳列棚）の上を避け、通路にヘッドが並ぶ長方形配置を探す。
     列間隔 sx・行間隔 sy は sx²+sy² ≦ (2r)²（利府・吉岡の設計図: 3.5〜4.1m × 3.2m）。
@@ -389,7 +410,15 @@ def design_rooms(plan: Plan, opt: Options):
             grid = getattr(plan, "grid_lines", None)
             import numpy as np
             pts = None
-            if getattr(plan, "sp_layout", rules.SP_LAYOUT) == "column" and grid and A >= rules.SP_GRID_MIN_AREA:
+            if u == "shop" and not getattr(plan, "sp_layout_explicit", False) and rules.SP_SHOP_LAYOUT == "rect" \
+                    and A >= rules.SP_GRID_MIN_AREA:
+                pts = _sp_rect(room, r, rules.SP_SHOP_PITCH * 1000)
+                if pts is not None:
+                    pts = _fill_sp(room, r, pts)
+                    d.warnings.append(f"売場のSPヘッドは柱に合わせず長方形に並べました（{len(pts)}個、列 {max(np.diff(room._sp_grid[0]), default=0) / 1000:.2f}m × "
+                                      f"行 {max(np.diff(room._sp_grid[1]), default=0) / 1000:.2f}m、短辺方向 2.8m 以下・対角の半分が散水半径 {r / 1000:.1f}m 以内。"
+                                      "TRIAL の設計図の売場 2.8m × 4.1〜4.4m に合わせた）。")
+            if pts is None and getattr(plan, "sp_layout", rules.SP_LAYOUT) == "column" and grid and A >= rules.SP_GRID_MIN_AREA:
                 pts = _sp_column_grid(room, r, grid)
                 if pts is not None:
                     pts = _fill_sp(room, r, pts)

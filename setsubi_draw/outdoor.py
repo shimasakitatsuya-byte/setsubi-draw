@@ -292,7 +292,21 @@ def rain(R, plan, downspouts=None, roof_area=None, outfall=None, septic=False, h
         cs = list(ext.coords)
         sides = sorted([(math.dist(cs[i], cs[i + 1]), cs[i], cs[i + 1]) for i in range(4)], reverse=True)[:2]
         downspouts = []
+        grid = getattr(plan, "grid_lines", None)
         for L, a, b in sides:
+            # 通り芯があれば柱ごと（TRIAL の設計図: 鳥取大杙 機械-03 は軒側の柱ごとに竪樋 計30本、1本あたり約160m²）
+            horiz = abs(b[0] - a[0]) >= abs(b[1] - a[1])
+            lines = (grid[0] if horiz else grid[1]) if grid and grid[0] and grid[1] else []
+            lo, hi = sorted((a[0], b[0]) if horiz else (a[1], b[1]))
+            on = [v for v in lines if lo + 500 < v < hi - 500]
+            if len(on) >= 2:
+                for v in on:
+                    p = Point(v, a[1] + (b[1] - a[1]) * (v - a[0]) / (b[0] - a[0])) if horiz else \
+                        Point(a[0] + (b[0] - a[0]) * (v - a[1]) / (b[1] - a[1]), v)
+                    q = plan.outline.exterior.interpolate(plan.outline.exterior.project(p))
+                    downspouts.append((q.x, q.y))
+                how = "竪樋の位置が読めないため、長辺（軒側）の外壁の柱ごと（通り芯の位置）に仮定"
+                continue
             n = max(2, int(L / 1000 // rules.DOWNSPOUT_SPACING) + 1)
             for i in range(n):
                 t = (i + 0.5) / n

@@ -183,6 +183,7 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
     judg = requirements.judge(cond, floor, floor_area, hot)
     opt = design.Options.from_conditions(cond, judg)
     plan.sp_layout = getattr(cond, "sp_layout", "") or rules.SP_LAYOUT
+    plan.sp_layout_explicit = bool(getattr(cond, "sp_layout", ""))   # 明示指定なら売場もその並べ方（北見は柱割り）
     designs, terms = design.design_rooms(plan, opt)
     R = Result(plan, designs, floor, judg)
     R.warnings += finish_notes

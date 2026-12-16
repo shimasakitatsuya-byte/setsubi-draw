@@ -56,10 +56,26 @@ def route(R, plan, pts):
     ext = plan.outline.exterior
     outs = []
     for g in _cluster(pts, rules.CASE_CLUSTER * 1000):
-        # 外壁に最も近い点から出す
+        # 外壁に最も近い点から出す。放流先（公設桝）が分かっていれば、床下の横主管＋外周の屋外管の合計が短くなる外壁から出す
+        # （鳥取大杙 機械-04: 売場の冷ケース横主管は床下でバックヤードを横切り、公設桝のある西側の外壁へ出ている）
         far = min(g, key=lambda p: ext.distance(Point(p)))
         q = ext.interpolate(ext.project(Point(far)))
         wall = (q.x, q.y)
+        sew = (getattr(plan, "site", None) or {}).get("sewer")
+        if sew:
+            Lr = ext.length
+            ss = ext.project(Point(sew))
+            def ring_d(pt):
+                d_ = abs(ext.project(Point(pt)) - ss)
+                return min(d_, Lr - d_)
+            best = None
+            for p in g:
+                for qq in (ext.interpolate(ext.project(Point(p))), ext.interpolate(ss)):
+                    w_ = (qq.x, qq.y)
+                    c = abs(p[0] - w_[0]) + abs(p[1] - w_[1]) + ring_d(w_)
+                    if best is None or c < best[0]:
+                        best = (c, p, w_)
+            far, wall = best[1], best[2]
         # 外壁に近い順に、すでにつながった点の最寄りへ枝をつなぐ（最小全域木）
         done, segs = [far], []
         rest = [p for p in g if p is not far]
@@ -77,6 +93,6 @@ def route(R, plan, pts):
             R.sources.setdefault((round(p[0]), round(p[1])), []).append("冷ケース排水（ピット内）")
         outs.append((wall, tot))
     R.warnings.append(f"冷ケースの排水 {len(pts)} 箇所（ピット内 VP{rules.CASE_DRAIN_MIN}A）を近いものどうし"
-                      f"床下の横主管 {len(outs)} 系統にまとめ、最寄りの外壁から屋外の排水管へ出しました"
+                      f"床下の横主管 {len(outs)} 系統にまとめ、放流先までの合計が短くなる外壁から屋外の排水管へ出しました"
                       "（油脂を含まないのでグリース阻集器は通さない。冷ケースのトラップ・間接排水は機器側で確認）。")
     return outs
