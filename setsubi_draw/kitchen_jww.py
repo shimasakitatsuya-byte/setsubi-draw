@@ -105,4 +105,7 @@ def read(path: str):
                                          indirect=("間接" in s or "(HT)" in s or "（HT）" in s),
                                          found_leader=pt is not None))
     ks.title = tit[0].text if tit else ""
+    # 給排水図の中の文字（室名で、どの接続点がどの室のものかを分けるのに使う）
+    ks.texts = [(e.text.strip(), (e.data[0] + e.data[2]) / 2 * PT, -e.data[1] * PT) for e in ents
+                if e.kind == "text" and e.text.strip() and inside(e.data[0], e.data[1])]
     return ks, segs, tuple(v * PT for v in box)

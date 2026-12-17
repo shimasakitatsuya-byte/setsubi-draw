@@ -588,7 +588,23 @@ def _add_kitchen(R, plan, ksh, terms, opt):
         page = 0
         scale = ksh.get("scale") or ks.scale
         k = 25.4 / 72.0 * scale
-        # 室の壁だけを使う: 接続点の外接矩形 ±2.5m の中の長い水平・垂直線（図枠・表は除く）
+        # 1枚に複数の室（例: 精肉作業室・売場・休憩室）が並ぶ厨房図: 「＜休憩室設置 貯湯式電気温水器＞」のような
+        # 別の室の注記の近く（2.5m以内）にある接続点は、指定の室のものではないので使わない
+        # （草津矢橋: 休憩室の電気温水器・売場の製氷機の接続点まで精肉作業室に重ねて位置合わせを誤っていた）
+        lab0 = (ksh.get("room", "").split(",") or [""])[0]
+        if lab0 and getattr(ks, "texts", None):
+            others = []
+            for t, x, y in ks.texts:
+                m = re.search(r"[<＜]\s*(\S+?)設置", t)
+                if m and not lab0.startswith(m.group(1)[:2]):
+                    others.append((x, y))
+            if others:
+                keep = [c for c in ks.connections
+                        if min(math.dist((c.x * k, c.y * k), (x * k, y * k)) for x, y in others) > 2500]
+                if keep and len(keep) < len(ks.connections):
+                    R.warnings.append(f"厨房図 {path.split('/')[-1]}: 別の室の機器（「＜○○設置＞」の注記の近く）の接続点 "
+                                      f"{len(ks.connections) - len(keep)} 個は {lab0} に入れませんでした。")
+                    ks.connections = keep
         cxs = [c.x * k for c in ks.connections]
         cys = [-c.y * k for c in ks.connections]
         bx = (min(cxs) - 2500, min(cys) - 2500, max(cxs) + 2500, max(cys) + 2500)
@@ -623,6 +639,14 @@ def _add_kitchen(R, plan, ksh, terms, opt):
     labels = [x for x in label.split(",") if x]          # 「鮮魚作業室,刺身作業室」のように1枚の厨房図が複数室にまたがる場合
     lab = next((t for t in plan.texts if labels and labels[0] in t.text), None)
     center = (lab.x, lab.y) if lab else None
+    # 平面図側は指定の室のまわり（＋2m）の線だけを使う（売場の什器・隣の室の線に合わせないように）
+    troom = [r.poly.buffer(2000) for r in plan.rooms if labels and any(r.name.startswith(x) for x in labels)]
+    if troom:
+        from shapely.ops import unary_union as _uu
+        zone = _uu(troom)
+        pl2 = [l for l in pl if zone.intersects(LineString(l))]
+        if len(pl2) >= 4:
+            pl = pl2
     tf = align.align(part, pl, center, 15000 if center else 1e9)
     if tf is None:
         R.warnings.append(f"厨房図 {path}: 平面図への位置合わせができませんでした。")
