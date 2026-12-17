@@ -48,6 +48,8 @@ class FloorInfo:
     fire_polylines: list = field(default_factory=list)
     # ゴンドラ（陳列棚）レイアウトのレイヤ（JWW "G-L"）: 売場のSPを通路に沿って並べる
     gondola_layers: list = field(default_factory=list)
+    # 防火区画線のレイヤ（JWW "G-L"）: レイヤ名のない図面で「防火区画」の文字が載る層（草津矢橋 A-10: 1-7）
+    fire_layers: list = field(default_factory=list)
     # 冷ケース（ショーケース）の排水: ピット掘込図（JWW）とその排水点の層・円の半径
     #   例 {"path": "A-22.jww", "layer": "3-1", "radius": 100}（排水点は小円。平面図と共通の文字で位置合わせ）
     case_drain: dict = field(default_factory=dict)
@@ -84,6 +86,7 @@ class BuildingConditions:
     #   {"path": "惣菜.pdf", "page": 5, "scale": 50, "room": "惣菜作業室"}  page省略時は自動検出
     kitchen_sheets: list = field(default_factory=list)
     vent_table: str = ""               # 換気設備機器表（JWW）: 室ごとの換気扇・給気ファンの風量（計算値より優先）
+    gt_indoor: bool = False            # GTを作業室ごとの室内型にする（平面詳細図に室内の「ＧＴ」の記載がある等。草津矢橋 A-11,12）
     renovation: bool = False           # 既存建物の改修（伊勢崎 2026-12-17: 屋外排水を新設しにくいので GT は作業室ごとの室内型。機器表 GT-1〜3 室内）
     cold_region: bool = False          # 寒冷地（給水の地下型水抜栓・凍結深度・SP不凍液の注記）
     roof_plan: str = ""                # 屋根伏図（JWW）: 竪樋の位置（雨水）

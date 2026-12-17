@@ -92,6 +92,8 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
               res: float = 200.0, **load_kw) -> Result:
     cond = cond or BuildingConditions()
     floor = floor or (cond.floors[0] if cond.floors else FloorInfo())
+    if getattr(floor, "fire_layers", None) and not load_kw.get("fire_layers"):
+        load_kw = dict(load_kw, fire_layers=list(floor.fire_layers))
     plan = io_input.load(path, **load_kw)
     off = getattr(floor, "offset", None)
     if off:
@@ -402,7 +404,7 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
         # 作業室ごとの室内型（最終の排水器具から3m以内。北見の設計図、2026-12-16 ユーザー決定）
         # 既存建物の改修も室内型（屋外の排水管・桝を新設しにくい。伊勢崎の機器表 GT-1〜3 室内、2026-12-17）
         gt_out = rules.GT_MODE == "outdoor" and buried and not getattr(cond, "cold_region", False) \
-            and not getattr(cond, "renovation", False)
+            and not getattr(cond, "renovation", False) and not getattr(cond, "gt_indoor", False)
         if sysk == "D" and food_ids and not gt_out:
             ts = _grease_traps(ts)
         if sysk == "D" and buried:
