@@ -84,6 +84,7 @@ class BuildingConditions:
     #   {"path": "惣菜.pdf", "page": 5, "scale": 50, "room": "惣菜作業室"}  page省略時は自動検出
     kitchen_sheets: list = field(default_factory=list)
     vent_table: str = ""               # 換気設備機器表（JWW）: 室ごとの換気扇・給気ファンの風量（計算値より優先）
+    renovation: bool = False           # 既存建物の改修（伊勢崎 2026-12-17: 屋外排水を新設しにくいので GT は作業室ごとの室内型。機器表 GT-1〜3 室内）
     cold_region: bool = False          # 寒冷地（給水の地下型水抜栓・凍結深度・SP不凍液の注記）
     roof_plan: str = ""                # 屋根伏図（JWW）: 竪樋の位置（雨水）
     sp_layout: str = ""                # SPの並べ方 "column"（柱の通り芯）/ "gondola"（ゴンドラ通路）。空なら rules.SP_LAYOUT
