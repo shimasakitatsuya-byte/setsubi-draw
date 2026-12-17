@@ -107,6 +107,21 @@ def read(path: str, plan_texts) -> dict:
         out["meter"] = pick(r"メーター")
     if out["meter"] is None:          # 量水器の記載がなく「既存給水引込」だけの配置図（鳥取大杙）
         out["meter"] = pick(r"給水引込")
+    bpts = [xy for _, xy in plan_texts]
+    dist_b = lambda q: min((math.dist(q, b) for b in bpts), default=1e12)
+    if out["sewer"] is None:
+        # 公設桝はA工事（下水道管理者・開発側）で設備図に描かれないことが多い（2026-12-17 ユーザー）。
+        # 現況図の既設汚水マンホール・桝（「汚」「汚水マンホール」）のうち建物に最も近いものを接続先と仮定する
+        # （赤穂細野: 竣工図は東の市道の既設「汚」2か所に公共桝φ600 を新設して接続。旧量水器そばの「汚」ではない）
+        cand = [mv(xy) for t, xy in T if re.fullmatch(r"汚|汚水|汚水マンホール|既設汚水桝|汚水桝\(既設\)", t)]
+        if cand:
+            out["sewer"] = min(cand, key=dist_b)
+            out["sewer_assumed"] = True
+            # 量水器が建物から遠い（旧施設の既設量水器）なら、同じ前面道路の本管から新設引込みと仮定して接続先の近くへ
+            if out["meter"] is None or dist_b(out["meter"]) > max(40000, 2 * dist_b(out["sewer"])):
+                sx, sy = out["sewer"]
+                out["meter"] = (sx + 2000, sy - 3000)
+                out["meter_assumed"] = True
     if out["sewer"] is None:          # 下水道処理区域外: 合併浄化槽が放流先
         sp = next((mv(xy) for t, xy in T if re.fullmatch(r"(合併)?浄化槽", t)), None)
         if sp:
@@ -114,5 +129,8 @@ def read(path: str, plan_texts) -> dict:
     out["note"] = (f"配置図を平面図に{how}重ねました（共通の文字 {n} 個で位置合わせ）: "
                    + "・".join(k for k, v in (("浄化槽" if out.get("septic") else "公設汚水桝", out["sewer"]), ("量水器", out["meter"]), ("公設雨水桝", out["rain"])) if v)
                    + (f"、道路境界線 {len(out['roads'])} 箇所" if out.get("roads") else "")
-                   + (f"、公設汚水桝の管底 {out['sewer_depth']:.2f}m（桝リスト）" if out["sewer_depth"] else ""))
+                   + (f"、公設汚水桝の管底 {out['sewer_depth']:.2f}m（桝リスト）" if out["sewer_depth"] else "")
+                   + ("。公設汚水桝の記載がないため、建物に最も近い既設の汚水マンホール・桝（「汚」）を接続先と仮定"
+                      "（公設桝・取付管はA工事のことが多く、位置・深さは下水道管理者に確認）" if out.get("sewer_assumed") else "")
+                   + ("。量水器は建物から遠い既設のものではなく、接続先と同じ前面道路の本管から新設引込みと仮定" if out.get("meter_assumed") else ""))
     return out

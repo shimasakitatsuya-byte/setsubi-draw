@@ -416,9 +416,14 @@ def write_building_report(B, out_path: str):
               f"- 建物概要: {sp.info}", "", "| 設備 | ●印 | 読み取った行 |", "|---|---|---|"]
         L += [f"| {k} | {'●' if v else '－'} | {sp.evidence.get(k, '')[:60]} |" for k, v in sp.flags.items()]
         L += [""]
+    from . import koji_kubun
+    L += koji_kubun.report_lines(B)
     if c.local_rules:
         L += ["## 追加ルール（条例・行政指導・施主標準・令32条特例）", ""]
-        L += [f"- {r.get('key')}: {'必要' if r.get('required', True) else '不要'} … {r.get('basis', '')}" for r in c.local_rules]
+        hint = getattr(c, "_fire_hint", None)
+        L += [f"- {r.get('key')}: {'必要' if r.get('required', True) else '不要'} … {r.get('basis', '')}"
+              + (f"（平面図の「{hint[1][:30]}」により適用しない）" if hint and r.get('key') == 'SP' and '標準' in str(r.get('basis', '')) else "")
+              for r in c.local_rules]
         L += [""]
     ks = [k for r in B.floors for k in r.kitchens]
     if ks:

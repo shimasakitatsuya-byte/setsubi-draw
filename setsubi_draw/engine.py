@@ -180,6 +180,10 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
         cond.total_area = floor_area * max(1, cond.total_floors)
     hot = any(rules.FIXTURES[f.kind][5] for r in plan.rooms for f in r.fixtures) or \
         any(r.use in ("workroom", "pantry") and not r.fixtures for r in plan.rooms)   # 器具を推定する作業室・給湯室は湯を使う
+    # 平面図の改訂履歴・凡例から消火設備の種別を読む（赤穂細野 A-10「220720 屋内消火栓に変更反映」→ 竣工図は SP なし・易操作性1号消火栓12台）
+    alltx = [t.text for t in list(plan.texts) + list(getattr(plan, "other_texts", []))]
+    hint = next((t for t in alltx if re.search(rules.FIRE_TO_HYDRANT_RE, t)), None)
+    cond._fire_hint = ("FH", hint) if hint else None
     judg = requirements.judge(cond, floor, floor_area, hot)
     opt = design.Options.from_conditions(cond, judg)
     plan.sp_layout = getattr(cond, "sp_layout", "") or rules.SP_LAYOUT

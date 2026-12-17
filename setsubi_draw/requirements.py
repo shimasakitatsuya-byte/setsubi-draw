@@ -140,8 +140,13 @@ def judge(c: BuildingConditions, f: FloorInfo, floor_area: float, has_hot_fixtur
                         "洗面器・流し等の湯栓のある器具を検出" if has_hot_fixtures else "湯栓のある器具なし"),
     }
     # 条例・行政指導・施主標準・令32条特例（一般規定の判定を上書き）
+    hint = getattr(c, "_fire_hint", None)
     for rule in c.local_rules:
         k = rule.get("key")
+        if k == "SP" and hint and hint[0] == "FH" and rule.get("soft", "標準" in str(rule.get("basis", ""))):
+            # 施主標準（TRIAL標準）の SP は図面の「屋内消火栓に変更」の記載を優先して適用しない
+            out["SP"].basis += f" → 【追加ルール（施主標準のSP）は適用しない】平面図に「{hint[1][:30]}」の記載 → 屋内消火栓設備とする"
+            continue
         if k in out:
             out[k].required = bool(rule.get("required", True))
             out[k].basis += f" → 【追加ルール】{rule.get('basis', '')}"
@@ -156,6 +161,10 @@ def judge(c: BuildingConditions, f: FloorInfo, floor_area: float, has_hot_fixtur
     if out["SP"].required and out["FH"].required and "FH" not in c.force:
         out["FH"].required = False
         out["FH"].basis += " → 令11条4項: スプリンクラー有効範囲内は設置免除"
+    if hint and hint[0] == "FH" and not out["SP"].required and "FH" not in c.force:
+        out["FH"].required = True
+        if "令11条1項" not in out["FH"].basis:
+            out["FH"].basis += " → 平面図の記載により屋内消火栓（易操作性1号）を設ける"
     if out["SP"].required and "令11条1項" in out["FH"].basis and \
             any(r.get("key") == "SP" and r.get("aux_hydrant") for r in c.local_rules):
         out["FH"].basis += ("。SPヘッドを設けない部分（便所・プレファブ等）は有効範囲外のため、"
