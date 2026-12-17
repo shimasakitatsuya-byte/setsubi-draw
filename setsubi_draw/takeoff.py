@@ -13,6 +13,7 @@ import math
 import re
 from collections import defaultdict
 
+from . import owner_std
 from . import rules
 
 DUCTS = ("OA", "EA", "SE")
@@ -136,13 +137,21 @@ def compute(B) -> Takeoff:
                     T.add(fl, s, "3 器具・機器", "排気ベントキャップ" if s == "EA" else "外気取入ベントキャップ",
                           "", sz, "個", 1)
         # 衛生器具
+        trial = owner_std.is_trial(cond)
         for rm in r.plan.rooms:
             for f in rm.fixtures:
                 nm = rules.FIXTURES[f.kind][0]
+                if trial and f.kind == "kitchen":
+                    # TRIAL標準: 作業室の流し台は建築工事（器具表に載らない）。接続だけを計上
+                    T.add(fl, "CW", "3 器具・機器", "流し台接続（流し台は建築工事）", "", rm.name or "", "箇所", 1)
+                    continue
                 T.add(fl, "CW" if f.kind != "sump" else "D", "3 器具・機器", nm, "", "", "組" if f.kind != "sump" else "箇所", 1)
         # 局所給湯の電気温水器（各室1台で計上。台数・容量は平面詳細図の補強記載・厨房機器表で確認）
         for nm in getattr(r, "local_heaters", None) or []:
-            T.add(fl, "CW", "3 器具・機器", "電気温水器（貯湯式・局所給湯）接続", "", nm, "台", 1)
+            T.add(fl, "CW", "3 器具・機器", "電気温水器（貯湯式 14L・局所給湯）接続" if trial else "電気温水器（貯湯式・局所給湯）接続",
+                  "", nm, "台", 1)
+        for nm, desc in getattr(r, "local_instant", None) or []:
+            T.add(fl, "CW", "3 器具・機器", desc + " 接続", "", nm, "台", 1)
         # 空調
         for d in r.designs:
             for (_, _, kw) in d.indoor_units:
@@ -150,7 +159,8 @@ def compute(B) -> Takeoff:
         if len(r.routes.get("R", [])) > 1:
             for rt in r.routes["R"]:
                 kw = sum(t.load for t in rt.terminals)
-                T.add(fl, "R", "3 器具・機器", "屋外機（ビル用マルチ）", "", f"{math.ceil(kw / 2) * 2:.0f}kW級", "台", 1)
+                T.add(fl, "R", "3 器具・機器", "屋外機（空冷パッケージ・別途工事）" if getattr(r, "ac_package", False)
+                      else "屋外機（ビル用マルチ）", "", f"{math.ceil(kw / 2) * 2:.0f}kW級", "台", 1)
         for xy, names in r.sources.items():
             for nm in names:
                 if nm == "屋外機":

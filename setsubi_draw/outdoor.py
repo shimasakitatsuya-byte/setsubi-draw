@@ -141,9 +141,10 @@ def gravity_net(R, rg, sink, outlets, label_prefix="D"):
     return segs, pits, maxlen
 
 
-def drain(R, plan, outlets, grease=None, label="汚水・雑排水", sewer_depth=None, frost_depth=0.0, septic=False):
+def drain(R, plan, outlets, grease=None, label="汚水・雑排水", sewer_depth=None, frost_depth=0.0, septic=False, slope=0.0):
     """平屋の屋外排水。outlets / grease = [((x, y) 外壁の出口, 負荷DFU)]。
     grease（油脂を含む作業室の雑排水）は作業室の近くの屋外GTに集め、GTの出口を汚水系に合流させる。"""
+    S = slope or rules.OUT_SLOPE          # 屋外汚水管の勾配（配置図の注記があればその値。郡山八山田 1.7/100）
     if not outlets and not grease:
         return
     rg = Ring(ring_of(plan, rules.PERIM_OFFSET))
@@ -212,8 +213,8 @@ def drain(R, plan, outlets, grease=None, label="汚水・雑排水", sewer_depth
     if known and site.get("sewer"):
         # 最終桝から公設桝までの接続管（取付管）も同じ勾配で下がる分を差し引く
         conn = math.dist(rg.pt(sD), site["sewer"]) / 1000
-        depth = known - rules.OUT_SLOPE * conn
-    lmax = (depth - start) / rules.OUT_SLOPE * 1000      # 自然流下で届く延長 [mm]
+        depth = known - S * conn
+    lmax = (depth - start) / S * 1000      # 自然流下で届く延長 [mm]
     # 平面図・配置図に「汚水ポンプ槽」が描かれていれば、その位置を中継点として使う（郡山八山田 A-101/A-09: 北・南の2か所）。
     # 各出口は外周延長で最も近い行き先（最終桝またはポンプ槽）へ自然流下し、ポンプ槽からは圧送管で最終桝へ送る。
     import unicodedata
@@ -291,27 +292,27 @@ def drain(R, plan, outlets, grease=None, label="汚水・雑排水", sewer_depth
         msg += (" 下水道処理区域外のため放流先は敷地内の合併浄化槽です。雨水は浄化槽に入れない（浄化槽法・構造基準）。"
                 "処理水の放流先（側溝・水路）と放流同意は浄化槽設備図で確認してください。")
     if septic and not known:
-        need = start + rules.OUT_SLOPE * mlen + (rules.OUT_SLOPE * math.dist(pD, site["sewer"]) / 1000 if site.get("sewer") else 0)
+        need = start + S * mlen + (S * math.dist(pD, site["sewer"]) / 1000 if site.get("sewer") else 0)
         msg += (f" 下水道処理区域外のため放流先は敷地内の合併浄化槽です。浄化槽は原水ポンプ槽付き（大型の合併浄化槽の標準）とし、"
-                f"建物側の屋外排水は全て自然流下（建物側に汚水ポンプなし）。起点 {start:.2f}m{fr}＋勾配{rules.OUT_SLOPE * 100:.0f}/100×最長 {mlen:.0f}m"
+                f"建物側の屋外排水は全て自然流下（建物側に汚水ポンプなし）。起点 {start:.2f}m{fr}＋勾配{S * 100:g}/100×最長 {mlen:.0f}m"
                 f"（接続管を含む）から、浄化槽の流入管底は GL-{need:.2f}m 程度です（浄化槽の選定条件として設計者・メーカーへ渡す）"
                 + (f"。建物条件の流入深さ GL-{given:.2f}m より深くなるので、原水ポンプ槽の深さを確認してください" if given and need > given + 0.05 else "")
                 + "。"
                 "雨水は浄化槽に入れない（浄化槽法・構造基準）。処理水の放流先（側溝・水路）と放流同意は浄化槽設備図で確認してください。")
     elif known:
-        msg += (f" 管底深さの照合: 起点 {start:.2f}m{fr}＋勾配{rules.OUT_SLOPE * 100:.0f}/100×延長で、"
+        msg += (f" 管底深さの照合: 起点 {start:.2f}m{fr}＋勾配{S * 100:g}/100×延長で、"
                 + ("浄化槽の流入管底（機種の嵩上げで取れる深さの目安）" if septic else "公設汚水桝の管底")
                 + f" {depth:.2f}m までに自然流下で届く延長は {lmax / 1000:.0f}m です"
                 f"（自然流下の最長 {mlen:.0f}m"
                 + (f"、最終桝から{'浄化槽' if septic else '公設桝'}までの接続管 約{conn:.0f}m の下がりを差し引き済み" if conn else "") + "）。")
     elif drawn:
-        need = start + rules.OUT_SLOPE * max(mlen, mlen_p)
+        need = start + S * max(mlen, mlen_p)
         msg += (f" ポンプ槽（または最終桝）までの自然流下の最長は {max(mlen, mlen_p):.0f}m で、起点 {start:.2f}m{fr}＋勾配"
-                f"{rules.OUT_SLOPE * 100:.0f}/100 から流入管底は GL-{need:.2f}m 程度です（ポンプ槽の深さの目安）。")
+                f"{S * 100:g}/100 から流入管底は GL-{need:.2f}m 程度です（ポンプ槽の深さの目安）。")
     else:
-        need = start + rules.OUT_SLOPE * mlen
+        need = start + S * mlen
         msg += (f" 公設汚水桝の管底深さが資料にないため全て自然流下としました。起点 {start:.2f}m{fr}＋勾配"
-                f"{rules.OUT_SLOPE * 100:.0f}/100×最長 {mlen:.0f}m で、最終桝の管底は GL-{need:.2f}m 程度になります。"
+                f"{S * 100:g}/100×最長 {mlen:.0f}m で、最終桝の管底は GL-{need:.2f}m 程度になります。"
                 f"公設汚水桝がこれより浅い場合は汚水ポンプ槽で圧送が必要です（下水道課で既設桝の深さを確認）。")
     if pumps and not drawn:
         msg += (f" それより遠い {sum(1 for _ in far)} 系統は屋外の汚水ポンプ槽 {len(pumps)} 箇所に集め、"
@@ -321,8 +322,9 @@ def drain(R, plan, outlets, grease=None, label="汚水・雑排水", sewer_depth
     R.pumps = getattr(R, "pumps", []) + pumps
 
 
-def rain(R, plan, downspouts=None, roof_area=None, outfall=None, septic=False, how=None):
-    """雨水: 竪樋（なければ長辺の外壁に間隔 DOWNSPOUT_SPACING で仮定）から外周の雨水管で放流先へ。"""
+def rain(R, plan, downspouts=None, roof_area=None, outfall=None, septic=False, how=None, ditch=False):
+    """雨水: 竪樋（なければ長辺の外壁に間隔 DOWNSPOUT_SPACING で仮定）から外周の雨水管で放流先へ。
+    ditch=True（TRIAL標準）: 外周管でまとめず、竪樋ごとに雨水桝を経て最寄りの側溝へ短く接続する（郡山八山田 機械-03）。"""
     rg = Ring(ring_of(plan, rules.RAIN_OFFSET))
     A = roof_area or plan.outline.area / 1e6
     how = how or "屋根伏図の竪樋"
@@ -372,6 +374,18 @@ def rain(R, plan, downspouts=None, roof_area=None, outfall=None, septic=False, h
                 downspouts.append((q.x, q.y))
     w = A / len(downspouts)                     # 竪樋1本あたりの屋根面積 [m2]
     site = getattr(plan, "site", None) or {}
+    if ditch:
+        segs = []
+        for p in downspouts:
+            q = rg.pt(rg.proj(p))
+            segs.append((tuple(p), q, "RD 100A"))
+            R.sources.setdefault((round(p[0]), round(p[1])), []).append("竪樋")
+            R.sources.setdefault((round(q[0]), round(q[1])), []).append("雨水桝（泥だめ150以上）→ 側溝へ接続")
+            R.routes.setdefault("RD", []).append(Route("RD", q, [], [segs[-1]]))
+        R.warnings.append(f"雨水は{how}（{len(downspouts)} 本、1本あたり屋根 {w:.0f}m²）から、竪樋ごとに雨水桝を経て最寄りの側溝へ"
+                          "短く接続しました（TRIAL標準。外周の雨水管でまとめない。郡山八山田 機械-03「側溝へ接続」）。"
+                          "側溝・集水桝の位置は外構図で確認し、寒冷地では樋に電熱ヒーターを設けてください。")
+        return
     if outfall is None:
         # 浄化槽の位置は雨水の放流先にしない（雨水を浄化槽に入れない）
         outfall = site.get("rain") or (None if septic else site.get("sewer"))
