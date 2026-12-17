@@ -94,6 +94,8 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
     floor = floor or (cond.floors[0] if cond.floors else FloorInfo())
     if getattr(floor, "fire_layers", None) and not load_kw.get("fire_layers"):
         load_kw = dict(load_kw, fire_layers=list(floor.fire_layers))
+    if getattr(floor, "wall_layers", None) and not load_kw.get("wall_layers"):
+        load_kw = dict(load_kw, wall_layers=list(floor.wall_layers))
     plan = io_input.load(path, **load_kw)
     off = getattr(floor, "offset", None)
     if off:

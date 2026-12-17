@@ -112,11 +112,18 @@ def _drop_islands(walls, link=300.0, keep_ratio=0.02):
     return [w for w in walls if k.contains(w)]
 
 
+def _is_panel_label(t: str) -> bool:
+    """分電盤・動力盤の記号（例: Ｌｰ店舗2, Ｍｰ精肉, Ｐ1売場ｴｱｺﾝ）。室名ではない（郡山八山田 A-101）"""
+    return bool(re.match(r"[ＬＭＰLMP][0-9０-９]*\s*[ｰ\-－‐ー]|[ＰP][0-9０-９]+", t.strip()))
+
+
 def _is_name(t: str) -> bool:
     """室名になり得る文字列か（寸法値・記号・英数字の羅列を除く）"""
     if re.fullmatch(r"[\d.,]+\s*(坪|ｍ\^u2|m\^u2|㎡|m2|ｍ2)", t.strip()):   # 面積の表記（例: 3.3坪）
         return False
     if re.search(r"(防火|防煙)区画|区画壁|延焼|境界線", t):     # 区画・境界の注記は室名ではない
+        return False
+    if _is_panel_label(t):
         return False
     return bool(re.search(r"[\u3040-\u30ff\u4e00-\u9fff]", t)) and len(t) <= 15
 
@@ -429,7 +436,8 @@ def detect_rooms(plan: Plan, wall_half: float = 60.0, gap_close: float = 150.0,
         inside_xy = sorted([tx for tx in plan.texts if r.poly.contains(Point(tx.x, tx.y))
                             and _norm_label(tx.text) not in signs],
                            key=lambda tx: (tx.x - cpt.x) ** 2 + (tx.y - cpt.y) ** 2)
-        known = [(tx.text, classify_use(tx.text)) for tx in inside_xy if classify_use(tx.text) != "unknown"]
+        known = [(tx.text, classify_use(tx.text)) for tx in inside_xy
+                 if classify_use(tx.text) != "unknown" and not _is_panel_label(tx.text)]
         # 「PS仮配置」等の注記: シャフト類の名前は小さい室（≦20m2）にだけ付ける
         known = [(t, u) for t, u in known if not (u in ("ps", "ds", "eps") and r.area_m2 > 20)]
         inside = [t for t in inside if not (classify_use(t) in ("ps", "ds", "eps") and r.area_m2 > 20)]

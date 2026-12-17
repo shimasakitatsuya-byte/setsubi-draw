@@ -50,6 +50,9 @@ class FloorInfo:
     gondola_layers: list = field(default_factory=list)
     # 防火区画線のレイヤ（JWW "G-L"）: レイヤ名のない図面で「防火区画」の文字が載る層（草津矢橋 A-10: 1-7）
     fire_layers: list = field(default_factory=list)
+    # 壁として読むレイヤ（JWW "G-L"。":solid" で点線種も壁、":ortho" で水平・垂直線だけ）。CLI の --wall-layers より後
+    #   郡山八山田 A-101: 外壁の一部が寸法線(1-1)・AW(7-4)・構造(1-2)に、プレハブ冷蔵庫が点線種(2-1)で描かれている
+    wall_layers: list = field(default_factory=list)
     # 冷ケース（ショーケース）の排水: ピット掘込図（JWW）とその排水点の層・円の半径
     #   例 {"path": "A-22.jww", "layer": "3-1", "radius": 100}（排水点は小円。平面図と共通の文字で位置合わせ）
     case_drain: dict = field(default_factory=dict)
