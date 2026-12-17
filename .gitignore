@@ -2,3 +2,16 @@ __pycache__/
 *.pyc
 out/
 out_*/
+# 作業中にできる一時ファイル・出力・環境
+.venv/
+venv/
+env/
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+*.bundle
+*.zip
+*.log
+.DS_Store
+Thumbs.db
