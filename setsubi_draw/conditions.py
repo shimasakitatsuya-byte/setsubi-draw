@@ -86,6 +86,8 @@ class BuildingConditions:
     #   {"path": "惣菜.pdf", "page": 5, "scale": 50, "room": "惣菜作業室"}  page省略時は自動検出
     kitchen_sheets: list = field(default_factory=list)
     vent_table: str = ""               # 換気設備機器表（JWW）: 室ごとの換気扇・給気ファンの風量（計算値より優先）
+    # 平面詳細図・機器表など（JWW）: 「ＧＴ」「グリストラップ」の記載があれば GT を図面どおり室内型にする
+    detail_plans: list = field(default_factory=list)
     gt_indoor: bool = False            # GTを作業室ごとの室内型にする（平面詳細図に室内の「ＧＴ」の記載がある等。草津矢橋 A-11,12）
     renovation: bool = False           # 既存建物の改修（伊勢崎 2026-12-17: 屋外排水を新設しにくいので GT は作業室ごとの室内型。機器表 GT-1〜3 室内）
     cold_region: bool = False          # 寒冷地（給水の地下型水抜栓・凍結深度・SP不凍液の注記）

@@ -404,7 +404,8 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
         # 作業室ごとの室内型（最終の排水器具から3m以内。北見の設計図、2026-12-16 ユーザー決定）
         # 既存建物の改修も室内型（屋外の排水管・桝を新設しにくい。伊勢崎の機器表 GT-1〜3 室内、2026-12-17）
         gt_out = rules.GT_MODE == "outdoor" and buried and not getattr(cond, "cold_region", False) \
-            and not getattr(cond, "renovation", False) and not getattr(cond, "gt_indoor", False)
+            and not getattr(cond, "renovation", False) and not getattr(cond, "gt_indoor", False) \
+            and not (sysk == "D" and _gt_in_drawings(cond, plan, food_ids, R))
         if sysk == "D" and food_ids and not gt_out:
             ts = _grease_traps(ts)
         if sysk == "D" and buried:
@@ -574,6 +575,38 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
         for w in d.warnings:
             R.warnings.append(f"[{d.room.name or '室' + str(d.room.id)}] {w}")
     return R
+
+
+_GT_PAT = re.compile(r"^(ＧＴ|GT)(-?\d+)?$|グリストラップ|グリーストラップ|グリース阻集器")
+
+
+def _gt_in_drawings(cond, plan, food_ids, R) -> bool:
+    """図面に GT の記載があるか（2026-12-17 ユーザー決定: 図面の記載を「温暖地は屋外1台」の標準より優先）。
+
+    平面図では作業室の中（＋1.5m）の「ＧＴ」等の文字、平面詳細図・機器表（cond.detail_plans）では文字があれば室内型とする。
+    """
+    import unicodedata
+    hit = []
+    rooms = [r for r in plan.rooms if r.id in food_ids]
+    for t in list(plan.texts) + list(getattr(plan, "other_texts", [])):
+        if _GT_PAT.search(unicodedata.normalize("NFKC", t.text.strip())) and \
+                any(r.poly.buffer(1500).contains(Point(t.x, t.y)) for r in rooms):
+            hit.append("平面図")
+            break
+    for p in getattr(cond, "detail_plans", None) or []:
+        try:
+            from . import jww_reader as jr
+            d = jr.read(p)
+            if any(e.kind == "text" and _GT_PAT.search(unicodedata.normalize("NFKC", e.text.strip()))
+                   for e in jr.explode(d)):
+                hit.append(p.split("/")[-1])
+        except Exception:
+            continue
+    if hit and not getattr(R, "_gt_note", False):
+        R._gt_note = True
+        R.warnings.append("GT は図面の記載（" + "・".join(hit) + "）に従い作業室ごとの室内型としました"
+                          "（2026-12-17 決定: 図面の記載を「温暖地は屋外1台」の標準より優先）。")
+    return bool(hit)
 
 
 def _add_kitchen(R, plan, ksh, terms, opt):
