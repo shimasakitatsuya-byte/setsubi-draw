@@ -327,6 +327,7 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
                             and any(rules.FIXTURES[f.kind][5] for f in d.room.fixtures)})
         R.warnings.append("給湯は局所式（各室に電気温水器・瞬間湯沸器）とし、中央式の給湯配管は作図していません。"
                           "対象室: " + "・".join(hot_rooms))
+        R.local_heaters = hot_rooms     # 材料拾い表に電気温水器を各室1台で計上（台数・容量は平面詳細図・厨房機器表で確認）
     ev = [r for r in plan.rooms if r.use in ("eave", "void")]
     if ev and judg["SP"].required:
         R.warnings.append("SPヘッドを設けない部分: " + "・".join(sorted({f"{r.name}" for r in ev})) +
@@ -559,11 +560,37 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
             base = ps_xy or (plan.outline.centroid.x, plan.outline.centroid.y)
             p = plan.outline.exterior.interpolate(plan.outline.exterior.project(Point(base)))
             R.warnings.append("屋外機位置は外壁上に仮置きです。入力画面で屋外機の位置を指定できます。")
-        R.sources.setdefault((p.x, p.y), []).append("屋外機")
-        parent, cells = tree("R", (p.x, p.y), terms["R"], root_is_outside=not plan.outline.contains(p))
-        load = router.accumulate(parent, cells, terms["R"])
-        R.routes["R"] = [Route("R", (p.x, p.y), terms["R"],
-                               router.segments(grid, parent, lambda c: "R " + sizing.refrigerant_size(load.get(c, 0))))]
+        # 室内機の合計が屋外機1台の上限（rules.OUTDOOR_UNIT_MAX_KW）を超えるときは系統を分ける。
+        # 室内機を外壁への最寄り点の位置（外周に沿った距離）の順に並べ、上限までずつまとめて、
+        # 各系統の屋外機をその室内機群に最も近い外壁上に置く（郡山八山田: 室内機計812kWを屋外機1台から
+        # 樹状に配管していた。メーカーの容量・配管長の許容を超えるため）。
+        total_kw = sum(t.load for t in terms["R"])
+        if cond.outdoor_unit_xy or total_kw <= rules.OUTDOOR_UNIT_MAX_KW:
+            groups_r = [(p, terms["R"])]
+        else:
+            ext = plan.outline.exterior
+            order = sorted(terms["R"], key=lambda t: ext.project(Point(t.x, t.y)))
+            groups_r, cur, kw = [], [], 0.0
+            for t in order:
+                if cur and kw + t.load > rules.OUTDOOR_UNIT_MAX_KW:
+                    groups_r.append(cur); cur, kw = [], 0.0
+                cur.append(t); kw += t.load
+            if cur:
+                groups_r.append(cur)
+            groups_r = [(ext.interpolate(ext.project(Point(sum(t.x for t in g) / len(g), sum(t.y for t in g) / len(g)))), g)
+                        for g in groups_r]
+            R.warnings[-1:] = [w for w in R.warnings[-1:] if not w.startswith("屋外機位置は外壁上に仮置き")]
+            R.warnings.append(f"冷媒: 室内機の合計 {total_kw:.0f}kW を屋外機1台 {rules.OUTDOOR_UNIT_MAX_KW:.0f}kW 以下の"
+                              f" {len(groups_r)} 系統に分け、各系統の屋外機を室内機群に最も近い外壁上に仮置きしました"
+                              "（屋外機置場・犬走り・屋上の位置は空調設計で決める。冷媒配管長・高低差はメーカーの許容内を確認）。")
+        R.routes["R"] = []
+        for q, ts_r in groups_r:
+            R.sources.setdefault((q.x, q.y), []).append("屋外機")
+            parent, cells = tree("R", (q.x, q.y), ts_r, root_is_outside=not plan.outline.contains(q))
+            load = router.accumulate(parent, cells, ts_r)
+            R.routes["R"].append(Route("R", (q.x, q.y), ts_r,
+                                       router.segments(grid, parent,
+                                                       lambda c, load=load: "R " + sizing.refrigerant_size(load.get(c, 0)))))
 
     if terms.get("V") and getattr(cond, "vent", "pipe") == "auto":
         R.warnings.append(f"通気方式: {getattr(cond, '_vent_why', '')}としました。")
@@ -912,7 +939,7 @@ def _cold_notes(R, designs, cond):
                           "凍結防止ヒーターとします（所轄消防と協議）。")
     fr = getattr(cond, "frost_depth", 0.0)
     R.warnings.append("寒冷地: 給水・排水の屋外埋設管は凍結深度"
-                      + (f" {fr:.2f}m" if fr else "") + " 以深とし、外壁貫通部・暖房のない室を通る給水管は"
+                      + (f" {fr:.2f}m" if fr else "（建物条件に未入力。所轄の水道事業者・建築指導課の値を確認）") + " 以深とし、外壁貫通部・暖房のない室を通る給水管は"
                       "保温＋凍結防止ヒーター、器具の給水には水抜栓を設けます。屋外の換気口・ファンは防雪フード付き。通気管の大気開口部は霜で閉塞しないよう管径を1サイズ上げる（75A以上）か屋内に通気弁を設けます（寒冷地の通気管末端の凍結閉塞対策）。")
 
 
