@@ -17,7 +17,8 @@ def main(argv=None):
     ap.add_argument("inputs", nargs="*", help="各階の平面図 (.dxf / ベクター .pdf)。下の階から順に指定")
     ap.add_argument("-c", "--conditions", help="建物条件JSON（入力画面で保存したもの）")
     ap.add_argument("-o", "--out", default="out", help="出力フォルダ")
-    ap.add_argument("--scale", type=float, default=100, help="PDFの縮尺分母（1/100 → 100）")
+    ap.add_argument("--scale", type=lambda v: v if v == "auto" else float(v), default=100,
+                    help="PDFの縮尺分母（1/100 → 100）。auto なら寸法文字から推定")
     ap.add_argument("--wall-layers", nargs="*", help="壁として扱うDXFレイヤ名")
     ap.add_argument("--use", help="消防法施行令別表第一の項（例: 15=事務所, 4=物販, 5ロ=共同住宅）")
     ap.add_argument("--area", type=float, help="延べ面積 [m2]")

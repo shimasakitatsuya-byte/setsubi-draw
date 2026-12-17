@@ -118,9 +118,63 @@ def _color_key(d):
     return tuple(round(v, 2) for v in (d.get("color") or ()))
 
 
-def load_pdf(path: str, scale: float = 100.0, page: int = 0, min_width: float = 0.0,
+STD_SCALES = (20, 30, 50, 100, 150, 200, 250, 300, 400, 500, 600, 800, 1000, 1200, 1500)
+
+
+def guess_pdf_scale(path: str, page: int = 0, min_votes: int = 5):
+    """PDF の寸法文字（数字）とその下の寸法線の長さから縮尺の分母を推定する。
+
+    伊勢崎（2026-12-17）: 縮尺の記載がない A3 の平面計画図を 1/400 と仮定したら実は 1/600 で、
+    室の大きさ・配管長が 2/3 になっていた。数字 v[mm] と、その数字の真下（文字高の 0〜2.5 倍）にある
+    水平線の長さ L[pt] から v / (L×25.4/72) を求め、標準縮尺に 5% 以内で合うものの多数決をとる。
+    返り値 (縮尺 or None, 票数, 総票数)。
+    """
+    import pymupdf
+    from collections import Counter
+    pg = pymupdf.open(path)[page]
+    segs = []
+    for d in pg.get_drawings():
+        for it in d["items"]:
+            if it[0] == "l":
+                a, b = it[1], it[2]
+                if abs(a.y - b.y) < 0.3 and abs(a.x - b.x) > 3:
+                    segs.append((min(a.x, b.x), max(a.x, b.x), (a.y + b.y) / 2))
+    segs.sort(key=lambda s: s[2])
+    import bisect
+    ys = [s[2] for s in segs]
+    votes = Counter(); total = 0
+    for w in pg.get_text("words"):
+        t = w[4].replace(",", "").replace("，", "")
+        if not t.isdigit() or not (300 <= int(t) <= 100000):
+            continue
+        x0, y0, x1, y1 = w[:4]
+        h = y1 - y0; cx = (x0 + x1) / 2
+        if h <= 0 or (x1 - x0) < h:          # 縦書き（回転した寸法）は使わない
+            continue
+        lo = bisect.bisect_left(ys, y1 - 0.2 * h); hi = bisect.bisect_right(ys, y1 + 2.5 * h)
+        best = None
+        for sx0, sx1, sy in segs[lo:hi]:
+            if sx0 <= cx <= sx1 and sx1 - sx0 > (x1 - x0):
+                if best is None or sy < best[2]:
+                    best = (sx0, sx1, sy)
+        if not best:
+            continue
+        total += 1
+        sc = int(t) / ((best[1] - best[0]) * 25.4 / 72)
+        for s in STD_SCALES:
+            if abs(sc / s - 1) < 0.05:
+                votes[s] += 1
+                break
+    if not votes:
+        return None, 0, total
+    s, n = votes.most_common(1)[0]
+    return (s if n >= min_votes else None), n, total
+
+
+
+def load_pdf(path: str, scale: float | str = 100.0, page: int = 0, min_width: float = 0.0,
              wall_color: tuple | None = None, wall_min_width: float | None = None) -> Plan:
-    """ベクターPDFを読み込む。scale=縮尺の分母（1/100なら100）。
+    """ベクターPDFを読み込む。scale=縮尺の分母（1/100なら100）。"auto" なら寸法文字から推定（guess_pdf_scale）。
 
     - ページの回転を反映して、図面の見た目どおりの向きで取り込む
     - 線の色で分類する: 黒=壁・柱（既定）、赤=防火区画、緑=防煙区画、その他=背景（家具・什器等）
@@ -132,6 +186,11 @@ def load_pdf(path: str, scale: float = 100.0, page: int = 0, min_width: float = 
     from shapely.ops import unary_union
     from shapely.strtree import STRtree
 
+    if scale in ("auto", None, 0):
+        g, n, tot = guess_pdf_scale(path, page)
+        if not g:
+            raise ValueError("PDFの縮尺を寸法文字から推定できませんでした。scale を指定してください。")
+        scale = float(g)
     doc = pymupdf.open(path)
     pg = doc[page]
     pt2mm = 25.4 / 72.0 * scale
