@@ -52,7 +52,13 @@ def _sp_rule(c, key):
             v = r[key]
             if isinstance(v, str):
                 v = tuple(x.strip() for x in re.split(r"[,、\s]+", v) if x.strip())
-            return tuple(v) if isinstance(v, (list, tuple)) else v
+            v = tuple(v) if isinstance(v, (list, tuple)) else v
+            if key == "scope_uses" and isinstance(v, tuple) and "shop" not in v \
+                    and re.search(r"売場[^。]*(スプリンクラ|ＳＰ|SP)", r.get("basis", "")):
+                # 根拠に「売場内天井設備の優先は①スプリンクラー」等とあれば売場もヘッドの設置範囲（草津矢橋の答え合わせ:
+                # 売場を外したため 139 個 ⇔ 竣工図 約490 個。売場・通路を加えて 480 個）★
+                v = v + tuple(u for u in ("shop", "corridor") if u not in v)
+            return v
     return None
 
 
