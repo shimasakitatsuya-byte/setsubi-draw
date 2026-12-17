@@ -354,7 +354,9 @@ def merge_split_names(texts, line_gap=1500.0, side_gap=3500.0):
         if i in used:
             continue
         ta = unicodedata.normalize("NFKC", a.text)
-        if len(ta) > 8 or re.search(r"[0-9=:]", ta) or _NAME_TAIL.match(ta) \
+        # 英字だけの短い文字（AW・SD・WD 等の建具記号）は室名の頭にしない
+        # （草津矢橋: 「鮮魚」/「作業室」の間にあった建具記号 AW が「作業室」と結合し「AW作業室」になっていた）
+        if len(ta) > 8 or re.search(r"[0-9=:]", ta) or _NAME_TAIL.match(ta) or re.fullmatch(r"[A-Za-z]{1,4}", ta) \
                 or re.search(r"区画|天井|段差|壁|積|なし|あり|仕上|参照", ta):
             out.append(a)
             continue

@@ -490,7 +490,28 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
         elif sysk == "CW" and tank_room is None and cond.floors_above == 1 and cond.floors_below == 0:
             # 平屋で受水槽なし: 水道本管から量水器を経て直結給水。屋外（量水器側）から最寄りの外壁で引き込む
             site = getattr(plan, "site", None) or {}
-            if site.get("meter"):
+            # 屋外の受水槽（平面図の建物外に「受水槽」の文字。草津矢橋: 東側の屋外機置場に受水槽・加圧給水ポンプ）
+            tank_out = None
+            if plan.outline is not None:
+                for t in plan.texts + getattr(plan, "other_texts", []):
+                    if "受水槽" in t.text and not plan.outline.contains(Point(t.x, t.y)) \
+                            and plan.outline.distance(Point(t.x, t.y)) < 20000:
+                        tank_out = (t.x, t.y)
+                        break
+            if tank_out is not None:
+                from . import outdoor
+                tgroups = _by_compartment(plan, ts)
+                L = 0.0
+                for tg in tgroups:
+                    entry = _outfall_clear(plan, tg)
+                    L += outdoor.water_entry(R, plan, tank_out, entry, cold=getattr(cond, "cold_region", False),
+                                             frost_depth=getattr(cond, "frost_depth", 0.0),
+                                             label="受水槽・加圧給水ポンプ（屋外）")
+                    _route_pipe(sysk, entry, tg, True, "給水引込み（外壁）")
+                R.warnings.append(f"給水は屋外の受水槽（加圧給水ポンプ）を起点に、建物の外周を地中（埋設、延長 約{L:.0f}m）で回し、"
+                                  + (f"防火区画ごと（{len(tgroups)} か所）に" if len(tgroups) > 1 else "")
+                                  + "器具群に近い外壁から引き込みました。量水器から受水槽までは配置図で確認してください。")
+            elif site.get("meter"):
                 # 量水器から建物外周を地中で回し、器具群に近い外壁で引き込む（売場の天井・防火区画を通さない）
                 from . import outdoor
                 # 防火区画ごとに器具をまとめ、区画ごとに外壁から引き込む（区画を屋内で貫通しない）

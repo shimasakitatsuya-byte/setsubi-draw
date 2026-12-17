@@ -389,7 +389,7 @@ def rain(R, plan, downspouts=None, roof_area=None, outfall=None, septic=False, h
                       "（放流先・降雨強度は所管の下水道・道路管理者で確認）。")
 
 
-def water_entry(R, plan, meter_xy, entry_xy, cold=False, frost_depth=0.0):
+def water_entry(R, plan, meter_xy, entry_xy, cold=False, frost_depth=0.0, label="量水器（配置図）"):
     """給水引込み: 量水器から建物外周を地中で回し、器具群に近い引込み位置（entry_xy, 外壁上）まで。"""
     rg = Ring(ring_of(plan, rules.PERIM_OFFSET + 0.4))
     sm, se = rg.proj(meter_xy), rg.proj(entry_xy)
@@ -398,7 +398,7 @@ def water_entry(R, plan, meter_xy, entry_xy, cold=False, frost_depth=0.0):
     lab = f"CW 50A 埋設 GL-{frost_depth + 0.1:.1f}m以深" if frost_depth else "CW 50A 埋設"
     segs = [(p, q, lab) for p, q in zip(pts[:-1], pts[1:]) if math.dist(p, q) > 1]
     R.routes.setdefault("CW", []).append(Route("CW", tuple(meter_xy), [], segs))
-    R.sources.setdefault((round(meter_xy[0]), round(meter_xy[1])), []).append("量水器（配置図）")
+    R.sources.setdefault((round(meter_xy[0]), round(meter_xy[1])), []).append(label)
     if cold:
         R.sources.setdefault((round(entry_xy[0]) + 1, round(entry_xy[1]) + 1), []).append("地下型水抜栓（凍結防止）")
     return d / 1000
