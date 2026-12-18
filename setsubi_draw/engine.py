@@ -112,6 +112,9 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
     for pl in getattr(floor, "fire_polylines", None) or []:
         pts = [(float(x) + (off[0] if off else 0), float(y) + (off[1] if off else 0)) for x, y in pl]
         plan.fire_lines.extend(_LS([a, b]) for a, b in zip(pts[:-1], pts[1:]))
+    for pl in getattr(floor, "wall_polylines", None) or []:
+        pts = [(float(x) + (off[0] if off else 0), float(y) + (off[1] if off else 0)) for x, y in pl]
+        plan.walls.extend(_LS([a, b]) for a, b in zip(pts[:-1], pts[1:]))
     plan.gondola_lines = []
     if getattr(floor, "gondola_layers", None) and path.lower().endswith(".jww"):
         from . import jww_reader as jr
@@ -188,7 +191,7 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
         from . import site_reader
         try:
             pt = [(t.text, (t.x, t.y)) for t in list(plan.texts) + list(getattr(plan, "other_texts", []))]
-            plan.site = site_reader.read(cond.site_plan, pt)
+            plan.site = site_reader.read(cond.site_plan, pt, getattr(cond, "site_offset", None))
             finish_notes.append(plan.site["note"])
             if plan.site.get("septic") and not cond.septic:
                 cond.septic = True
@@ -451,7 +454,12 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
                 else:
                     cl = _cluster(ts, rules.PERIM_CLUSTER * 1000)
                 groups = [(_outfall_clear(plan, g, sleeves=getattr(cond, "beam_sleeves", None)), g, True) for g in cl]
-                if getattr(cond, "beam_sleeves", None):
+                if getattr(cond, "beam_sleeves", None) and getattr(cond, "beam_sleeves_proposed", False):
+                    # 構造図に孔の指定がなく「梁貫通位置・径・箇所数は設備図による」（宮若宮田 S-01）→ 設備側から孔を提案する
+                    R.warnings.append(f"床下の排水は、設備側で提案した基礎梁の貫通孔（{len(cond.beam_sleeves)} か所）から外へ出しました"
+                                      "（構造図に孔の指定がなく「梁貫通位置・径・箇所数は設備図による」。孔径は梁成の1/3以下・柱面から梁成以上離す"
+                                      "・既製補強材。位置と径は構造設計者の承認が必要）。")
+                elif getattr(cond, "beam_sleeves", None):
                     R.warnings.append(f"床下の排水は、構造図で指定された基礎梁の貫通孔（{len(cond.beam_sleeves)} か所）のうち器具群に近いものから"
                                       "外へ出しました（構造特記: 特記以外の梁貫通孔は設けない）。孔の径（φ50〜150）が排水管径＋保温・勾配の"
                                       "余裕に足りるかを確認してください。")
@@ -676,14 +684,32 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
             groups_r = [(_ac_wall_point(plan, Point(sum(t.x for t in g) / len(g), sum(t.y for t in g) / len(g))), g)
                         for g in gl]
             R.warnings[-1:] = [w for w in R.warnings[-1:] if not w.startswith("屋外機位置は外壁上に仮置き")]
+            yard = getattr(cond, "outdoor_yard", None)
+            if yard and len(yard) >= 2:
+                # 図面で屋外機置場が決まっている（宮若宮田 土地利用計画: 「住宅に近いためポーチ上に冷設・室外機を置いています」）
+                # → 置場の線上に、室内機群の位置の順に等間隔で並べる（正面を避ける決まりより図面を優先）
+                yl = LineString([tuple(map(float, q)) for q in yard])
+                cen = lambda g: Point(sum(t.x for t in g) / len(g), sum(t.y for t in g) / len(g))
+                # 置場へ寄せるのは売場の系統と、置場が最寄りの外壁と大差ない（1.5倍以内）系統。
+                # 奥の作業室・事務所まで置場から引き回さない（配管長の許容・施工性。作業室は後方の外壁）
+                shop_ids = {r.id for r in plan.rooms if r.use == "shop"}
+                to_yard = lambda g, wp: (g[0].room_id in shop_ids) or yl.distance(cen(g)) <= 1.5 * wp.distance(cen(g)) + 3000
+                wall_pts = {id(g): q for q, g in groups_r}
+                gs = sorted([g for g in gl if to_yard(g, wall_pts[id(g)])], key=lambda g: yl.project(cen(g)))
+                rest = [(wall_pts[id(g)], g) for g in gl if not to_yard(g, wall_pts[id(g)])]
+                n = len(gs)
+                groups_r = [(yl.interpolate(yl.length * (i + 0.5) / n), g) for i, g in enumerate(gs)] + rest
+                R.warnings.append(f"屋外機 {n} 台は図面の屋外機置場（{getattr(cond, 'outdoor_yard_note', '') or '建物条件 outdoor_yard'}）に"
+                                  f"並べました（{yl.length / 1000:.0f}m に {n} 台、間隔 {yl.length / max(n, 1) / 1000:.1f}m）。"
+                                  + (f"置場から遠い作業室・事務所等の {len(rest)} 台は、その室に最も近い外壁に置きました（客用出入口側は避ける）。" if rest else ""))
             if store_pkg:
                 R.warnings.append(f"冷媒: 物販店舗のため室ごとの空冷パッケージ（本工事）とし、屋外機 {len(groups_r)} 台を室内機に最も近い外壁上に"
                                   "仮置きしました（客用出入口・風除室のある正面の外壁には置かない。ドリームホープ館 機械-04 PAC-1〜9：売場 25kW 同時ツイン、"
                                   "寿司作業室・生ごみ庫はルームエアコン、惣菜作業室は厨房用エアコン）。")
                 R.ac_package_main = True
             else:
-                R.warnings.append(f"冷媒: TRIAL標準により室ごとの空冷パッケージとし、屋外機 {len(groups_r)} 台を室内機に最も近い外壁上に仮置きしました"
-                                  "（客用出入口・風除室のある正面の外壁には置かない）。"
+                R.warnings.append(f"冷媒: TRIAL標準により室ごとの空冷パッケージとし、屋外機 {len(groups_r)} 台を"
+                                  + ("室内機に最も近い外壁上に仮置きしました（客用出入口・風除室のある正面の外壁には置かない）。" if not yard else "図面の屋外機置場に置きました。")
                                   + owner_std.AC_NOTE + (owner_std.AC_NOTE_COLD if getattr(cond, "cold_region", False) else ""))
             R.ac_package = True
         elif cond.outdoor_unit_xy or total_kw <= rules.OUTDOOR_UNIT_MAX_KW:
@@ -707,11 +733,15 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
         R.routes["R"] = []
         for q, ts_r in groups_r:
             R.sources.setdefault((q.x, q.y), []).append("屋外機")
-            parent, cells = tree("R", (q.x, q.y), ts_r, root_is_outside=not plan.outline.contains(q))
+            # 屋外機置場が外壁から離れている（ポーチ上など）: 最寄りの外壁で建物へ入れ、置場から外壁までは屋外の直線
+            ext_ = plan.outline.exterior
+            qw = q if plan.outline.contains(q) or ext_.distance(q) < 600 else ext_.interpolate(ext_.project(q))
+            parent, cells = tree("R", (qw.x, qw.y), ts_r, root_is_outside=not plan.outline.contains(qw))
             load = router.accumulate(parent, cells, ts_r)
-            R.routes["R"].append(Route("R", (q.x, q.y), ts_r,
-                                       router.segments(grid, parent,
-                                                       lambda c, load=load: "R " + sizing.refrigerant_size(load.get(c, 0)))))
+            segs_r = router.segments(grid, parent, lambda c, load=load: "R " + sizing.refrigerant_size(load.get(c, 0)))
+            if qw is not q:
+                segs_r.append(((q.x, q.y), (qw.x, qw.y), "R " + sizing.refrigerant_size(sum(t.load for t in ts_r))))
+            R.routes["R"].append(Route("R", (q.x, q.y), ts_r, segs_r))
 
     if terms.get("V") and getattr(cond, "vent", "pipe") == "auto":
         R.warnings.append(f"通気方式: {getattr(cond, '_vent_why', '')}としました。")
