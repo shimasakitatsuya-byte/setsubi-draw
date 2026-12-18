@@ -93,6 +93,9 @@ def read(path: str, plan_texts) -> dict:
     out["rain"] = pick(r"公設雨水桝|公共雨水桝")
     out["meter"] = pick(r"量水器")
     out["main"] = pick(r"給水本管|水道本管")
+    # 屋外の受水槽・井戸（ドリームホープ館 A-11: 井戸新規掘削＋ろ過器・滅菌装置・受水槽・給水P の水質浄化システム）
+    out["tank"] = pick(r"^受水槽$|受水槽基礎")
+    out["well"] = pick(r"井戸")
     # 量水器の文字は引出線の先にあることが多い → 給水管（レイヤ名に KYUUSUI/給水）の端点のうち文字に最も近いもの
     wl = [(e.data[0], e.data[1], e.data[2], e.data[3]) for e in ents if e.kind == "line"
           and re.search(r"KYUUSUI|給水", doc.layer_names.get((getattr(e, "topgroup", e.group), e.layer), "") or "")]
@@ -127,7 +130,7 @@ def read(path: str, plan_texts) -> dict:
         if sp:
             out["sewer"], out["septic"] = sp, True
     out["note"] = (f"配置図を平面図に{how}重ねました（共通の文字 {n} 個で位置合わせ）: "
-                   + "・".join(k for k, v in (("浄化槽" if out.get("septic") else "公設汚水桝", out["sewer"]), ("量水器", out["meter"]), ("公設雨水桝", out["rain"])) if v)
+                   + "・".join(k for k, v in (("浄化槽" if out.get("septic") else "公設汚水桝", out["sewer"]), ("量水器", out["meter"]), ("公設雨水桝", out["rain"]), ("受水槽", out.get("tank")), ("井戸", out.get("well"))) if v)
                    + (f"、道路境界線 {len(out['roads'])} 箇所" if out.get("roads") else "")
                    + (f"、公設汚水桝の管底 {out['sewer_depth']:.2f}m（桝リスト）" if out["sewer_depth"] else "")
                    + ("。公設汚水桝の記載がないため、建物に最も近い既設の汚水マンホール・桝（「汚」）を接続先と仮定"
