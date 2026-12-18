@@ -466,6 +466,10 @@ def design_rooms(plan: Plan, opt: Options):
         if need_est:
             room.fixtures = room.fixtures + [f for f in _estimate_fixtures(room)
                                              if not (f.kind == "lav" and any(g.kind == "lav" for g in room.fixtures))]
+            if room.fixtures:
+                d.warnings.append("衛生器具が図面から読めないため、室の大きさから推定しました（" +
+                                  "・".join(sorted({rules.FIXTURES[f.kind][0] for f in room.fixtures})) +
+                                  f" 計{len(room.fixtures)}台）。器具配置を確認してください。")
         if opt.store_rules and not room.fixtures:
             # 物販店舗のバックヤード（ドリームホープ館 機械-09・12）: 休憩室は流し（流し台は建築工事、水栓・排水は本工事）、
             # 生ごみ庫はステンレスのバスケット桝 DT（床排水）と散水用の水栓。どちらも北側（バックヤード）の屋外桝へ出る
@@ -481,10 +485,6 @@ def design_rooms(plan: Plan, opt: Options):
             from .model import FixtureInsert
             c = room.poly.representative_point()
             room.fixtures = room.fixtures + [FixtureInsert("mop", c.x, c.y, "推定（客用トイレ男子の掃除流し SK。ドリームホープ館 器具表）")]
-            if room.fixtures:
-                d.warnings.append("衛生器具が図面から読めないため、室の大きさから推定しました（" +
-                                  "・".join(sorted({rules.FIXTURES[f.kind][0] for f in room.fixtures})) +
-                                  f" 計{len(room.fixtures)}台）。器具配置を確認してください。")
         if room.fixtures:
             far = None
             for f in room.fixtures:

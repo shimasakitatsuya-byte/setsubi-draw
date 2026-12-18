@@ -220,7 +220,8 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
     R.warnings += finish_notes
     for ksh in cond.kitchen_sheets:
         if ksh.get("level", floor.level) == floor.level:
-            _add_kitchen(R, plan, ksh, terms, opt)
+            for k2 in _split_kitchen_sheet(ksh):
+                _add_kitchen(R, plan, k2, terms, opt)
     grid = router.Grid(plan, res=res)
 
     def tree(system, root_xy, ts, root_is_outside=False):
@@ -513,11 +514,11 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
                     outdoor.drain(R, plan, [(a, w) for a, w, gr in outs if not gr],
                                   grease=[(a, w) for a, w, gr in outs if gr], sewer_depth=cond.sewer_depth or None, frost_depth=_frost_drain(cond), septic=getattr(cond, "septic", False) and not getattr(cond, "renovation", False),
                                   slope=getattr(cond, "outdoor_drain_slope", 0.0), existing=getattr(cond, "renovation", False),
-                                  trunk=_trunk(cond), extra=_site_extra(cond))
+                                  trunk=_trunk(cond), extra=_site_extra(cond), perim_min=_perim_min(cond))
                 else:
                     outdoor.drain(R, plan, [(a, w) for a, w, _ in outs], sewer_depth=cond.sewer_depth or None, frost_depth=_frost_drain(cond), septic=getattr(cond, "septic", False) and not getattr(cond, "renovation", False),
                                   slope=getattr(cond, "outdoor_drain_slope", 0.0), existing=getattr(cond, "renovation", False),
-                                  trunk=_trunk(cond), extra=_site_extra(cond))
+                                  trunk=_trunk(cond), extra=_site_extra(cond), perim_min=_perim_min(cond))
                 outdoor.rain(R, plan, downspouts=_downspouts(cond, plan), septic=getattr(cond, "septic", False),
                              how="建物条件で指定した竪樋・樋桝の位置" if getattr(cond, "downspouts", None) else getattr(plan, "downspout_how", None),
                              ditch=owner_std.is_trial(cond) or cond.fire_use == "4", cold=getattr(cond, "cold_region", False))
@@ -804,6 +805,32 @@ def _gt_in_drawings(cond, plan, food_ids, R) -> bool:
     return bool(hit)
 
 
+def _split_kitchen_sheet(ksh):
+    """複数室の JWW 厨房図を、室名の位置ごとの給排水図に分ける（同じ図に描かれた室はまとめて1回で位置合わせ）。
+    ドリームホープ館 機械-25〜28: 惣菜・寿司・鮮魚は1つの図、産直は別の図 → 1回の位置合わせでは産直が合わなかった。"""
+    path = ksh.get("path", "")
+    labels = [x for x in ksh.get("room", "").split(",") if x]
+    if len(labels) < 2 or not (path.lower().endswith(".jww") or open(path, "rb").read(8) == b"JwwData."):
+        return [ksh]
+    from . import kitchen_jww
+    cen = kitchen_jww.room_centers(path, labels)
+    if len(cen) < 2:
+        return [ksh]
+    groups = []
+    for lab in labels:
+        c = cen.get(lab)
+        if c is None:
+            continue
+        g = next((g for g in groups if math.dist(g["c"], c) < 150), None)
+        if g:
+            g["labs"].append(lab)
+        else:
+            groups.append({"c": c, "labs": [lab]})
+    if len(groups) < 2:
+        return [ksh]
+    return [dict(ksh, room=",".join(g["labs"]), _near=g["c"]) for g in groups]
+
+
 def _add_kitchen(R, plan, ksh, terms, opt):
     """厨房の給排水設備図を読み、平面図へ位置合わせして、接続点を末端として追加する。"""
     import pymupdf
@@ -814,7 +841,7 @@ def _add_kitchen(R, plan, ksh, terms, opt):
     if path.lower().endswith(".jww") or open(path, "rb").read(8) == b"JwwData.":
         # JWW の厨房図: 文字がそのまま読めるので注記と引出線から接続点を取る（kitchen_jww）
         from . import kitchen_jww
-        ks, segs, _box = kitchen_jww.read(path)
+        ks, segs, _box = kitchen_jww.read(path, near=ksh.get("_near"))
         page = 0
         scale = ksh.get("scale") or ks.scale
         k = 25.4 / 72.0 * scale
@@ -877,7 +904,13 @@ def _add_kitchen(R, plan, ksh, terms, opt):
         pl2 = [l for l in pl if zone.intersects(LineString(l))]
         if len(pl2) >= 4:
             pl = pl2
-    tf = align.align(part, pl, center, 15000 if center else 1e9)
+    _zone = None
+    _tg = [r.poly.buffer(300) for r in plan.rooms if labels and any(r.name.startswith(x) for x in labels)]
+    if _tg:
+        from shapely.ops import unary_union as _uu2
+        _zone = _uu2(_tg)
+    tf = align.align(part, pl, center, 15000 if center else 1e9,
+                     points=[(c.x * k, -c.y * k) for c in ks.connections], zone=_zone)
     if tf is None:
         R.warnings.append(f"厨房図 {path}: 平面図への位置合わせができませんでした。")
         return
@@ -891,6 +924,13 @@ def _add_kitchen(R, plan, ksh, terms, opt):
             R.warnings.append(f"厨房図 {path.split("/")[-1]}: 接続点 {len(ks.connections)} 個のうち {label} に入るのは "
                               f"{inside} 個だけで、位置合わせが合っていません。この厨房図は使わず、器具は室の大きさから推定します。")
             return
+    import os as _os
+    if _os.environ.get("KITCHEN_DEBUG"):
+        for c in ks.connections:
+            x, y = align.apply((c.x * k, -c.y * k), tf)
+            r_ = next((r.name for r in plan.rooms if r.poly.contains(Point(x, y))), None)
+            print("KC", c.kind, c.size, round(c.x), round(c.y), round(x), round(y), r_, c.text[:20])
+        print("TF", tf)
     for c in ks.connections:
         x, y = align.apply((c.x * k, -c.y * k), tf)
         rid = next((r.id for r in plan.rooms if r.poly.contains(Point(x, y))), None)
@@ -932,6 +972,12 @@ def _trunk(cond):
     """屋外排水を1本の幹線（総延長最小）でまとめるか: 浄化槽（原水ポンプ槽付きで深さの制約が緩い）か、
     基礎梁の孔が指定されているとき（孔を外周順につなぐ）。公設桝の深さが決まっている下水道放流は従来どおり最短の向き。"""
     return bool(getattr(cond, "beam_sleeves", None)) or (bool(getattr(cond, "septic", False)) and not cond.sewer_depth)
+
+
+def _perim_min(cond):
+    if cond.fire_use == "4" and (cond.total_area or 0) >= rules.PERIM_STORE_AREA:
+        return rules.PERIM_MIN_STORE
+    return None
 
 
 def _site_extra(cond):

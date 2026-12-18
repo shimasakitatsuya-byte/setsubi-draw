@@ -139,7 +139,7 @@ def _trunk_dirs(rg, sink, outlets, obstacles=None):
     return out
 
 
-def gravity_net(R, rg, sink, outlets, label_prefix="D", trunk=False, obstacles=None):
+def gravity_net(R, rg, sink, outlets, label_prefix="D", trunk=False, obstacles=None, min_size=None):
     """outlets = [(s, w)] を弧に沿って sink（位置 s）へ自然流下で集める。区間ごとに負荷を積み上げて管径を決める。
     trunk=True なら、出口ごとの最短の向きではなく、外周の管の総延長が最小になる向き（1本の幹線）で流す。
     戻り値: (区間リスト, 桝座標リスト, 最大延長[m])"""
@@ -162,7 +162,9 @@ def gravity_net(R, rg, sink, outlets, label_prefix="D", trunk=False, obstacles=N
                 fw_any = fwd
         if w <= 0:
             continue
-        size, slope = sizing.drain_size(w, rules.PERIM_MIN)
+        size, slope = sizing.drain_size(w, min_size or rules.PERIM_MIN)
+        if min_size and size == min_size:
+            slope = "1/100"      # 屋外の主管は 1/100（宅地内。答えの 150φ も 1/100）
         pts = rg.arc_pts(a % rg.L, b % rg.L, True)
         for p, q in zip(pts[:-1], pts[1:]):
             segs.append((p, q, f"{label_prefix} {size}A {slope}"))
@@ -173,7 +175,7 @@ def gravity_net(R, rg, sink, outlets, label_prefix="D", trunk=False, obstacles=N
 
 
 def drain(R, plan, outlets, grease=None, label="汚水・雑排水", sewer_depth=None, frost_depth=0.0, septic=False, slope=0.0,
-          existing=False, trunk=False, extra=None):
+          existing=False, trunk=False, extra=None, perim_min=None):
     """平屋の屋外排水。outlets / grease = [((x, y) 外壁の出口, 負荷DFU)]。
     grease（油脂を含む作業室の雑排水）は作業室の近くの屋外GTに集め、GTの出口を汚水系に合流させる。"""
     S = slope or rules.OUT_SLOPE          # 屋外汚水管の勾配（配置図の注記があればその値。郡山八山田 1.7/100）
@@ -298,7 +300,10 @@ def drain(R, plan, outlets, grease=None, label="汚水・雑排水", sewer_depth
         far = [(s, w) for s, w in pos if rg.fwd(s, sD)[1] > lmax]
     obst = [(t.x, t.y) for t in list(plan.texts) + list(getattr(plan, "other_texts", []))
             if any(k in t.text for k in ("隣地境界", "冷凍機置場", "室外機置場", "キュービクル"))]
-    g0, p0, mlen = gravity_net(R, rg, sD, near, trunk=trunk, obstacles=obst)
+    g0, p0, mlen = gravity_net(R, rg, sD, near, trunk=trunk, obstacles=obst, min_size=perim_min)
+    if perim_min and perim_min > rules.PERIM_MIN:
+        notes.append(f"屋外の汚水主管は {perim_min}A・勾配1/100 としました（物販店舗の大型の屋外主管。ドリームホープ館 機械-12 の桝1〜22 は全て150φ、"
+                     "小口径塩ビ桝200φ。負荷単位では100Aに収まっても、冷ケース・作業室の連続した排水と他棟の合流を見込む）。")
     if trunk and len(near) > 1:
         notes.append("屋外の排水は、出口（基礎梁の孔）を外周順につなぐ1本の幹線とし、出口のない区間には管を敷かない向きに流しました"
                      "（外周の管の総延長が最小。ドリームホープ館 機械-12 の桝1〜22）。桝は各出口・曲がり・管径の120倍以内に置きます。")
