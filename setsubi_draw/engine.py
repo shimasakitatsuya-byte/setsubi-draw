@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 from shapely.ops import unary_union
 from shapely.geometry import Point, LineString
 
+from . import owner_std
 from . import io_input, analyze, design, router, sizing, rules, requirements
 from .conditions import BuildingConditions, FloorInfo
 from .model import Plan, Route, Terminal
@@ -92,6 +93,10 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
               res: float = 200.0, **load_kw) -> Result:
     cond = cond or BuildingConditions()
     floor = floor or (cond.floors[0] if cond.floors else FloorInfo())
+    if getattr(floor, "fire_layers", None) and not load_kw.get("fire_layers"):
+        load_kw = dict(load_kw, fire_layers=list(floor.fire_layers))
+    if getattr(floor, "wall_layers", None) and not load_kw.get("wall_layers"):
+        load_kw = dict(load_kw, wall_layers=list(floor.wall_layers))
     plan = io_input.load(path, **load_kw)
     off = getattr(floor, "offset", None)
     if off:
@@ -321,8 +326,14 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
     if judg["HW"].required and getattr(cond, "hot_water", "auto") == "local":
         hot_rooms = sorted({d.room.name for d in designs if d.room.use != "toilet"
                             and any(rules.FIXTURES[f.kind][5] for f in d.room.fixtures)})
+        if owner_std.is_trial(cond):
+            # TRIAL標準: 14L 貯湯式を各作業室・サラダ・休憩室に1台、精肉・惣菜は瞬間式を追加（郡山八山田 機械-02）
+            hot_rooms = sorted({d.room.name for d in designs if d.room.name and (d.room.use == "workroom" or
+                                any(k in d.room.name for k in owner_std.EH_ROOMS))})
+            R.local_instant = [(nm, v) for nm in hot_rooms for k, v in owner_std.EH_INSTANT.items() if k in nm]
         R.warnings.append("給湯は局所式（各室に電気温水器・瞬間湯沸器）とし、中央式の給湯配管は作図していません。"
                           "対象室: " + "・".join(hot_rooms))
+        R.local_heaters = hot_rooms     # 材料拾い表に電気温水器を各室1台で計上（台数・容量は平面詳細図・厨房機器表で確認）
     ev = [r for r in plan.rooms if r.use in ("eave", "void")]
     if ev and judg["SP"].required:
         R.warnings.append("SPヘッドを設けない部分: " + "・".join(sorted({f"{r.name}" for r in ev})) +
@@ -402,7 +413,8 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
         # 作業室ごとの室内型（最終の排水器具から3m以内。北見の設計図、2026-12-16 ユーザー決定）
         # 既存建物の改修も室内型（屋外の排水管・桝を新設しにくい。伊勢崎の機器表 GT-1〜3 室内、2026-12-17）
         gt_out = rules.GT_MODE == "outdoor" and buried and not getattr(cond, "cold_region", False) \
-            and not getattr(cond, "renovation", False)
+            and not getattr(cond, "renovation", False) and not getattr(cond, "gt_indoor", False) \
+            and not (sysk == "D" and _gt_in_drawings(cond, plan, food_ids, R))
         if sysk == "D" and food_ids and not gt_out:
             ts = _grease_traps(ts)
         if sysk == "D" and buried:
@@ -441,18 +453,23 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
                 if getattr(floor, "case_drain", None):
                     from . import case_drain
                     cpts = case_drain.read(floor.case_drain, plan)
-                    if cpts:
+                    if cpts and owner_std.is_trial(cond):
+                        case_drain.risers(R, cpts)
+                    elif cpts:
                         outs += [(a, w, False) for a, w in case_drain.route(R, plan, cpts)]
                     else:
                         R.warnings.append("冷ケースの排水点を読み取れませんでした（ピット掘込図の層・円の半径を確認）。")
                 from . import outdoor
                 if gt_out and any(o[2] for o in outs):
                     outdoor.drain(R, plan, [(a, w) for a, w, gr in outs if not gr],
-                                  grease=[(a, w) for a, w, gr in outs if gr], sewer_depth=cond.sewer_depth or None, frost_depth=getattr(cond, "frost_depth", 0.0), septic=getattr(cond, "septic", False))
+                                  grease=[(a, w) for a, w, gr in outs if gr], sewer_depth=cond.sewer_depth or None, frost_depth=_frost_drain(cond), septic=getattr(cond, "septic", False),
+                                  slope=getattr(cond, "outdoor_drain_slope", 0.0))
                 else:
-                    outdoor.drain(R, plan, [(a, w) for a, w, _ in outs], sewer_depth=cond.sewer_depth or None, frost_depth=getattr(cond, "frost_depth", 0.0), septic=getattr(cond, "septic", False))
+                    outdoor.drain(R, plan, [(a, w) for a, w, _ in outs], sewer_depth=cond.sewer_depth or None, frost_depth=_frost_drain(cond), septic=getattr(cond, "septic", False),
+                                  slope=getattr(cond, "outdoor_drain_slope", 0.0))
                 outdoor.rain(R, plan, downspouts=_downspouts(cond, plan), septic=getattr(cond, "septic", False),
-                             how="建物条件で指定した竪樋・樋桝の位置" if getattr(cond, "downspouts", None) else None)
+                             how="建物条件で指定した竪樋・樋桝の位置" if getattr(cond, "downspouts", None) else None,
+                             ditch=owner_std.is_trial(cond))
                 continue
             groups = [(_outfall_clear(plan, g), g, True) for g in _cluster(ts, rules.OUTFALL_CLUSTER * 1000)]
             grid.cold_pen = 60.0
@@ -490,7 +507,48 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
         elif sysk == "CW" and tank_room is None and cond.floors_above == 1 and cond.floors_below == 0:
             # 平屋で受水槽なし: 水道本管から量水器を経て直結給水。屋外（量水器側）から最寄りの外壁で引き込む
             site = getattr(plan, "site", None) or {}
-            if site.get("meter"):
+            # 屋外の受水槽（平面図の建物外に「受水槽」の文字。草津矢橋: 東側の屋外機置場に受水槽・加圧給水ポンプ）
+            tank_out = None
+            if plan.outline is not None:
+                for t in plan.texts + getattr(plan, "other_texts", []):
+                    if "受水槽" in t.text and not plan.outline.contains(Point(t.x, t.y)) \
+                            and plan.outline.distance(Point(t.x, t.y)) < 20000:
+                        tank_out = (t.x, t.y)
+                        break
+            if owner_std.is_trial(cond) and (tank_out is not None or site.get("meter")):
+                # TRIAL標準: 受水槽（または量水器）から最寄りの外壁で1か所引き込み、1階天井配管で各室へ下ろす
+                # （郡山八山田 機械-04 ※3・※4・※11、草津矢橋 竣工図。作業室は FL+2,000 以下に露出させない）
+                from . import outdoor
+                org = tank_out if tank_out is not None else site["meter"]
+                L = 0.0
+                tgroups = _by_compartment(plan, ts)
+                for tg in tgroups:
+                    ext = plan.outline.exterior
+                    q = ext.interpolate(ext.project(Point(org)))
+                    entry = (q.x, q.y)
+                    L += outdoor.water_entry(R, plan, org, entry, cold=getattr(cond, "cold_region", False),
+                                             frost_depth=getattr(cond, "frost_depth", 0.0),
+                                             label="受水槽・加圧給水ポンプ（屋外）" if tank_out is not None else "量水器（配置図）")
+                    _route_pipe(sysk, entry, tg, True, "給水引込み（外壁）→ 1階天井配管")
+                R.warnings.append("給水はTRIAL標準により、" + ("屋外の受水槽（加圧給水ポンプ）" if tank_out is not None else "量水器")
+                                  + f"から最寄りの外壁で引き込み（屋外埋設 約{L:.0f}m）、1階の天井配管で各室へ下ろしました。"
+                                  "作業室内は FL+2,000 以下に配管を露出させない。"
+                                  + ("寒冷地のため屋内の給水管の各所に水抜き弁、天井の 25A 以下はテープヒーター巻、引込み部に水抜栓。"
+                                     if getattr(cond, "cold_region", False) else ""))
+            elif tank_out is not None:
+                from . import outdoor
+                tgroups = _by_compartment(plan, ts)
+                L = 0.0
+                for tg in tgroups:
+                    entry = _outfall_clear(plan, tg)
+                    L += outdoor.water_entry(R, plan, tank_out, entry, cold=getattr(cond, "cold_region", False),
+                                             frost_depth=getattr(cond, "frost_depth", 0.0),
+                                             label="受水槽・加圧給水ポンプ（屋外）")
+                    _route_pipe(sysk, entry, tg, True, "給水引込み（外壁）")
+                R.warnings.append(f"給水は屋外の受水槽（加圧給水ポンプ）を起点に、建物の外周を地中（埋設、延長 約{L:.0f}m）で回し、"
+                                  + (f"防火区画ごと（{len(tgroups)} か所）に" if len(tgroups) > 1 else "")
+                                  + "器具群に近い外壁から引き込みました。量水器から受水槽までは配置図で確認してください。")
+            elif site.get("meter"):
                 # 量水器から建物外周を地中で回し、器具群に近い外壁で引き込む（売場の天井・防火区画を通さない）
                 from . import outdoor
                 # 防火区画ごとに器具をまとめ、区画ごとに外壁から引き込む（区画を屋内で貫通しない）
@@ -533,15 +591,61 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
             base = ps_xy or (plan.outline.centroid.x, plan.outline.centroid.y)
             p = plan.outline.exterior.interpolate(plan.outline.exterior.project(Point(base)))
             R.warnings.append("屋外機位置は外壁上に仮置きです。入力画面で屋外機の位置を指定できます。")
-        R.sources.setdefault((p.x, p.y), []).append("屋外機")
-        parent, cells = tree("R", (p.x, p.y), terms["R"], root_is_outside=not plan.outline.contains(p))
-        load = router.accumulate(parent, cells, terms["R"])
-        R.routes["R"] = [Route("R", (p.x, p.y), terms["R"],
-                               router.segments(grid, parent, lambda c: "R " + sizing.refrigerant_size(load.get(c, 0))))]
+        # 室内機の合計が屋外機1台の上限（rules.OUTDOOR_UNIT_MAX_KW）を超えるときは系統を分ける。
+        # 室内機を外壁への最寄り点の位置（外周に沿った距離）の順に並べ、上限までずつまとめて、
+        # 各系統の屋外機をその室内機群に最も近い外壁上に置く（郡山八山田: 室内機計812kWを屋外機1台から
+        # 樹状に配管していた。メーカーの容量・配管長の許容を超えるため）。
+        total_kw = sum(t.load for t in terms["R"])
+        if owner_std.is_trial(cond) and not cond.outdoor_unit_xy:
+            # TRIAL標準（別途工事）: 室ごとの空冷パッケージ。売場など大きな室は室内機1組（同時ツイン）ごとに屋外機1台
+            ext = plan.outline.exterior
+            byroom = {}
+            for t in terms["R"]:
+                byroom.setdefault(t.room_id, []).append(t)
+            gl = []
+            for rid, g in byroom.items():
+                if len(g) > 2 or sum(t.load for t in g) > rules.OUTDOOR_UNIT_MAX_KW:
+                    gl += [[t] for t in g]
+                else:
+                    gl.append(g)
+            groups_r = [(ext.interpolate(ext.project(Point(sum(t.x for t in g) / len(g), sum(t.y for t in g) / len(g)))), g)
+                        for g in gl]
+            R.warnings[-1:] = [w for w in R.warnings[-1:] if not w.startswith("屋外機位置は外壁上に仮置き")]
+            R.warnings.append(f"冷媒: TRIAL標準により室ごとの空冷パッケージとし、屋外機 {len(groups_r)} 台を室内機に最も近い外壁上に仮置きしました。"
+                              + owner_std.AC_NOTE)
+            R.ac_package = True
+        elif cond.outdoor_unit_xy or total_kw <= rules.OUTDOOR_UNIT_MAX_KW:
+            groups_r = [(p, terms["R"])]
+        else:
+            ext = plan.outline.exterior
+            order = sorted(terms["R"], key=lambda t: ext.project(Point(t.x, t.y)))
+            groups_r, cur, kw = [], [], 0.0
+            for t in order:
+                if cur and kw + t.load > rules.OUTDOOR_UNIT_MAX_KW:
+                    groups_r.append(cur); cur, kw = [], 0.0
+                cur.append(t); kw += t.load
+            if cur:
+                groups_r.append(cur)
+            groups_r = [(ext.interpolate(ext.project(Point(sum(t.x for t in g) / len(g), sum(t.y for t in g) / len(g)))), g)
+                        for g in groups_r]
+            R.warnings[-1:] = [w for w in R.warnings[-1:] if not w.startswith("屋外機位置は外壁上に仮置き")]
+            R.warnings.append(f"冷媒: 室内機の合計 {total_kw:.0f}kW を屋外機1台 {rules.OUTDOOR_UNIT_MAX_KW:.0f}kW 以下の"
+                              f" {len(groups_r)} 系統に分け、各系統の屋外機を室内機群に最も近い外壁上に仮置きしました"
+                              "（屋外機置場・犬走り・屋上の位置は空調設計で決める。冷媒配管長・高低差はメーカーの許容内を確認）。")
+        R.routes["R"] = []
+        for q, ts_r in groups_r:
+            R.sources.setdefault((q.x, q.y), []).append("屋外機")
+            parent, cells = tree("R", (q.x, q.y), ts_r, root_is_outside=not plan.outline.contains(q))
+            load = router.accumulate(parent, cells, ts_r)
+            R.routes["R"].append(Route("R", (q.x, q.y), ts_r,
+                                       router.segments(grid, parent,
+                                                       lambda c, load=load: "R " + sizing.refrigerant_size(load.get(c, 0)))))
 
     if terms.get("V") and getattr(cond, "vent", "pipe") == "auto":
         R.warnings.append(f"通気方式: {getattr(cond, '_vent_why', '')}としました。")
     _place_extinguishers(R, plan)
+    if owner_std.is_trial(cond):
+        _trial_kitchen_extinguishers(R, plan)
     if getattr(cond, "cold_region", False):
         _cold_notes(R, designs, cond)
     _find_penetrations(R, cond)
@@ -551,6 +655,38 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
         for w in d.warnings:
             R.warnings.append(f"[{d.room.name or '室' + str(d.room.id)}] {w}")
     return R
+
+
+_GT_PAT = re.compile(r"^(ＧＴ|GT)(-?\d+)?$|グリストラップ|グリーストラップ|グリース阻集器")
+
+
+def _gt_in_drawings(cond, plan, food_ids, R) -> bool:
+    """図面に GT の記載があるか（2026-12-17 ユーザー決定: 図面の記載を「温暖地は屋外1台」の標準より優先）。
+
+    平面図では作業室の中（＋1.5m）の「ＧＴ」等の文字、平面詳細図・機器表（cond.detail_plans）では文字があれば室内型とする。
+    """
+    import unicodedata
+    hit = []
+    rooms = [r for r in plan.rooms if r.id in food_ids]
+    for t in list(plan.texts) + list(getattr(plan, "other_texts", [])):
+        if _GT_PAT.search(unicodedata.normalize("NFKC", t.text.strip())) and \
+                any(r.poly.buffer(1500).contains(Point(t.x, t.y)) for r in rooms):
+            hit.append("平面図")
+            break
+    for p in getattr(cond, "detail_plans", None) or []:
+        try:
+            from . import jww_reader as jr
+            d = jr.read(p)
+            if any(e.kind == "text" and _GT_PAT.search(unicodedata.normalize("NFKC", e.text.strip()))
+                   for e in jr.explode(d)):
+                hit.append(p.split("/")[-1])
+        except Exception:
+            continue
+    if hit and not getattr(R, "_gt_note", False):
+        R._gt_note = True
+        R.warnings.append("GT は図面の記載（" + "・".join(hit) + "）に従い作業室ごとの室内型としました"
+                          "（2026-12-17 決定: 図面の記載を「温暖地は屋外1台」の標準より優先）。")
+    return bool(hit)
 
 
 def _add_kitchen(R, plan, ksh, terms, opt):
@@ -567,7 +703,23 @@ def _add_kitchen(R, plan, ksh, terms, opt):
         page = 0
         scale = ksh.get("scale") or ks.scale
         k = 25.4 / 72.0 * scale
-        # 室の壁だけを使う: 接続点の外接矩形 ±2.5m の中の長い水平・垂直線（図枠・表は除く）
+        # 1枚に複数の室（例: 精肉作業室・売場・休憩室）が並ぶ厨房図: 「＜休憩室設置 貯湯式電気温水器＞」のような
+        # 別の室の注記の近く（2.5m以内）にある接続点は、指定の室のものではないので使わない
+        # （草津矢橋: 休憩室の電気温水器・売場の製氷機の接続点まで精肉作業室に重ねて位置合わせを誤っていた）
+        lab0 = (ksh.get("room", "").split(",") or [""])[0]
+        if lab0 and getattr(ks, "texts", None):
+            others = []
+            for t, x, y in ks.texts:
+                m = re.search(r"[<＜]\s*(\S+?)設置", t)
+                if m and not lab0.startswith(m.group(1)[:2]):
+                    others.append((x, y))
+            if others:
+                keep = [c for c in ks.connections
+                        if min(math.dist((c.x * k, c.y * k), (x * k, y * k)) for x, y in others) > 2500]
+                if keep and len(keep) < len(ks.connections):
+                    R.warnings.append(f"厨房図 {path.split('/')[-1]}: 別の室の機器（「＜○○設置＞」の注記の近く）の接続点 "
+                                      f"{len(ks.connections) - len(keep)} 個は {lab0} に入れませんでした。")
+                    ks.connections = keep
         cxs = [c.x * k for c in ks.connections]
         cys = [-c.y * k for c in ks.connections]
         bx = (min(cxs) - 2500, min(cys) - 2500, max(cxs) + 2500, max(cys) + 2500)
@@ -602,6 +754,14 @@ def _add_kitchen(R, plan, ksh, terms, opt):
     labels = [x for x in label.split(",") if x]          # 「鮮魚作業室,刺身作業室」のように1枚の厨房図が複数室にまたがる場合
     lab = next((t for t in plan.texts if labels and labels[0] in t.text), None)
     center = (lab.x, lab.y) if lab else None
+    # 平面図側は指定の室のまわり（＋2m）の線だけを使う（売場の什器・隣の室の線に合わせないように）
+    troom = [r.poly.buffer(2000) for r in plan.rooms if labels and any(r.name.startswith(x) for x in labels)]
+    if troom:
+        from shapely.ops import unary_union as _uu
+        zone = _uu(troom)
+        pl2 = [l for l in pl if zone.intersects(LineString(l))]
+        if len(pl2) >= 4:
+            pl = pl2
     tf = align.align(part, pl, center, 15000 if center else 1e9)
     if tf is None:
         R.warnings.append(f"厨房図 {path}: 平面図への位置合わせができませんでした。")
@@ -830,8 +990,31 @@ def _cold_notes(R, designs, cond):
                           "凍結防止ヒーターとします（所轄消防と協議）。")
     fr = getattr(cond, "frost_depth", 0.0)
     R.warnings.append("寒冷地: 給水・排水の屋外埋設管は凍結深度"
-                      + (f" {fr:.2f}m" if fr else "") + " 以深とし、外壁貫通部・暖房のない室を通る給水管は"
+                      + (f" {fr:.2f}m" if fr else "（建物条件に未入力。所轄の水道事業者・建築指導課の値を確認）") + " 以深とし、外壁貫通部・暖房のない室を通る給水管は"
                       "保温＋凍結防止ヒーター、器具の給水には水抜栓を設けます。屋外の換気口・ファンは防雪フード付き。通気管の大気開口部は霜で閉塞しないよう管径を1サイズ上げる（75A以上）か屋内に通気弁を設けます（寒冷地の通気管末端の凍結閉塞対策）。")
+
+
+def _frost_drain(cond):
+    v = getattr(cond, "frost_depth_drain", -1.0)
+    return v if v is not None and v >= 0 else getattr(cond, "frost_depth", 0.0)
+
+
+def _trial_kitchen_extinguishers(R, plan):
+    """TRIAL標準: 作業室（厨房）に強化液消火器 3L を約25m²に1本（郡山八山田 機械-14: 強化液3L 17本）。"""
+    n = 0
+    for rm in plan.rooms:
+        if rm.use != "workroom":
+            continue
+        k = max(1, math.ceil(rm.area_m2 / 25))
+        bd = rm.poly.exterior
+        for i in range(k):
+            q = bd.interpolate(bd.length * (i + 0.25) / k)
+            c = rm.poly.centroid
+            x, y = q.x + (c.x - q.x) * 0.08, q.y + (c.y - q.y) * 0.08
+            R.sources.setdefault((round(x), round(y)), []).append(owner_std.EXT_KITCHEN)
+            n += 1
+    if n:
+        R.warnings.append(f"作業室（厨房）に強化液消火器 3L を {n} 本追加しました（TRIAL標準。郡山八山田 ABC10型35＋強化液3L 17）。")
 
 
 def _place_extinguishers(R, plan):

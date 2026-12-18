@@ -1,6 +1,7 @@
 """室ごとの設計値算定（法規・基準）と末端機器の配置。"""
 from __future__ import annotations
 import math
+from . import owner_std
 import re
 from dataclasses import dataclass, field
 
@@ -31,6 +32,7 @@ class Options:
     sp_aux: bool = False              # ヘッドを設けない部分に補助散水栓を設ける
     sp_loading: bool = True           # 荷受けステージ・トラックヤードにSPヘッドを設ける（屋内的用途）
     cold_region: bool = False         # 寒冷地（プレファブ冷蔵庫にもSP）
+    owner: str = ""                   # 施主標準（"trial"。owner_std.py）
 
     @classmethod
     def from_conditions(cls, c, judg):
@@ -42,7 +44,8 @@ class Options:
                    hot_water=judg["HW"].required and getattr(c, "hot_water", "auto") != "local", hydrant=judg["FH"].required, smoke=judg["SE"].required,
                    ventilation=judg["VENT"].required, air_conditioning=judg["AC"].required,
                    sp_scope=_sp_rule(c, "scope_uses"), sp_aux=bool(_sp_rule(c, "aux_hydrant")),
-                   sp_loading=getattr(c, "sp_loading", True), cold_region=getattr(c, "cold_region", False))
+                   sp_loading=getattr(c, "sp_loading", True), cold_region=getattr(c, "cold_region", False),
+                   owner=(getattr(c, "owner_standard", "") or "").lower())
 
 
 def _sp_rule(c, key):
@@ -52,7 +55,13 @@ def _sp_rule(c, key):
             v = r[key]
             if isinstance(v, str):
                 v = tuple(x.strip() for x in re.split(r"[,、\s]+", v) if x.strip())
-            return tuple(v) if isinstance(v, (list, tuple)) else v
+            v = tuple(v) if isinstance(v, (list, tuple)) else v
+            if key == "scope_uses" and isinstance(v, tuple) and "shop" not in v \
+                    and re.search(r"売場[^。]*(スプリンクラ|ＳＰ|SP)", r.get("basis", "")):
+                # 根拠に「売場内天井設備の優先は①スプリンクラー」等とあれば売場もヘッドの設置範囲（草津矢橋の答え合わせ:
+                # 売場を外したため 139 個 ⇔ 竣工図 約490 個。売場・通路を加えて 480 個）★
+                v = v + tuple(u for u in ("shop", "corridor") if u not in v)
+            return v
     return None
 
 
@@ -289,7 +298,27 @@ def design_rooms(plan: Plan, opt: Options):
             d.exhaust_m3h = d.vent_req_m3h   # 第1種換気（全熱交換器）として給排バランス
 
         sa = d.vent_req_m3h
-        if d.exhaust_basis.startswith("惣菜のフード排気"):
+        trial_sa = None
+        if opt.owner == owner_std.TRIAL and not getattr(room, "vent_table", None):
+            nm_ = room.name or ""
+            hit = next((v for v in owner_std.VENT if v[0] in nm_), None)
+            if hit:
+                d.exhaust_m3h = max(hit[1], d.exhaust_m3h if u in rules.HABITABLE else 0)
+                d.exhaust_basis = f"TRIAL標準（機器表の実績）: {hit[3]} {hit[1]} m3/h"
+            elif u == "workroom" and "寿司" in nm_:
+                d.exhaust_m3h = owner_std.SUSHI_HOOD_M3H + max(d.exhaust_m3h, 0)
+                d.exhaust_basis = (f"TRIAL標準: 寿司作業室のフード排気 {owner_std.SUSHI_HOOD_M3H} m3/h（郡山八山田 FEK-7）"
+                                   f"＋室の換気 → {d.exhaust_m3h:.0f} m3/h")
+                trial_sa = math.ceil(owner_std.SUSHI_HOOD_M3H * rules.SOZAI_MAKEUP_RATIO / 10) * 10 + d.vent_req_m3h
+            elif u == "storage" and A >= 100:
+                n_fs = max(1, math.ceil(A / owner_std.STORE_FS_AREA))
+                d.exhaust_m3h = 0
+                trial_sa = n_fs * owner_std.STORE_FS_M3H
+                d.exhaust_basis = (f"TRIAL標準: 倉庫は給気ファン FS {n_fs}台 × {owner_std.STORE_FS_M3H} m3/h"
+                                   "（排気は扉ガラリ・売場経由。郡山八山田 FS-1〜3、草津矢橋 FS-1）")
+        if trial_sa is not None:
+            sa = trial_sa
+        elif d.exhaust_basis.startswith("惣菜のフード排気"):
             sa = math.ceil(d.exhaust_m3h * rules.SOZAI_MAKEUP_RATIO / 10) * 10
         vt = getattr(room, "vent_table", None)
         if vt:
@@ -399,6 +428,18 @@ def design_rooms(plan: Plan, opt: Options):
         # 寒冷地: プレファブ冷蔵庫・冷凍庫にもヘッド（乾式・予作動式または不凍液。北見・伊達保原の設計図）
         cold_sp = opt.cold_region and u == "cold"
         sp_exc = any(k in nm for k in rules.SP_EXEMPT_NAMES)        # ポンプ室等（規則13条3項）
+        if opt.owner == owner_std.TRIAL:
+            # TRIAL標準（郡山八山田 機械-12）: 冷蔵・冷凍庫・PC保管庫・生ごみ庫には設けない（補助散水栓で包含）、
+            # 便所・便房・ポンプ室には設ける
+            if u in owner_std.SP_SKIP_USES or any(k in nm for k in owner_std.SP_SKIP_NAMES):
+                cold_sp = False
+                if opt.sprinkler:
+                    d.warnings.append("TRIAL標準: SPヘッドを設けない（プレファブ冷蔵・冷凍庫・PC保管庫・生ごみ庫は補助散水栓で包含。郡山八山田 機械-12）。")
+                in_scope = False
+                sp_inc = False
+            elif any(k in nm for k in owner_std.SP_FORCE_NAMES) and in_scope is not None:
+                sp_exc = False
+                sp_inc = True
         if sp_exc and opt.sprinkler:
             d.warnings.append("SPヘッドを設けない（消防法施行規則13条3項: 機械室その他これらに類する室）。補助散水栓で包含。")
         if opt.sprinkler and not sp_exc and (sp_inc or cold_sp or (u not in rules.SP_EXEMPT_USES and unk_ok and in_scope)):

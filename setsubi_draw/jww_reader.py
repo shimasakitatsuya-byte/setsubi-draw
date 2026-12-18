@@ -156,7 +156,9 @@ class _Archive:
         b = self._base(); r = self.r
         num = r.u32()
         r.u32()                 # 参照フラグ
-        r.u32()                 # 作成日時
+        t = r.u32()             # 作成日時（CTime）
+        if t == 0x8000000A:     # 64bit CTime の印（新しい MFC で保存した JWW）→ 続く 8 バイトが日時
+            r.u32(); r.u32()    # （草津矢橋の厨房図: これを読まずブロック定義が全て読めていなかった）
         name = r.cstr()
         ents = self.read_list()
         return ("blockdef", num, name, ents, b)

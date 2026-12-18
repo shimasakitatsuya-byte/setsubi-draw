@@ -354,7 +354,9 @@ def merge_split_names(texts, line_gap=1500.0, side_gap=3500.0):
         if i in used:
             continue
         ta = unicodedata.normalize("NFKC", a.text)
-        if len(ta) > 8 or re.search(r"[0-9=:]", ta) or _NAME_TAIL.match(ta) \
+        # 英字だけの短い文字（AW・SD・WD 等の建具記号）は室名の頭にしない
+        # （草津矢橋: 「鮮魚」/「作業室」の間にあった建具記号 AW が「作業室」と結合し「AW作業室」になっていた）
+        if len(ta) > 8 or re.search(r"[0-9=:]", ta) or _NAME_TAIL.match(ta) or re.fullmatch(r"[A-Za-z]{1,4}", ta) \
                 or re.search(r"区画|天井|段差|壁|積|なし|あり|仕上|参照", ta):
             out.append(a)
             continue
@@ -450,6 +452,8 @@ def load_jww(path: str, wall_layers: list[str] | None = None, name_layers: list[
 
     # "A-8:ortho" = そのレイヤは水平・垂直の線だけを壁にする（プレファブ冷蔵庫の斜線ハッチを除く）
     ortho_layers = {w.split(":")[0] for w in (wall_layers or []) if w.endswith(":ortho")}
+    # "2-1:solid" = そのレイヤは点線・鎖線でも壁にする（郡山八山田 A-101: プレハブ冷蔵庫の外形が点線種で描かれている）
+    solid_layers = {w.split(":")[0] for w in (wall_layers or []) if w.endswith(":solid")}
     if wall_layers:
         wall_layers = [w.split(":")[0] for w in wall_layers]
 
@@ -474,9 +478,20 @@ def load_jww(path: str, wall_layers: list[str] | None = None, name_layers: list[
     other_texts = []
     walls, texts, fixtures, fire, beams, raw = [], [], [], [], [], []
     dashed, leaders = [], []
+    # 図枠・表題欄（縮尺1/1のレイヤグループ）の注記は、実寸に直すと建物の中に重なる
+    # （郡山八山田 A-101: 図枠の「□ポーチ 屋内的使用なし」が売場の中に来て売場名になった）。
+    # 建物の縮尺（1/1 以外のグループ）がある図面では、1/1 グループの文字を室名に使わない。
+    plan_scaled = any(s > 1 for s in doc.scales)
+
+    def frame_text(e):
+        g = getattr(e, "topgroup", e.group)
+        return plan_scaled and 0 <= g < len(doc.scales) and doc.scales[g] <= 1
+
     for e in jr.entities_mm(doc):
         if e.kind in ("text", "dimtext"):
             if e.kind == "text" and e.text.strip():
+                if frame_text(e):
+                    continue
                 t = Text(e.data[0], e.data[1], e.text.strip())
                 g = (getattr(e, "topgroup", e.group), e.layer)
                 (texts if not used_name_layers or g in used_name_layers else other_texts).append(t)
@@ -496,7 +511,7 @@ def load_jww(path: str, wall_layers: list[str] | None = None, name_layers: list[
             beams.append(ls)
         elif is_wall(e):
             # 点線・鎖線（庇・隠れ線・通り芯）は室の区切りにせず、建物外形の補助にだけ使う
-            (dashed if 2 <= e.style <= 8 else walls).append(ls)
+            (dashed if 2 <= e.style <= 8 and lid(e) not in solid_layers else walls).append(ls)
     walls = _drop_leaders(walls, texts + other_texts)
     walls_by_layer = bool(walls)
     if not walls and not wall_layers:
