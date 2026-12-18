@@ -478,7 +478,18 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
                                       "仮の最終桝の位置は既設桝の位置に合わせて直してください。")
                 elif cond.septic:
                     n = math.ceil(0.075 * (cond.total_area or plan.outline.area / 1e6) / 10) * 10
-                    R.warnings.append(f"合併浄化槽の処理対象人員（JIS A 3302 店舗・マーケット n=0.075A）は 約{n} 人槽です"
+                    sb = getattr(cond, "site_buildings", None) or []
+                    n_self = n
+                    if sb:
+                        parts = [f"この建物 {n}"]
+                        for b in sb:
+                            k = b.get("n_per_m2") or next((v for kk, v in rules.SEPTIC_N_PER_M2.items() if kk in str(b.get("use", ""))), 0.075)
+                            nb = math.ceil(k * float(b.get("area", 0)) / 10) * 10
+                            parts.append(f"{b.get('name', '他棟')} {nb}（n={k:g}A）")
+                            n += nb
+                        R.warnings.append(f"浄化槽は同じ敷地の建物と共用です。処理対象人員の合計 約{n} 人（" + "、".join(parts) +
+                                          "。JIS A 3302）。浄化槽への流入管は建物ごとに分ける場合があります（ドリームホープ館 機械-15: 578人槽・流入管2本）。")
+                    R.warnings.append(f"合併浄化槽の処理対象人員（JIS A 3302 店舗・マーケット n=0.075A）は この建物だけで 約{n_self} 人槽です"
                                       "（延べ面積から。浄化槽の容量・構造は浄化槽設備図と浄化槽法・構造基準で決まり、本ソフトでは作図しない）。"
                                       "雨水を除き、汚水・雑排水（GTを経た厨房排水・冷ケース排水を含む）を全て浄化槽へ入れます。"
                                       "敷地内の他の建物と共用する浄化槽なら、人槽は全棟の合計で決まります（ドリームホープ館はグロッサリア館と共用で"
@@ -489,20 +500,24 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
                 if getattr(floor, "case_drain", None):
                     from . import case_drain
                     cpts = case_drain.read(floor.case_drain, plan)
+                    rfl = floor.case_drain.get("_riser_fl") if isinstance(floor.case_drain, dict) else None
                     if cpts and owner_std.is_trial(cond):
-                        case_drain.risers(R, cpts)
+                        case_drain.risers(R, cpts, rfl)
                     elif cpts:
-                        outs += [(a, w, False) for a, w in case_drain.route(R, plan, cpts)]
+                        outs += [(a, w, False) for a, w in case_drain.route(R, plan, cpts, sleeves=getattr(cond, "beam_sleeves", None),
+                                                                          riser_fl=rfl)]
                     else:
                         R.warnings.append("冷ケースの排水点を読み取れませんでした（ピット掘込図の層・円の半径を確認）。")
                 from . import outdoor
                 if gt_out and any(o[2] for o in outs):
                     outdoor.drain(R, plan, [(a, w) for a, w, gr in outs if not gr],
                                   grease=[(a, w) for a, w, gr in outs if gr], sewer_depth=cond.sewer_depth or None, frost_depth=_frost_drain(cond), septic=getattr(cond, "septic", False) and not getattr(cond, "renovation", False),
-                                  slope=getattr(cond, "outdoor_drain_slope", 0.0), existing=getattr(cond, "renovation", False))
+                                  slope=getattr(cond, "outdoor_drain_slope", 0.0), existing=getattr(cond, "renovation", False),
+                                  trunk=_trunk(cond), extra=_site_extra(cond))
                 else:
                     outdoor.drain(R, plan, [(a, w) for a, w, _ in outs], sewer_depth=cond.sewer_depth or None, frost_depth=_frost_drain(cond), septic=getattr(cond, "septic", False) and not getattr(cond, "renovation", False),
-                                  slope=getattr(cond, "outdoor_drain_slope", 0.0), existing=getattr(cond, "renovation", False))
+                                  slope=getattr(cond, "outdoor_drain_slope", 0.0), existing=getattr(cond, "renovation", False),
+                                  trunk=_trunk(cond), extra=_site_extra(cond))
                 outdoor.rain(R, plan, downspouts=_downspouts(cond, plan), septic=getattr(cond, "septic", False),
                              how="建物条件で指定した竪樋・樋桝の位置" if getattr(cond, "downspouts", None) else getattr(plan, "downspout_how", None),
                              ditch=owner_std.is_trial(cond) or cond.fire_use == "4", cold=getattr(cond, "cold_region", False))
@@ -558,6 +573,11 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
                                   "水質浄化システムを経て建物へ送るものとし、建物への給水は受水槽・給水ポンプを起点に作図しました。"
                                   "井戸〜受水槽まわりの機器・配管（ろ過器の逆洗排水を含む）は水質浄化システムの図で確認してください。"
                                   "飲用は水道法の水質基準（51項目）の検査と保健所への届出が要ります。")
+                if getattr(cond, "site_buildings", None):
+                    nm_ = "・".join(b.get("name", "他棟") for b in cond.site_buildings)
+                    R.warnings.append(f"井戸・受水槽・給水ポンプは同じ敷地の {nm_} と共用です。受水槽の容量（1日使用水量の4/10〜6/10）と"
+                                      "給水ポンプの水量は全棟の合計で決め、他棟への給水管・量水器（棟ごとの子メーター）を分岐してください"
+                                      "（ドリームホープ館: 受水槽16m³・給水ポンプ330L/min、量水器40mm×2）。")
             if (owner_std.is_trial(cond) or cond.fire_use == "4") and (tank_out is not None or site.get("meter")):
                 # TRIAL標準・物販店舗（ドリームホープ館 機械-13「床下給水配管を天井内配管に変更」も同じ）: 受水槽（または量水器）から最寄りの外壁で1か所引き込み、1階天井配管で各室へ下ろす
                 # （郡山八山田 機械-04 ※3・※4・※11、草津矢橋 竣工図。作業室は FL+2,000 以下に露出させない）
@@ -896,7 +916,9 @@ def _add_kitchen(R, plan, ksh, terms, opt):
                 terms[k][:] = [t for t in terms[k] if not (t.room_id == d.room.id and t.label in est | {"通気"})]
             d.room.fixtures = [f for f in d.room.fixtures if f.kind == "sump"]
             d.warnings = [w for w in d.warnings if "室の大きさから推定" not in w]
-            d.warnings.append(f"厨房図の接続点（給水{n['CW']}・排水{n['D']}）を使い、推定した流し・手洗器は外しました"
+            ncw = sum(1 for t in terms["CW"][len(terms["CW"]) - n["CW"]:] if t.room_id == d.room.id) if n["CW"] else 0
+            nd_ = sum(1 for t in terms["D"][len(terms["D"]) - n["D"]:] if t.room_id == d.room.id) if n["D"] else 0
+            d.warnings.append(f"厨房図の接続点（給水{ncw}・排水{nd_}）を使い、推定した流し・手洗器は外しました"
                               "（床排水の集水桝は設備工事として残す）。")
     R.kitchens.append(dict(path=path, page=page + 1, room=label, n=n,
                                                        rotation=tf[0] * 90, score=round(float(tf[3]), 2),
@@ -904,6 +926,21 @@ def _add_kitchen(R, plan, ksh, terms, opt):
                             no_leader=sum(not c.found_leader for c in ks.connections)))
     if tf[3] < 0.4:
         R.warnings.append(f"厨房図 {path}: 位置合わせの一致度が低い（{tf[3]:.2f}）。配置を確認してください。")
+
+
+def _trunk(cond):
+    """屋外排水を1本の幹線（総延長最小）でまとめるか: 浄化槽（原水ポンプ槽付きで深さの制約が緩い）か、
+    基礎梁の孔が指定されているとき（孔を外周順につなぐ）。公設桝の深さが決まっている下水道放流は従来どおり最短の向き。"""
+    return bool(getattr(cond, "beam_sleeves", None)) or (bool(getattr(cond, "septic", False)) and not cond.sewer_depth)
+
+
+def _site_extra(cond):
+    out = []
+    for b in getattr(cond, "site_buildings", None) or []:
+        if b.get("join"):
+            w = float(b.get("dfu") or rules.SITE_BLDG_DFU_PER_M2 * float(b.get("area", 0)))
+            out.append((tuple(b["join"]), w, b.get("name", "他棟")))
+    return out
 
 
 def _outfall_clear(plan, ts, sleeves=None):
