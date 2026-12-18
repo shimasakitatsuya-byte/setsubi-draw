@@ -434,7 +434,8 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
                     _route_pipe(sysk, src, g, outside, "外壁貫通")
                 grid.cold_pen = 0.0
                 outs = [(src, sum(t.load for t in g), any(t.room_id in food_ids for t in g)) for src, g, _ in groups]
-                if not getattr(floor, "case_drain", None) and any(r.use == "shop" for r in plan.rooms):
+                if not getattr(floor, "case_drain", None) and any(r.use == "shop" for r in plan.rooms) \
+                        and ((cond.owner_standard or "").lower() == "trial" or cond.fire_use == "4"):
                     R.warnings.append("売場の冷ケース排水は、冷ケースピット掘込図がないため作図していません（TRIAL店舗では売場床下の"
                                       "横主管と VP65A の立上り 約20〜45か所。足利 31・北見 45・岩出 42）。冷ケースピット掘込図を共有してください。")
                 tpp = (cond.site_points or {}).get("trackyard_pump")
@@ -470,11 +471,11 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
                 from . import outdoor
                 if gt_out and any(o[2] for o in outs):
                     outdoor.drain(R, plan, [(a, w) for a, w, gr in outs if not gr],
-                                  grease=[(a, w) for a, w, gr in outs if gr], sewer_depth=cond.sewer_depth or None, frost_depth=_frost_drain(cond), septic=getattr(cond, "septic", False),
-                                  slope=getattr(cond, "outdoor_drain_slope", 0.0))
+                                  grease=[(a, w) for a, w, gr in outs if gr], sewer_depth=cond.sewer_depth or None, frost_depth=_frost_drain(cond), septic=getattr(cond, "septic", False) and not getattr(cond, "renovation", False),
+                                  slope=getattr(cond, "outdoor_drain_slope", 0.0), existing=getattr(cond, "renovation", False))
                 else:
-                    outdoor.drain(R, plan, [(a, w) for a, w, _ in outs], sewer_depth=cond.sewer_depth or None, frost_depth=_frost_drain(cond), septic=getattr(cond, "septic", False),
-                                  slope=getattr(cond, "outdoor_drain_slope", 0.0))
+                    outdoor.drain(R, plan, [(a, w) for a, w, _ in outs], sewer_depth=cond.sewer_depth or None, frost_depth=_frost_drain(cond), septic=getattr(cond, "septic", False) and not getattr(cond, "renovation", False),
+                                  slope=getattr(cond, "outdoor_drain_slope", 0.0), existing=getattr(cond, "renovation", False))
                 outdoor.rain(R, plan, downspouts=_downspouts(cond, plan), septic=getattr(cond, "septic", False),
                              how="建物条件で指定した竪樋・樋桝の位置" if getattr(cond, "downspouts", None) else None,
                              ditch=owner_std.is_trial(cond))

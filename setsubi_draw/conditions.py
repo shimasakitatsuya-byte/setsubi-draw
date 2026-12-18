@@ -92,6 +92,8 @@ class BuildingConditions:
     # 平面詳細図・機器表など（JWW）: 「ＧＴ」「グリストラップ」の記載があれば GT を図面どおり室内型にする
     detail_plans: list = field(default_factory=list)
     gt_indoor: bool = False            # GTを作業室ごとの室内型にする（平面詳細図に室内の「ＧＴ」の記載がある等。草津矢橋 A-11,12）
+    kitchen_fuel: str = "gas"          # 厨房の熱源 gas / electric（電気厨房は令20条の3の火気使用室に当たらない。グロッサリア館 機械-08「ガスの使用はない」）
+    koji_abc: bool = True              # A/B/C工事区分表を出す（テナント出店）。施主の一括発注（市の改修等）は False＝全て本工事
     raised_floor: bool = False         # 上げ床（床下点検口・床下配管ができる。グロッサリア館 FL=GL+800）: 改修でも GT を屋外に置ける（機械-10 GT 屋外2台）
     renovation: bool = False           # 既存建物の改修（伊勢崎 2026-12-17: 屋外排水を新設しにくいので GT は作業室ごとの室内型。機器表 GT-1〜3 室内）
     cold_region: bool = False          # 寒冷地（給水の地下型水抜栓・凍結深度・SP不凍液の注記）

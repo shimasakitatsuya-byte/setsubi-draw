@@ -141,7 +141,8 @@ def gravity_net(R, rg, sink, outlets, label_prefix="D"):
     return segs, pits, maxlen
 
 
-def drain(R, plan, outlets, grease=None, label="汚水・雑排水", sewer_depth=None, frost_depth=0.0, septic=False, slope=0.0):
+def drain(R, plan, outlets, grease=None, label="汚水・雑排水", sewer_depth=None, frost_depth=0.0, septic=False, slope=0.0,
+          existing=False):
     """平屋の屋外排水。outlets / grease = [((x, y) 外壁の出口, 負荷DFU)]。
     grease（油脂を含む作業室の雑排水）は作業室の近くの屋外GTに集め、GTの出口を汚水系に合流させる。"""
     S = slope or rules.OUT_SLOPE          # 屋外汚水管の勾配（配置図の注記があればその値。郡山八山田 1.7/100）
@@ -200,7 +201,9 @@ def drain(R, plan, outlets, grease=None, label="汚水・雑排水", sewer_depth
         why = "道路境界線側（配置図）の最終桝"
     else:
         sD = min((s for s, _ in pos), key=lambda c: sum(w * rg.fwd(s, c)[1] for s, w in pos))
-        why = "仮の最終桝（公設汚水桝の位置が資料にないため外周延長が最小の位置に仮置き。下水道台帳・配置図で位置と深さを確認するまで確定しない）"
+        why = ("仮の最終桝（接続先の既設排水桝の位置が資料にないため外周延長が最小の位置に仮置き。既設桝の位置・管底を現地・既存図で確認するまで確定しない）"
+               if existing else
+               "仮の最終桝（公設汚水桝の位置が資料にないため外周延長が最小の位置に仮置き。下水道台帳・配置図で位置と深さを確認するまで確定しない）")
     # ---- 深さの照合: 起点の管底 + 勾配×延長 が公設桝の管底より深くなる出口は、ポンプで圧送する
     # 起点の管底: 標準 0.6m。寒冷地は管の上端が凍結深度より深くなるよう 凍結深度＋0.15m（100A管＋余裕）
     start = max(rules.PIT_START_DEPTH, (frost_depth or 0) + 0.15)
@@ -311,9 +314,11 @@ def drain(R, plan, outlets, grease=None, label="汚水・雑排水", sewer_depth
                 f"{S * 100:g}/100 から流入管底は GL-{need:.2f}m 程度です（ポンプ槽の深さの目安）。")
     else:
         need = start + S * mlen
-        msg += (f" 公設汚水桝の管底深さが資料にないため全て自然流下としました。起点 {start:.2f}m{fr}＋勾配"
+        tgt = "接続先の既設排水桝" if existing else "公設汚水桝"
+        msg += (f" {tgt}の管底深さが資料にないため全て自然流下としました。起点 {start:.2f}m{fr}＋勾配"
                 f"{S * 100:g}/100×最長 {mlen:.0f}m で、最終桝の管底は GL-{need:.2f}m 程度になります。"
-                f"公設汚水桝がこれより浅い場合は汚水ポンプ槽で圧送が必要です（下水道課で既設桝の深さを確認）。")
+                f"{tgt}がこれより浅い場合は汚水ポンプ槽で圧送が必要です（"
+                + ("既存図・現地で既設桝の深さを確認）。" if existing else "下水道課で既設桝の深さを確認）。"))
     if pumps and not drawn:
         msg += (f" それより遠い {sum(1 for _ in far)} 系統は屋外の汚水ポンプ槽 {len(pumps)} 箇所に集め、"
                 f"圧送管 {rules.PUMP_PIPE}A で最終桝へ送ります（汚水・汚物用水中ポンプ、2台交互運転。容量は流入量から選定）。")

@@ -33,6 +33,8 @@ class Options:
     sp_loading: bool = True           # 荷受けステージ・トラックヤードにSPヘッドを設ける（屋内的用途）
     cold_region: bool = False         # 寒冷地（プレファブ冷蔵庫にもSP）
     owner: str = ""                   # 施主標準（"trial"。owner_std.py）
+    kitchen_fuel: str = "gas"         # gas / electric
+    store_rules: bool = True          # 物販店舗（TRIAL等）の売場の実績値を使う（売場に換気扇なし・25kWツイン）
 
     @classmethod
     def from_conditions(cls, c, judg):
@@ -45,7 +47,9 @@ class Options:
                    ventilation=judg["VENT"].required, air_conditioning=judg["AC"].required,
                    sp_scope=_sp_rule(c, "scope_uses"), sp_aux=bool(_sp_rule(c, "aux_hydrant")),
                    sp_loading=getattr(c, "sp_loading", True), cold_region=getattr(c, "cold_region", False),
-                   owner=(getattr(c, "owner_standard", "") or "").lower())
+                   owner=(getattr(c, "owner_standard", "") or "").lower(),
+                   kitchen_fuel=(getattr(c, "kitchen_fuel", "gas") or "gas").lower(),
+                   store_rules=(getattr(c, "owner_standard", "") or "").lower() == "trial" or c.fire_use == "4")
 
 
 def _sp_rule(c, key):
@@ -278,20 +282,28 @@ def design_rooms(plan: Plan, opt: Options):
             d.vent_basis = (f"令20条の2: 20×{A:.1f}/{N:g}={v1:.0f} / 令20条の8: {n}×{A:.1f}×{h}={v2:.0f}"
                             f" → {d.vent_req_m3h:.0f} m3/h")
         if u == "kitchen":
-            v = opt.hood_coef * rules.FIRE_ROOM_K * opt.kitchen_kw
-            d.exhaust_m3h = math.ceil(v / 10) * 10
-            d.exhaust_basis = (f"令20条の3・昭45建告1826: {opt.hood_coef}KQ = {opt.hood_coef}×"
-                               f"{rules.FIRE_ROOM_K}×{opt.kitchen_kw}kW → {d.exhaust_m3h:.0f} m3/h")
-            d.warnings.append("厨房の火気使用量Qは仮定値。器具リストで要確認。")
+            if opt.kitchen_fuel == "electric":
+                # 電気厨房: 燃焼器具がないので令20条の3（火気使用室）の対象外。居室の換気（令20条の2）とフードの捕集で決める
+                d.exhaust_m3h = d.vent_req_m3h
+                d.exhaust_basis = "電気厨房（令20条の3の火気使用室に当たらない）: 居室の必要換気量"
+            else:
+                v = opt.hood_coef * rules.FIRE_ROOM_K * opt.kitchen_kw
+                d.exhaust_m3h = math.ceil(v / 10) * 10
+                d.exhaust_basis = (f"令20条の3・昭45建告1826: {opt.hood_coef}KQ = {opt.hood_coef}×"
+                                   f"{rules.FIRE_ROOM_K}×{opt.kitchen_kw}kW → {d.exhaust_m3h:.0f} m3/h")
+                d.warnings.append("厨房の火気使用量Qは仮定値。器具リストで要確認。")
             hc = getattr(room, "hood_count", 0)
             if hc and hc * rules.HOOD_M3H > d.exhaust_m3h:
                 # フードの面速による排気量が火気使用量による値を上回ることが多い（電気厨房では面速で決まる）
                 d.exhaust_m3h = math.ceil(hc * rules.HOOD_M3H / 10) * 10
                 d.exhaust_basis = (f"フード {hc} 台 × 面速 {rules.HOOD_FACE_V} m/s（1台 約{rules.HOOD_M3H:.0f} m3/h）"
-                                   f" → {d.exhaust_m3h:.0f} m3/h（グロッサリア館 機械-08 のフードリストの決め方。火気使用量による "
-                                   f"{opt.hood_coef}KQ より大きい）")
-                d.warnings.append(f"厨房のフード {hc} 台の排気 {d.exhaust_m3h:.0f} m3/h と同量を外気処理エアコン（2,100 m3/h 程度/台）で給気します"
-                                  "（グロッサリア館 機械-04: OPAC 28kW × 7台）。フード寸法が決まれば面速0.3m/sで再計算してください。")
+                                   f" → {d.exhaust_m3h:.0f} m3/h（グロッサリア館 機械-08 のフードリストの決め方）")
+                sa_k = math.ceil(d.exhaust_m3h * rules.KITCHEN_MAKEUP_RATIO / 10) * 10
+                n_oac = max(1, math.ceil(sa_k / rules.OAC_M3H))
+                d.warnings.append(f"厨房のフード {hc} 台の排気 {d.exhaust_m3h:.0f} m3/h に対し、給気は {rules.KITCHEN_MAKEUP_RATIO:.0%}（{sa_k:.0f} m3/h）"
+                                  "として厨房を負圧に保ちます（臭気・熱を客席へ出さない）。給気は外気処理エアコン"
+                                  f" {rules.OAC_M3H:.0f} m3/h 程度 × {n_oac} 台（冷房 {rules.OAC_KW:g}kW/台、外気負荷 計 約{n_oac * rules.OAC_KW:.0f}kW は"
+                                  "室内機の冷房負荷とは別。グロッサリア館 機械-04 OPAC）。フード寸法が決まれば面速0.3m/sで再計算してください。")
         elif u == "workroom" and "惣菜" in (room.name or "") and not getattr(room, "vent_table", None):
             v = max(d.vent_req_m3h, rules.SOZAI_HOOD_M3H)
             d.exhaust_m3h = math.ceil(v / 10) * 10
@@ -328,7 +340,7 @@ def design_rooms(plan: Plan, opt: Options):
         if trial_sa is not None:
             sa = trial_sa
         elif d.exhaust_basis.startswith("フード "):
-            sa = d.exhaust_m3h
+            sa = math.ceil(d.exhaust_m3h * rules.KITCHEN_MAKEUP_RATIO / 10) * 10
         elif d.exhaust_basis.startswith("惣菜のフード排気"):
             sa = math.ceil(d.exhaust_m3h * rules.SOZAI_MAKEUP_RATIO / 10) * 10
         vt = getattr(room, "vent_table", None)
@@ -341,7 +353,7 @@ def design_rooms(plan: Plan, opt: Options):
             if d.vent_req_m3h and max(vt["ea"], vt["sa"]) < d.vent_req_m3h:
                 d.warnings.append(f"換気機器表の風量 {max(vt['ea'], vt['sa']):.0f} m3/h が必要換気量 "
                                   f"{d.vent_req_m3h:.0f} m3/h（{d.vent_basis}）より少ない。開口・他室からの流入を確認。")
-        elif u == "shop" and opt.ventilation and "客席" not in (room.name or ""):
+        elif u == "shop" and opt.ventilation and opt.store_rules and "客席" not in (room.name or ""):
             q = rules.SHOP_ACH * A * h
             if not rules.SHOP_WALL_FANS:
                 d.exhaust_basis = (f"売場の換気: 換気扇・ダクトを設けず、空調機の外気取入れとバックヤードの給排気で換気"
@@ -377,7 +389,7 @@ def design_rooms(plan: Plan, opt: Options):
             kw = A * rules.COOLING_W_PER_M2.get(u, 150) / 1000
             d.cooling_kw = kw
             n = max(1, math.ceil(A / rules.INDOOR_UNIT_MAX_AREA), math.ceil(kw / rules.INDOOR_UNIT_KW[-1]))
-            is_store = u == "shop" and "客席" not in (room.name or "")   # 飲食の客席は一般の空調（グロッサリア館 PAC-1 14kW）
+            is_store = u == "shop" and opt.store_rules and "客席" not in (room.name or "")   # 飲食の客席は一般の空調（グロッサリア館 PAC-1 14kW）
             if is_store:
                 # 売場: 空冷パッケージ 25kW 同時ツイン（岩出・足利の設計図 約110W/m2）
                 n = max(1, math.ceil(kw / rules.SHOP_PAC_KW))
@@ -400,8 +412,9 @@ def design_rooms(plan: Plan, opt: Options):
             d.warnings.append("内部仕上表の備考「集水桝設置」により集水桝（床排水）を室の中央付近に仮置きしました。位置は厨房機器配置に合わせて調整してください。")
         if "既存グリーストラップ" in room.finish_note or "既存排水ピット" in room.finish_note:
             d.warnings.append(f"内部仕上表の備考: {room.finish_note}（既存設備への接続を確認）")
-        need_est = (u in ("pantry", "workroom", "kitchen") and not room.fixtures) or \
-            (u == "toilet" and not any(f.kind in ("wc_fv", "wc_tank", "urinal") for f in room.fixtures))
+        # 器具が物理的に置けない小さな区画（壁の欠けで切れた断片。1.1m2 の「女子トイレ」等）には推定で器具を置かない
+        need_est = (u in ("pantry", "workroom", "kitchen") and not room.fixtures and A >= 3.0) or \
+            (u == "toilet" and A >= 1.2 and not any(f.kind in ("wc_fv", "wc_tank", "urinal") for f in room.fixtures))
         if need_est:
             room.fixtures = room.fixtures + [f for f in _estimate_fixtures(room)
                                              if not (f.kind == "lav" and any(g.kind == "lav" for g in room.fixtures))]
