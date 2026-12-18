@@ -114,7 +114,22 @@ def _drop_islands(walls, link=300.0, keep_ratio=0.02):
 
 def _is_panel_label(t: str) -> bool:
     """分電盤・動力盤の記号（例: Ｌｰ店舗2, Ｍｰ精肉, Ｐ1売場ｴｱｺﾝ）。室名ではない（郡山八山田 A-101）"""
-    return bool(re.match(r"[ＬＭＰLMP][0-9０-９]*\s*[ｰ\-－‐ー]|[ＰP][0-9０-９]+", t.strip()))
+    return bool(re.match(r"[ＬＭＰLMP][ＰP]?[0-9０-９]*\s*[ｰ\-－‐ー]|[ＰP][0-9０-９]+", t.strip()))
+
+
+_NOTE_PAT = re.compile(r"埋設|塗装|同等品|貼り|貼$|[ＦF][ＬL]\s*[+＋]?\s*[0-9０-９]|下端|作業台|電源|配線|撤去|新設|調整|合わせ|要確認|参照"
+                       # 改訂履歴の注記（例:【210910】厨房レイアウト確定、…ピット掘り込み範囲変更。ドリームホープ館 A-16）
+                       r"|[【\[]\s*[0-9]{6}|確定|変更$"
+                       r"|^[0-9]+\s*[(（]排水[)）]$"       # 排水管径の記入（例: 100(排水)）
+                       # 家具・什器の名前（例: 中量ラック、12人用ロッカー、引き違い書庫。ドリームホープ館 A-16）
+                       r"|ラック$|ロッカー|書庫$|テーブル$|机$|ハンガー$|^ゴンドラ")
+
+
+def _is_note(t: str) -> bool:
+    """仕上げ・電気・器具の注記（例: 作業室壁面埋設ＦＬ900, U.P塗装, 厨房向、作業台上置, 汚垂石：…同等品）。
+    室名の語（作業室・厨房）を含んでも室名ではない（グロッサリア館 A-10-2）"""
+    import unicodedata
+    return bool(_NOTE_PAT.search(unicodedata.normalize("NFKC", t)))
 
 
 def _is_name(t: str) -> bool:
@@ -123,7 +138,7 @@ def _is_name(t: str) -> bool:
         return False
     if re.search(r"(防火|防煙)区画|区画壁|延焼|境界線", t):     # 区画・境界の注記は室名ではない
         return False
-    if _is_panel_label(t):
+    if _is_panel_label(t) or _is_note(t):
         return False
     return bool(re.search(r"[\u3040-\u30ff\u4e00-\u9fff]", t)) and len(t) <= 15
 
@@ -437,7 +452,7 @@ def detect_rooms(plan: Plan, wall_half: float = 60.0, gap_close: float = 150.0,
                             and _norm_label(tx.text) not in signs],
                            key=lambda tx: (tx.x - cpt.x) ** 2 + (tx.y - cpt.y) ** 2)
         known = [(tx.text, classify_use(tx.text)) for tx in inside_xy
-                 if classify_use(tx.text) != "unknown" and not _is_panel_label(tx.text)]
+                 if classify_use(tx.text) != "unknown" and not _is_panel_label(tx.text) and not _is_note(tx.text)]
         # 「PS仮配置」等の注記: シャフト類の名前は小さい室（≦20m2）にだけ付ける
         known = [(t, u) for t, u in known if not (u in ("ps", "ds", "eps") and r.area_m2 > 20)]
         inside = [t for t in inside if not (classify_use(t) in ("ps", "ds", "eps") and r.area_m2 > 20)]
@@ -458,6 +473,14 @@ def detect_rooms(plan: Plan, wall_half: float = 60.0, gap_close: float = 150.0,
             r.name = names[0] if names else ""
     rooms = _merge_islands(rooms, wall_half)
     rooms = _merge_toilet_anterooms(rooms)
+    # 飲食店の調理室（ガス・フードあり）: 「調理室」で室内に「フード」の記載があれば火気使用室（厨房）とする。
+    # TRIAL の作業室（電気・フードなし）は従来どおり作業室（グロッサリア館 A-10-2: 洋食・ベーカリー・ジェラート調理室に SUSフード）
+    import unicodedata as _ud
+    for r in rooms:
+        r.hood_count = sum(1 for tx in plan.texts if _ud.normalize("NFKC", tx.text).strip() in ("フード", "排気フード")
+                           and r.poly.contains(Point(tx.x, tx.y)))
+        if r.use == "workroom" and "調理" in (r.name or "") and r.hood_count:
+            r.use = "kitchen"
     # プレファブ冷蔵庫・冷凍庫の内部の区切り（棚・パネル割り）: 名前のない小さな領域で冷蔵庫に接するものは冷蔵庫の一部
     changed = True
     while changed:          # 区切りが連なる場合があるので、冷蔵庫から順に広げる

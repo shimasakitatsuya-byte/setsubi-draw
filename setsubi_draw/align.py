@@ -29,7 +29,7 @@ def _rot(p, k):
     return [(x, y), (-y, x), (-x, -y), (y, -x)][k]
 
 
-def align(part_lines, plan_lines, search_center=None, search_radius=25000.0):
+def align(part_lines, plan_lines, search_center=None, search_radius=25000.0, points=None, zone=None):
     """part_lines（部分図の線, mm）を plan_lines（建物平面図の線, mm）に合わせる変換を返す。
 
     戻り値: (k, dx, dy, score) … 点 p は rot90^k(p) + (dx, dy) に写る
@@ -63,12 +63,35 @@ def align(part_lines, plan_lines, search_center=None, search_radius=25000.0):
         C = C[nx - 1:NX, ny - 1:NY]          # 部分図が平面図内に収まる位置
         if C.size == 0:
             continue
+        if points and zone is not None:
+            # 線の一致の上位の候補から、接続点が対象の室（zone）に最も多く入る位置を選ぶ
+            # （ドリームホープ館 産直作業室: 線の一致だけでは冷蔵庫の壁に合って 2〜6m ずれた）
+            from shapely.geometry import Point as _P
+            flat = np.argsort(C, axis=None)[::-1][:400]
+            cmax = float(C.max())
+            cand = None
+            for f in flat:
+                i, j = np.unravel_index(f, C.shape)
+                if C[i, j] < 0.6 * cmax:
+                    break
+                dx = X0 + i * CELL - x0
+                dy = Y0 + j * CELL - y0
+                inn = sum(1 for p in points if zone.contains(_P(*(lambda q: (q[0] + dx, q[1] + dy))(_rot(p, k)))))
+                sc = float(C[i, j]) / max(1.0, Q.sum())
+                key = (inn, sc)
+                if cand is None or key > cand[0]:
+                    cand = (key, (k, dx, dy, sc))
+            if cand and (best is None or cand[0] > best[4]):
+                best = cand[1] + (cand[0],)
+            continue
         i, j = np.unravel_index(np.argmax(C), C.shape)
         score = float(C[i, j]) / max(1.0, Q.sum())
         if best is None or score > best[3]:
             dx = X0 + i * CELL - x0
             dy = Y0 + j * CELL - y0
             best = (k, dx, dy, score)
+    if best is not None and len(best) == 5:
+        best = best[:4]
     return best
 
 

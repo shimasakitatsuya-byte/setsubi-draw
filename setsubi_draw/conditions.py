@@ -92,6 +92,9 @@ class BuildingConditions:
     # 平面詳細図・機器表など（JWW）: 「ＧＴ」「グリストラップ」の記載があれば GT を図面どおり室内型にする
     detail_plans: list = field(default_factory=list)
     gt_indoor: bool = False            # GTを作業室ごとの室内型にする（平面詳細図に室内の「ＧＴ」の記載がある等。草津矢橋 A-11,12）
+    kitchen_fuel: str = "gas"          # 厨房の熱源 gas / electric（電気厨房は令20条の3の火気使用室に当たらない。グロッサリア館 機械-08「ガスの使用はない」）
+    koji_abc: bool = True              # A/B/C工事区分表を出す（テナント出店）。施主の一括発注（市の改修等）は False＝全て本工事
+    raised_floor: bool = False         # 上げ床（床下点検口・床下配管ができる。グロッサリア館 FL=GL+800）: 改修でも GT を屋外に置ける（機械-10 GT 屋外2台）
     renovation: bool = False           # 既存建物の改修（伊勢崎 2026-12-17: 屋外排水を新設しにくいので GT は作業室ごとの室内型。機器表 GT-1〜3 室内）
     cold_region: bool = False          # 寒冷地（給水の地下型水抜栓・凍結深度・SP不凍液の注記）
     roof_plan: str = ""                # 屋根伏図（JWW）: 竪樋の位置（雨水）
@@ -105,6 +108,12 @@ class BuildingConditions:
     site_points: dict = field(default_factory=dict)
     downspouts: list = field(default_factory=list)  # 竪樋・樋桝の位置 [(x, y)] を直接指定（配置図の「樋桝」を平面図座標へ変換したもの等）
     sp_loading: bool = True            # 荷受けステージ・トラックヤードにSPヘッド（屋内的用途で床面積に算入）。開放の庇下なら False
+    # 基礎梁の貫通孔（構造図の地中梁貫通補強材一覧・床伏図）の位置 [(x, y)]（平面図座標 mm）。床下の排水はこの孔から外へ出す
+    beam_sleeves: list = field(default_factory=list)
+    # 同じ敷地で設備を共用する他の建物（ドリームホープ館: 浄化槽・井戸・受水槽をグロッサリア館と共用、578人槽）。
+    # 各要素 {"name": 名前, "area": 延床m2, "use": "物販"|"飲食"|"事務所"|… または "n_per_m2": 人員算定の係数,
+    #         "dfu": 合流する排水負荷（省略時は延床×0.15）, "join": [x, y]（平面図座標の合流点。省略時は浄化槽の人槽だけに足す）}
+    site_buildings: list = field(default_factory=list)
     septic: bool = False               # 下水道処理区域外 → 汚水・雑排水の放流先は敷地内の合併浄化槽（site_points["sewer"] に位置）
     site_plan: str = ""                # 設備の配置図・外構図（JWW）: 公設汚水桝・量水器の位置
     fixture_table: str = ""            # 衛生器具表（機械設備図の器具表 JWW）: 室ごとの器具の種類と台数（推定より優先）
@@ -119,6 +128,9 @@ class BuildingConditions:
     def __post_init__(self):
         # TRIAL標準は局所給湯（作業室ごとの電気温水器。草津矢橋・郡山八山田の設備図）
         if (self.owner_standard or "").lower() == "trial" and self.hot_water == "auto":
+            self.hot_water = "local"
+        # 既存建物の改修は局所式の電気温水器（伊勢崎・グロッサリア館 機械-10 EH 2台。中央式の給湯機・配管を新設しない）
+        if self.renovation and self.hot_water == "auto":
             self.hot_water = "local"
 
     @property

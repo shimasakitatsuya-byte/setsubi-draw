@@ -159,7 +159,7 @@ def compute(B) -> Takeoff:
         if len(r.routes.get("R", [])) > 1:
             for rt in r.routes["R"]:
                 kw = sum(t.load for t in rt.terminals)
-                T.add(fl, "R", "3 器具・機器", "屋外機（空冷パッケージ・別途工事）" if getattr(r, "ac_package", False)
+                T.add(fl, "R", "3 器具・機器", ("屋外機（空冷パッケージ）" if getattr(r, "ac_package_main", False) else "屋外機（空冷パッケージ・別途工事）") if getattr(r, "ac_package", False)
                       else "屋外機（ビル用マルチ）", "", f"{math.ceil(kw / 2) * 2:.0f}kW級", "台", 1)
         for xy, names in r.sources.items():
             for nm in names:
