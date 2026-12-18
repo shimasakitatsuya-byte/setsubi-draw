@@ -162,6 +162,27 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
                 r.vent_table = v
                 hit.append(r.name)
         finish_notes.append(f"換気機器表: {len(hit)}室の換気量を機器表の風量にしました（{'・'.join(hit)}）")
+    if getattr(cond, "law_checklist", "") and cond.law_checklist.lower().endswith(".jww"):
+        import unicodedata
+        try:
+            at = _read_area_table(cond.law_checklist)
+        except Exception:
+            at = {}
+        norm = lambda s: re.sub(r"[\s（）()]", "", unicodedata.normalize("NFKC", s or ""))
+        cnt = {}
+        for r in plan.rooms:
+            cnt[norm(r.name)] = cnt.get(norm(r.name), 0) + 1
+        hit = []
+        for r in plan.rooms:
+            k = norm(r.name)
+            v = next((a for n, a in at.items() if norm(n) == k), None)
+            # 図面の線で室が割れて小さく読めたときだけ（面積表の方が15%以上大きい・同名の室が1つ）
+            if v and cnt.get(k) == 1 and v > r.area_m2 * 1.15 and v < r.area_m2 * 4:
+                hit.append(f"{r.name} {r.area_m2:.1f}→{v:.1f}")
+                r.area_table = v
+        if hit:
+            finish_notes.append("面積表: 図面の線（プレハブ・作業台等）で室が割れて小さく読めた室は、換気・空調・器具の計算に"
+                                "面積表の床面積（壁芯）を使いました: " + "・".join(hit))
     plan.site = None
     if getattr(cond, "site_plan", "") and floor.level == min(f.level for f in cond.floors):
         from . import site_reader
@@ -428,7 +449,11 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
                         _cluster([t for t in ts if t.room_id not in food_ids], rules.PERIM_CLUSTER * 1000)
                 else:
                     cl = _cluster(ts, rules.PERIM_CLUSTER * 1000)
-                groups = [(_outfall_clear(plan, g), g, True) for g in cl]
+                groups = [(_outfall_clear(plan, g, sleeves=getattr(cond, "beam_sleeves", None)), g, True) for g in cl]
+                if getattr(cond, "beam_sleeves", None):
+                    R.warnings.append(f"床下の排水は、構造図で指定された基礎梁の貫通孔（{len(cond.beam_sleeves)} か所）のうち器具群に近いものから"
+                                      "外へ出しました（構造特記: 特記以外の梁貫通孔は設けない）。孔の径（φ50〜150）が排水管径＋保温・勾配の"
+                                      "余裕に足りるかを確認してください。")
                 grid.cold_pen = 60.0
                 for src, g, outside in groups:
                     _route_pipe(sysk, src, g, outside, "外壁貫通")
@@ -624,10 +649,11 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
                     gl += [[t] for t in g]
                 else:
                     gl.append(g)
-            groups_r = [(ext.interpolate(ext.project(Point(sum(t.x for t in g) / len(g), sum(t.y for t in g) / len(g)))), g)
+            groups_r = [(_ac_wall_point(plan, Point(sum(t.x for t in g) / len(g), sum(t.y for t in g) / len(g))), g)
                         for g in gl]
             R.warnings[-1:] = [w for w in R.warnings[-1:] if not w.startswith("屋外機位置は外壁上に仮置き")]
-            R.warnings.append(f"冷媒: TRIAL標準により室ごとの空冷パッケージとし、屋外機 {len(groups_r)} 台を室内機に最も近い外壁上に仮置きしました。"
+            R.warnings.append(f"冷媒: TRIAL標準により室ごとの空冷パッケージとし、屋外機 {len(groups_r)} 台を室内機に最も近い外壁上に仮置きしました"
+                              "（客用出入口・風除室のある正面の外壁には置かない）。"
                               + owner_std.AC_NOTE + (owner_std.AC_NOTE_COLD if getattr(cond, "cold_region", False) else ""))
             R.ac_package = True
         elif cond.outdoor_unit_xy or total_kw <= rules.OUTDOOR_UNIT_MAX_KW:
@@ -671,6 +697,42 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
         for w in d.warnings:
             R.warnings.append(f"[{d.room.name or '室' + str(d.room.id)}] {w}")
     return R
+
+
+def _ac_wall_point(plan, c):
+    """屋外機の仮置き位置: 室内機群に最も近い外壁上の点。ただし客用出入口（風除室・ポーチ）のある正面の外壁は避ける
+    （客の動線・駐車場側に屋外機を並べない。ドリームホープ館: 売場の屋外機が正面に出ていた）。"""
+    ext = plan.outline.exterior
+    q = ext.interpolate(ext.project(c))
+    ents = [r.poly.representative_point() for r in plan.rooms if re.search(r"風除室|ポーチ|エントランス|客用出入口", r.name or "")]
+    if not ents:
+        return q
+    cs = list(ext.coords)
+    segs = [LineString([cs[i], cs[i + 1]]) for i in range(len(cs) - 1)]
+    def front(seg):
+        # 出入口から 8m 以内にある外壁の辺と、それと同じ直線上（平行・ずれ 1m 以内）の辺は正面
+        (x1, y1), (x2, y2) = seg.coords
+        L = math.hypot(x2 - x1, y2 - y1) or 1.0
+        for e in ents:
+            if seg.distance(e) < 8000:
+                return True
+        return False
+    fr = [g for g in segs if front(g)]
+    def on_front_line(seg):
+        (x1, y1), (x2, y2) = seg.coords
+        for f in fr:
+            (a1, b1), (a2, b2) = f.coords
+            L = math.hypot(a2 - a1, b2 - b1) or 1.0
+            par = abs((x2 - x1) * (b2 - b1) - (y2 - y1) * (a2 - a1)) / L < 0.05 * max(1.0, math.hypot(x2 - x1, y2 - y1))
+            off = abs((a2 - a1) * (b1 - y1) - (b2 - b1) * (a1 - x1)) / L
+            if par and off < 1500:
+                return True
+        return False
+    ok = [g for g in segs if g.length > 2000 and not on_front_line(g)]
+    if not ok or not any(g.distance(q) < 1 for g in segs if on_front_line(g)):
+        return q
+    best = min(ok, key=lambda g: g.distance(c))
+    return best.interpolate(best.project(c))
 
 
 _GT_PAT = re.compile(r"^(ＧＴ|GT)(-?\d+)?$|グリストラップ|グリーストラップ|グリース阻集器")
@@ -830,8 +892,9 @@ def _add_kitchen(R, plan, ksh, terms, opt):
         R.warnings.append(f"厨房図 {path}: 位置合わせの一致度が低い（{tf[3]:.2f}）。配置を確認してください。")
 
 
-def _outfall_clear(plan, ts):
-    """器具群から外壁への出口。冷凍庫・冷蔵庫・屋外扱いの室を横切らない最寄りの外壁上の点を選ぶ。"""
+def _outfall_clear(plan, ts, sleeves=None):
+    """器具群から外壁への出口。冷凍庫・冷蔵庫・屋外扱いの室を横切らない最寄りの外壁上の点を選ぶ。
+    sleeves（基礎梁の貫通孔の位置）があれば、出口はその孔に限る（ドリームホープ館 S13: 特記以外の梁貫通孔は不可）。"""
     from shapely.geometry import LineString
     cx = sum(t.x for t in ts) / len(ts)
     cy = sum(t.y for t in ts) / len(ts)
@@ -841,6 +904,15 @@ def _outfall_clear(plan, ts):
     avoid = [r.poly.buffer(-150) for r in plan.rooms if r.use in ("cold", "outdoor", "machine", "shop")]
     avoid = [a for a in avoid if not a.is_empty] + list(plan.fire_lines)
     n = max(40, int(ext.length / 1000))
+    if sleeves:
+        sl = [ext.interpolate(ext.project(Point(x, y))) for x, y in sleeves]
+        sl = sorted(sl, key=lambda p: math.hypot(p.x - cx, p.y - cy))
+        for p in sl:
+            ln = LineString([(cx, cy), (p.x, p.y)])
+            if not any(ln.intersects(a) for a in avoid):
+                return (p.x, p.y)
+        if sl:
+            return (sl[0].x, sl[0].y)
     cands = sorted((ext.interpolate(i / n, normalized=True) for i in range(n)),
                    key=lambda p: math.hypot(p.x - cx, p.y - cy))
     for p in cands[:60]:
@@ -1335,6 +1407,26 @@ class BuildingResult:
     risers: list = field(default_factory=list)   # 階ごとの立管サイズ
     warnings: list = field(default_factory=list)
     spec: object = None
+
+
+def _read_area_table(path) -> dict:
+    """面積表（法チェックリスト A-04 等）の「室名 … 計算式 … 面積」の行から室ごとの床面積 [m2] を読む。
+    同じ行の右側にある小数（例: 51.9200）を採る。同じ室名が2行以上あれば読まない（どれか決められない）。"""
+    import unicodedata
+    from . import jww_reader as jr
+    T = [(re.sub(r"\s", "", unicodedata.normalize("NFKC", e.text)), e.data[0], e.data[1], max(e.data[5], 1.0))
+         for e in jr.entities_mm(jr.read(path)) if e.kind == "text" and e.text.strip()]
+    num = re.compile(r"^[0-9,]+\.[0-9]{2,4}$")
+    out, seen = {}, {}
+    for t, x, y, h in T:
+        if not (2 <= len(t) <= 12) or analyze.classify_use(t) == "unknown" or num.match(t):
+            continue
+        row = sorted((xx - x, float(tt.replace(",", ""))) for tt, xx, yy, hh in T
+                     if num.match(tt) and abs(yy - y) < h * 0.6 and 0 < xx - x < 60000)
+        if row:
+            seen[t] = seen.get(t, 0) + 1
+            out[t] = row[0][1]
+    return {k: v for k, v in out.items() if seen[k] == 1 and 0.5 <= v <= 20000}
 
 
 def _read_checklist(cond) -> list:

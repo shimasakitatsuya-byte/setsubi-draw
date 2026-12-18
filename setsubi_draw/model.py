@@ -32,9 +32,13 @@ class Room:
     hood_count: int = 0               # 室内の「フード」の記載の数（飲食店の調理室。グロッサリア館 A-10-2 は12＝機械-08 のフード12台）
     merged_names: list = field(default_factory=list)   # 壁の欠落で統合された室の名前
     vent_table: dict | None = None    # 換気機器表の値 {"ea": 排気m3/h, "sa": 給気m3/h, "ids": [...]}
+    # 面積表（法チェックリスト）の床面積 [m2]（壁芯）。図面の線（プレハブ・作業台）で室が割れて小さく読めた場合に使う
+    area_table: float | None = None
 
     @property
     def area_m2(self) -> float:
+        if self.area_table:
+            return self.area_table
         return self.poly.area / 1e6
 
 
