@@ -92,6 +92,7 @@ class BuildingConditions:
     # 平面詳細図・機器表など（JWW）: 「ＧＴ」「グリストラップ」の記載があれば GT を図面どおり室内型にする
     detail_plans: list = field(default_factory=list)
     gt_indoor: bool = False            # GTを作業室ごとの室内型にする（平面詳細図に室内の「ＧＴ」の記載がある等。草津矢橋 A-11,12）
+    raised_floor: bool = False         # 上げ床（床下点検口・床下配管ができる。グロッサリア館 FL=GL+800）: 改修でも GT を屋外に置ける（機械-10 GT 屋外2台）
     renovation: bool = False           # 既存建物の改修（伊勢崎 2026-12-17: 屋外排水を新設しにくいので GT は作業室ごとの室内型。機器表 GT-1〜3 室内）
     cold_region: bool = False          # 寒冷地（給水の地下型水抜栓・凍結深度・SP不凍液の注記）
     roof_plan: str = ""                # 屋根伏図（JWW）: 竪樋の位置（雨水）
@@ -119,6 +120,9 @@ class BuildingConditions:
     def __post_init__(self):
         # TRIAL標準は局所給湯（作業室ごとの電気温水器。草津矢橋・郡山八山田の設備図）
         if (self.owner_standard or "").lower() == "trial" and self.hot_water == "auto":
+            self.hot_water = "local"
+        # 既存建物の改修は局所式の電気温水器（伊勢崎・グロッサリア館 機械-10 EH 2台。中央式の給湯機・配管を新設しない）
+        if self.renovation and self.hot_water == "auto":
             self.hot_water = "local"
 
     @property

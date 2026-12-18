@@ -472,10 +472,10 @@ def detect_rooms(plan: Plan, wall_half: float = 60.0, gap_close: float = 150.0,
     # TRIAL の作業室（電気・フードなし）は従来どおり作業室（グロッサリア館 A-10-2: 洋食・ベーカリー・ジェラート調理室に SUSフード）
     import unicodedata as _ud
     for r in rooms:
-        if r.use == "workroom" and "調理" in (r.name or ""):
-            if any("フード" in _ud.normalize("NFKC", tx.text) for tx in plan.texts
-                   if r.poly.contains(Point(tx.x, tx.y))):
-                r.use = "kitchen"
+        r.hood_count = sum(1 for tx in plan.texts if _ud.normalize("NFKC", tx.text).strip() in ("フード", "排気フード")
+                           and r.poly.contains(Point(tx.x, tx.y)))
+        if r.use == "workroom" and "調理" in (r.name or "") and r.hood_count:
+            r.use = "kitchen"
     # プレファブ冷蔵庫・冷凍庫の内部の区切り（棚・パネル割り）: 名前のない小さな領域で冷蔵庫に接するものは冷蔵庫の一部
     changed = True
     while changed:          # 区切りが連なる場合があるので、冷蔵庫から順に広げる

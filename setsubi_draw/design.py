@@ -283,6 +283,15 @@ def design_rooms(plan: Plan, opt: Options):
             d.exhaust_basis = (f"令20条の3・昭45建告1826: {opt.hood_coef}KQ = {opt.hood_coef}×"
                                f"{rules.FIRE_ROOM_K}×{opt.kitchen_kw}kW → {d.exhaust_m3h:.0f} m3/h")
             d.warnings.append("厨房の火気使用量Qは仮定値。器具リストで要確認。")
+            hc = getattr(room, "hood_count", 0)
+            if hc and hc * rules.HOOD_M3H > d.exhaust_m3h:
+                # フードの面速による排気量が火気使用量による値を上回ることが多い（電気厨房では面速で決まる）
+                d.exhaust_m3h = math.ceil(hc * rules.HOOD_M3H / 10) * 10
+                d.exhaust_basis = (f"フード {hc} 台 × 面速 {rules.HOOD_FACE_V} m/s（1台 約{rules.HOOD_M3H:.0f} m3/h）"
+                                   f" → {d.exhaust_m3h:.0f} m3/h（グロッサリア館 機械-08 のフードリストの決め方。火気使用量による "
+                                   f"{opt.hood_coef}KQ より大きい）")
+                d.warnings.append(f"厨房のフード {hc} 台の排気 {d.exhaust_m3h:.0f} m3/h と同量を外気処理エアコン（2,100 m3/h 程度/台）で給気します"
+                                  "（グロッサリア館 機械-04: OPAC 28kW × 7台）。フード寸法が決まれば面速0.3m/sで再計算してください。")
         elif u == "workroom" and "惣菜" in (room.name or "") and not getattr(room, "vent_table", None):
             v = max(d.vent_req_m3h, rules.SOZAI_HOOD_M3H)
             d.exhaust_m3h = math.ceil(v / 10) * 10
@@ -318,6 +327,8 @@ def design_rooms(plan: Plan, opt: Options):
                                    "（排気は扉ガラリ・売場経由。郡山八山田 FS-1〜3、草津矢橋 FS-1）")
         if trial_sa is not None:
             sa = trial_sa
+        elif d.exhaust_basis.startswith("フード "):
+            sa = d.exhaust_m3h
         elif d.exhaust_basis.startswith("惣菜のフード排気"):
             sa = math.ceil(d.exhaust_m3h * rules.SOZAI_MAKEUP_RATIO / 10) * 10
         vt = getattr(room, "vent_table", None)
@@ -330,7 +341,7 @@ def design_rooms(plan: Plan, opt: Options):
             if d.vent_req_m3h and max(vt["ea"], vt["sa"]) < d.vent_req_m3h:
                 d.warnings.append(f"換気機器表の風量 {max(vt['ea'], vt['sa']):.0f} m3/h が必要換気量 "
                                   f"{d.vent_req_m3h:.0f} m3/h（{d.vent_basis}）より少ない。開口・他室からの流入を確認。")
-        elif u == "shop" and opt.ventilation:
+        elif u == "shop" and opt.ventilation and "客席" not in (room.name or ""):
             q = rules.SHOP_ACH * A * h
             if not rules.SHOP_WALL_FANS:
                 d.exhaust_basis = (f"売場の換気: 換気扇・ダクトを設けず、空調機の外気取入れとバックヤードの給排気で換気"
@@ -366,13 +377,14 @@ def design_rooms(plan: Plan, opt: Options):
             kw = A * rules.COOLING_W_PER_M2.get(u, 150) / 1000
             d.cooling_kw = kw
             n = max(1, math.ceil(A / rules.INDOOR_UNIT_MAX_AREA), math.ceil(kw / rules.INDOOR_UNIT_KW[-1]))
-            if u == "shop":
+            is_store = u == "shop" and "客席" not in (room.name or "")   # 飲食の客席は一般の空調（グロッサリア館 PAC-1 14kW）
+            if is_store:
                 # 売場: 空冷パッケージ 25kW 同時ツイン（岩出・足利の設計図 約110W/m2）
                 n = max(1, math.ceil(kw / rules.SHOP_PAC_KW))
                 d.warnings.append(f"売場の空調は空冷パッケージ {rules.SHOP_PAC_KW:g}kW 同時ツイン × {n} 組"
                                   f"（{rules.COOLING_W_PER_M2['shop']}W/m2 × {A:.0f}m2 = {kw:.0f}kW。岩出・足利の設計図の実績）。")
             unit = next(c for c in rules.INDOOR_UNIT_KW if c >= kw / n - 1e-6) if kw / n <= rules.INDOOR_UNIT_KW[-1] else rules.INDOOR_UNIT_KW[-1]
-            if u == "shop":
+            if is_store:
                 unit = rules.SHOP_PAC_KW
             for (x, y) in _grid_points(room, n, 600):
                 d.indoor_units.append((x, y, unit))
@@ -388,7 +400,7 @@ def design_rooms(plan: Plan, opt: Options):
             d.warnings.append("内部仕上表の備考「集水桝設置」により集水桝（床排水）を室の中央付近に仮置きしました。位置は厨房機器配置に合わせて調整してください。")
         if "既存グリーストラップ" in room.finish_note or "既存排水ピット" in room.finish_note:
             d.warnings.append(f"内部仕上表の備考: {room.finish_note}（既存設備への接続を確認）")
-        need_est = (u in ("pantry", "workroom") and not room.fixtures) or \
+        need_est = (u in ("pantry", "workroom", "kitchen") and not room.fixtures) or \
             (u == "toilet" and not any(f.kind in ("wc_fv", "wc_tank", "urinal") for f in room.fixtures))
         if need_est:
             room.fixtures = room.fixtures + [f for f in _estimate_fixtures(room)
@@ -520,8 +532,8 @@ def _estimate_fixtures(room):
     if room.use == "pantry":
         p = ring.interpolate(0.1, normalized=True)
         return [FixtureInsert("sink", p.x, p.y, "推定")]
-    if room.use == "workroom":
-        # 作業室（店舗バックヤードの精肉・鮮魚・惣菜等）: 料理場流し 約25m2に1台・手洗器1台を壁沿いに、
+    if room.use in ("workroom", "kitchen"):
+        # 作業室・厨房（飲食店の調理室。グロッサリア館で厨房扱いにしたら器具が0になっていた）（店舗バックヤードの精肉・鮮魚・惣菜等）: 料理場流し 約25m2に1台・手洗器1台を壁沿いに、
         # 床排水（グレーチング・集水桝）1箇所を室の中央付近に置く。厨房機器図があればそちらを優先する ★
         n = max(1, round(A / 25.0))
         kinds = ["kitchen"] * n + ["hand"]

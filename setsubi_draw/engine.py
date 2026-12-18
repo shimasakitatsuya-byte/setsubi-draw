@@ -6,6 +6,7 @@
 """
 from __future__ import annotations
 import math
+import os
 import re
 from collections import defaultdict
 from dataclasses import dataclass, field
@@ -413,7 +414,8 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
         # 作業室ごとの室内型（最終の排水器具から3m以内。北見の設計図、2026-12-16 ユーザー決定）
         # 既存建物の改修も室内型（屋外の排水管・桝を新設しにくい。伊勢崎の機器表 GT-1〜3 室内、2026-12-17）
         gt_out = rules.GT_MODE == "outdoor" and buried and not getattr(cond, "cold_region", False) \
-            and not getattr(cond, "renovation", False) and not getattr(cond, "gt_indoor", False) \
+            and not (getattr(cond, "renovation", False) and not getattr(cond, "raised_floor", False)) \
+            and not getattr(cond, "gt_indoor", False) \
             and not (sysk == "D" and _gt_in_drawings(cond, plan, food_ids, R))
         if sysk == "D" and food_ids and not gt_out:
             ts = _grease_traps(ts)
@@ -442,7 +444,13 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
                     R.warnings.append("トラックヤードの排水は平面図の排水ポンプ槽の位置に PD-1（ピット 600×600×1000H 程度、"
                                       "TRIAL標準図）を置きました。ポンプの吐出し先（雨水系か汚水系か）は荷受場の汚れの程度で決まるため、"
                                       "設計者に確認してください（油・洗浄水を含むなら汚水系）。")
-                if cond.septic:
+                if cond.septic and getattr(cond, "renovation", False):
+                    n = math.ceil(0.075 * (cond.total_area or plan.outline.area / 1e6) / 10) * 10
+                    R.warnings.append(f"既存建物の改修のため、汚水・雑排水は敷地内の既設の排水桝・浄化槽（隣接棟のものを含む）へ接続する前提です"
+                                      f"（グロッサリア館 機械-09: 隣のドリームホープ館の排水桝17へ接続、浄化槽は既設で臭突管のみ本工事）。"
+                                      f"既設浄化槽の処理対象人員に、この建物の負荷 約{n} 人（JIS A 3302 n=0.075A）を加えて余裕があるか確認してください。"
+                                      "仮の最終桝の位置は既設桝の位置に合わせて直してください。")
+                elif cond.septic:
                     n = math.ceil(0.075 * (cond.total_area or plan.outline.area / 1e6) / 10) * 10
                     R.warnings.append(f"合併浄化槽の処理対象人員（JIS A 3302 店舗・マーケット n=0.075A）は 約{n} 人槽です"
                                       "（延べ面積から。浄化槽の容量・構造は浄化槽設備図と浄化槽法・構造基準で決まり、本ソフトでは作図しない）。"
@@ -673,7 +681,10 @@ def _gt_in_drawings(cond, plan, food_ids, R) -> bool:
                 any(r.poly.buffer(1500).contains(Point(t.x, t.y)) for r in rooms):
             hit.append("平面図")
             break
+    floor_paths = {os.path.basename(getattr(f, "path", "") or "") for f in (cond.floors or [])}
     for p in getattr(cond, "detail_plans", None) or []:
+        if os.path.basename(p) in floor_paths:
+            continue        # 入力の平面図そのもの: 上で文字の位置（作業室の中か）を見ている。凡例の「グリーストラップ蓋」だけでは室内にしない（グロッサリア館）
         try:
             from . import jww_reader as jr
             d = jr.read(p)
