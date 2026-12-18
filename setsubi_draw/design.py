@@ -304,6 +304,16 @@ def design_rooms(plan: Plan, opt: Options):
                                   "として厨房を負圧に保ちます（臭気・熱を客席へ出さない）。給気は外気処理エアコン"
                                   f" {rules.OAC_M3H:.0f} m3/h 程度 × {n_oac} 台（冷房 {rules.OAC_KW:g}kW/台、外気負荷 計 約{n_oac * rules.OAC_KW:.0f}kW は"
                                   "室内機の冷房負荷とは別。グロッサリア館 機械-04 OPAC）。フード寸法が決まれば面速0.3m/sで再計算してください。")
+        elif u == "workroom" and "惣菜" in (room.name or "") and not getattr(room, "vent_table", None) \
+                and opt.owner != owner_std.TRIAL:
+            hc = getattr(room, "hood_count", 0)
+            v = max(d.vent_req_m3h, hc * rules.HOOD_M3H if hc else rules.SOZAI_HOOD_M3H_GENERAL)
+            d.exhaust_m3h = math.ceil(v / 10) * 10
+            d.exhaust_basis = ((f"フード {hc} 台 × 約{rules.HOOD_M3H:.0f} m3/h" if hc else
+                                f"惣菜のフード排気の目安 {rules.SOZAI_HOOD_M3H_GENERAL:.0f} m3/h（ドリームホープ館 KFE-1〜3 フード3台）")
+                               + "。給気はファンを設けず外気取入口（OAG）から同量を自然給気")
+            d.warnings.append(f"惣菜作業室はフード排気 {d.exhaust_m3h:.0f} m3/h とし、給気は外気取入口（OAG・防虫網付）から同量を"
+                              "自然給気としました（ドリームホープ館 機械-07）。フードの台数・寸法は厨房図で確認してください。")
         elif u == "workroom" and "惣菜" in (room.name or "") and not getattr(room, "vent_table", None):
             v = max(d.vent_req_m3h, rules.SOZAI_HOOD_M3H)
             d.exhaust_m3h = math.ceil(v / 10) * 10
@@ -337,6 +347,11 @@ def design_rooms(plan: Plan, opt: Options):
                 trial_sa = n_fs * owner_std.STORE_FS_M3H
                 d.exhaust_basis = (f"TRIAL標準: 倉庫は給気ファン FS {n_fs}台 × {owner_std.STORE_FS_M3H} m3/h"
                                    "（排気は扉ガラリ・売場経由。郡山八山田 FS-1〜3、草津矢橋 FS-1）")
+        elif opt.owner != owner_std.TRIAL and opt.store_rules and not getattr(room, "vent_table", None):
+            hit = next((v for v in rules.VENT_BY_NAME_GENERAL if v[0] in (room.name or "")), None)
+            if hit:
+                d.exhaust_m3h = max(hit[1], d.exhaust_m3h)
+                d.exhaust_basis = f"機器表の実績（ドリームホープ館 機械-04）: {hit[2]} {hit[1]} m3/h"
         if trial_sa is not None:
             sa = trial_sa
         elif d.exhaust_basis.startswith("フード "):
@@ -355,7 +370,20 @@ def design_rooms(plan: Plan, opt: Options):
                                   f"{d.vent_req_m3h:.0f} m3/h（{d.vent_basis}）より少ない。開口・他室からの流入を確認。")
         elif u == "shop" and opt.ventilation and opt.store_rules and "客席" not in (room.name or ""):
             q = rules.SHOP_ACH * A * h
-            if not rules.SHOP_WALL_FANS:
+            if opt.owner != owner_std.TRIAL:
+                # TRIAL以外: 天井換気扇で 0.3回/h（令20条の8）。ドリームホープ館 FE-1 460m3/h × 5台
+                q = rules.SHOP_SICKHOUSE_ACH * A * h
+                d.vent_req_m3h = math.ceil(q / 10) * 10
+                d.vent_basis = f"令20条の8: {rules.SHOP_SICKHOUSE_ACH}×{A:.1f}×{h}={q:.0f}（法28条の開口がある前提で令20条の2は不要）"
+                n_f = max(1, math.ceil(q / rules.SHOP_CEILING_FAN_M3H))
+                d.exhaust_m3h = n_f * rules.SHOP_CEILING_FAN_M3H
+                d.exhaust_basis = (f"売場の換気: 天井換気扇（24時間換気） {n_f}台 × {rules.SHOP_CEILING_FAN_M3H:.0f} m3/h"
+                                   f" ≧ {d.vent_req_m3h:.0f} m3/h（{d.vent_basis}。ドリームホープ館 FE-1）")
+                d.warnings.append(f"売場は天井換気扇 {n_f} 台（{rules.SHOP_CEILING_FAN_M3H:.0f} m3/h）で24時間換気とし、給気は外壁の外気取入口"
+                                  "（防虫網付）からとしました。窓・扉による換気上有効な開口（法28条2項、床面積の1/20以上）を意匠図で確認し、"
+                                  "足りなければ令20条の2（20×A/N）の換気量が必要です。")
+                sa = 0
+            elif not rules.SHOP_WALL_FANS:
                 d.exhaust_basis = (f"売場の換気: 換気扇・ダクトを設けず、空調機の外気取入れとバックヤードの給排気で換気"
                                    f"（岩出・足利の設計図）。必要換気量 {d.vent_req_m3h:.0f} m3/h（{d.vent_basis}）")
                 d.warnings.append(f"売場には換気扇・ダクトを設けません（岩出・足利の設計図）。必要換気量 {d.vent_req_m3h:.0f} m3/h"
@@ -371,7 +399,8 @@ def design_rooms(plan: Plan, opt: Options):
                 d.warnings.append(f"売場はダクトを設けず、外壁の給気ファン {d.shop_fans} 台（FL+4,000以上、羽板上向き）とし、"
                                   f"{rules.SHOP_ACH}回/h（利府の設計図の実績。シックハウス対策の24時間換気は令20条の8で居室 0.3回/h 以上、これを上回る）を確保します。在室人数による必要換気量 "
                                   f"{d.vent_req_m3h:.0f} m3/h（{d.vent_basis}）は空調設備（別途工事）の外気取入れで満たすことを確認してください。")
-            d.exhaust_m3h = 0
+            if opt.owner == owner_std.TRIAL:
+                d.exhaust_m3h = 0
             sa = 0
         if not opt.ventilation:
             d.vent_req_m3h = d.exhaust_m3h = sa = 0
@@ -386,7 +415,10 @@ def design_rooms(plan: Plan, opt: Options):
 
         # ---- 空調（ビル用マルチ）
         if u in rules.HABITABLE and opt.air_conditioning:
-            kw = A * rules.COOLING_W_PER_M2.get(u, 150) / 1000
+            wpm = rules.COOLING_W_PER_M2.get(u, 150)
+            if u == "shop" and opt.store_rules and opt.owner != owner_std.TRIAL and "客席" not in (room.name or ""):
+                wpm = rules.SHOP_W_PER_M2_GENERAL
+            kw = A * wpm / 1000
             d.cooling_kw = kw
             n = max(1, math.ceil(A / rules.INDOOR_UNIT_MAX_AREA), math.ceil(kw / rules.INDOOR_UNIT_KW[-1]))
             is_store = u == "shop" and opt.store_rules and "客席" not in (room.name or "")   # 飲食の客席は一般の空調（グロッサリア館 PAC-1 14kW）
@@ -394,10 +426,26 @@ def design_rooms(plan: Plan, opt: Options):
                 # 売場: 空冷パッケージ 25kW 同時ツイン（岩出・足利の設計図 約110W/m2）
                 n = max(1, math.ceil(kw / rules.SHOP_PAC_KW))
                 d.warnings.append(f"売場の空調は空冷パッケージ {rules.SHOP_PAC_KW:g}kW 同時ツイン × {n} 組"
-                                  f"（{rules.COOLING_W_PER_M2['shop']}W/m2 × {A:.0f}m2 = {kw:.0f}kW。岩出・足利の設計図の実績）。")
+                                  f"（{wpm}W/m2 × {A:.0f}m2 = {kw:.0f}kW。"
+                                  + ("岩出・足利の設計図の実績）。" if opt.owner == owner_std.TRIAL else "ドリームホープ館 PAC-1 25kW×7組の実績）。"))
             unit = next(c for c in rules.INDOOR_UNIT_KW if c >= kw / n - 1e-6) if kw / n <= rules.INDOOR_UNIT_KW[-1] else rules.INDOOR_UNIT_KW[-1]
             if is_store:
                 unit = rules.SHOP_PAC_KW
+            for (x, y) in _grid_points(room, n, 600):
+                d.indoor_units.append((x, y, unit))
+                terms["R"].append(Terminal("R", x, y + 300, room.id, unit, f"{unit}kW"))
+                if opt.drain_for_ac:
+                    terms["DR"].append(Terminal("DR", x + 300, y + 300, room.id, unit, "DR"))
+
+        elif (opt.air_conditioning and opt.store_rules and opt.owner != owner_std.TRIAL
+              and "風除" in (room.name or "") and A >= 10):
+            # 物販店舗の風除室は空調する（ドリームホープ館 PAC-2 20kW ツイン / 65m2 ≒ 300W/m2）
+            kw = A * rules.WINDBREAK_W_PER_M2 / 1000
+            d.cooling_kw = kw
+            n = max(1, math.ceil(kw / rules.INDOOR_UNIT_KW[-1]))
+            unit = next((c for c in rules.INDOOR_UNIT_KW if c >= kw / n - 1e-6), rules.INDOOR_UNIT_KW[-1])
+            d.warnings.append(f"風除室は出入口の外気負荷が大きいため空調します（{rules.WINDBREAK_W_PER_M2}W/m2 × {A:.0f}m2 = {kw:.0f}kW。"
+                              "ドリームホープ館 PAC-2 20kW）。")
             for (x, y) in _grid_points(room, n, 600):
                 d.indoor_units.append((x, y, unit))
                 terms["R"].append(Terminal("R", x, y + 300, room.id, unit, f"{unit}kW"))

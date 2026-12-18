@@ -337,7 +337,8 @@ def report_lines(res: Result, cond) -> list:
         r = d.room
         L.append(f"| {r.name or '-'} | {r.use} | {r.area_m2:.1f} | {d.vent_req_m3h:.0f} | {d.vent_basis or '-'} | "
                  f"{d.exhaust_m3h:.0f} | {d.exhaust_basis or '-'} |")
-    L += ["", "### 3. 空調（" + ("室ごとの空冷パッケージ・別途工事" if getattr(res, "ac_package", False) else "ビル用マルチ")
+    L += ["", "### 3. 空調（" + (("室ごとの空冷パッケージ・本工事" if getattr(res, "ac_package_main", False) else "室ごとの空冷パッケージ・別途工事")
+                                    if getattr(res, "ac_package", False) else "ビル用マルチ")
           + ", 概算原単位）", "", "| 室名 | 面積m² | 冷房負荷kW | 室内機 |", "|---|---|---|---|"]
     for d in res.designs:
         if d.indoor_units:

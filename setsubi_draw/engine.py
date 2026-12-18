@@ -480,7 +480,9 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
                     n = math.ceil(0.075 * (cond.total_area or plan.outline.area / 1e6) / 10) * 10
                     R.warnings.append(f"合併浄化槽の処理対象人員（JIS A 3302 店舗・マーケット n=0.075A）は 約{n} 人槽です"
                                       "（延べ面積から。浄化槽の容量・構造は浄化槽設備図と浄化槽法・構造基準で決まり、本ソフトでは作図しない）。"
-                                      "雨水を除き、汚水・雑排水（GTを経た厨房排水・冷ケース排水を含む）を全て浄化槽へ入れます。")
+                                      "雨水を除き、汚水・雑排水（GTを経た厨房排水・冷ケース排水を含む）を全て浄化槽へ入れます。"
+                                      "敷地内の他の建物と共用する浄化槽なら、人槽は全棟の合計で決まります（ドリームホープ館はグロッサリア館と共用で"
+                                      " 578人槽・流入管2本。機械-15）。処理水は放流ポンプで側溝へ（土被り600以上）。")
                 if any("トラックヤード" in t.text for t in plan.texts) and not tpp:
                     R.warnings.append("トラックヤードの排水ピット・排水ポンプ（北見・岩出・足利の設計図では PD-1）は、ピットの資料がないため"
                                       "作図していません。トラックヤードの排水計画（ピット位置・放流先）の資料を共有してください。")
@@ -503,7 +505,7 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
                                   slope=getattr(cond, "outdoor_drain_slope", 0.0), existing=getattr(cond, "renovation", False))
                 outdoor.rain(R, plan, downspouts=_downspouts(cond, plan), septic=getattr(cond, "septic", False),
                              how="建物条件で指定した竪樋・樋桝の位置" if getattr(cond, "downspouts", None) else getattr(plan, "downspout_how", None),
-                             ditch=owner_std.is_trial(cond), cold=getattr(cond, "cold_region", False))
+                             ditch=owner_std.is_trial(cond) or cond.fire_use == "4", cold=getattr(cond, "cold_region", False))
                 continue
             groups = [(_outfall_clear(plan, g), g, True) for g in _cluster(ts, rules.OUTFALL_CLUSTER * 1000)]
             grid.cold_pen = 60.0
@@ -556,8 +558,8 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
                                   "水質浄化システムを経て建物へ送るものとし、建物への給水は受水槽・給水ポンプを起点に作図しました。"
                                   "井戸〜受水槽まわりの機器・配管（ろ過器の逆洗排水を含む）は水質浄化システムの図で確認してください。"
                                   "飲用は水道法の水質基準（51項目）の検査と保健所への届出が要ります。")
-            if owner_std.is_trial(cond) and (tank_out is not None or site.get("meter")):
-                # TRIAL標準: 受水槽（または量水器）から最寄りの外壁で1か所引き込み、1階天井配管で各室へ下ろす
+            if (owner_std.is_trial(cond) or cond.fire_use == "4") and (tank_out is not None or site.get("meter")):
+                # TRIAL標準・物販店舗（ドリームホープ館 機械-13「床下給水配管を天井内配管に変更」も同じ）: 受水槽（または量水器）から最寄りの外壁で1か所引き込み、1階天井配管で各室へ下ろす
                 # （郡山八山田 機械-04 ※3・※4・※11、草津矢橋 竣工図。作業室は FL+2,000 以下に露出させない）
                 from . import outdoor
                 org = tank_out if tank_out is not None else site["meter"]
@@ -571,7 +573,7 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
                                              frost_depth=getattr(cond, "frost_depth", 0.0),
                                              label="受水槽・加圧給水ポンプ（屋外）" if tank_out is not None else "量水器（配置図）")
                     _route_pipe(sysk, entry, tg, True, "給水引込み（外壁）→ 1階天井配管")
-                R.warnings.append("給水はTRIAL標準により、" + ("屋外の受水槽（加圧給水ポンプ）" if tank_out is not None else "量水器")
+                R.warnings.append(("給水はTRIAL標準により、" if owner_std.is_trial(cond) else "給水は物販店舗の標準（ドリームホープ館 機械-13・14）により、") + ("屋外の受水槽（加圧給水ポンプ）" if tank_out is not None else "量水器")
                                   + f"から最寄りの外壁で引き込み（屋外埋設 約{L:.0f}m）、1階の天井配管で各室へ下ろしました。"
                                   "作業室内は FL+2,000 以下に配管を露出させない。"
                                   + ("寒冷地のため屋内の給水管の各所に水抜き弁、天井の 25A 以下はテープヒーター巻、引込み部に水抜栓。"
@@ -637,7 +639,8 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
         # 各系統の屋外機をその室内機群に最も近い外壁上に置く（郡山八山田: 室内機計812kWを屋外機1台から
         # 樹状に配管していた。メーカーの容量・配管長の許容を超えるため）。
         total_kw = sum(t.load for t in terms["R"])
-        if owner_std.is_trial(cond) and not cond.outdoor_unit_xy:
+        store_pkg = (not owner_std.is_trial(cond)) and cond.fire_use == "4"
+        if (owner_std.is_trial(cond) or store_pkg) and not cond.outdoor_unit_xy:
             # TRIAL標準（別途工事）: 室ごとの空冷パッケージ。売場など大きな室は室内機1組（同時ツイン）ごとに屋外機1台
             ext = plan.outline.exterior
             byroom = {}
@@ -652,9 +655,15 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
             groups_r = [(_ac_wall_point(plan, Point(sum(t.x for t in g) / len(g), sum(t.y for t in g) / len(g))), g)
                         for g in gl]
             R.warnings[-1:] = [w for w in R.warnings[-1:] if not w.startswith("屋外機位置は外壁上に仮置き")]
-            R.warnings.append(f"冷媒: TRIAL標準により室ごとの空冷パッケージとし、屋外機 {len(groups_r)} 台を室内機に最も近い外壁上に仮置きしました"
-                              "（客用出入口・風除室のある正面の外壁には置かない）。"
-                              + owner_std.AC_NOTE + (owner_std.AC_NOTE_COLD if getattr(cond, "cold_region", False) else ""))
+            if store_pkg:
+                R.warnings.append(f"冷媒: 物販店舗のため室ごとの空冷パッケージ（本工事）とし、屋外機 {len(groups_r)} 台を室内機に最も近い外壁上に"
+                                  "仮置きしました（客用出入口・風除室のある正面の外壁には置かない。ドリームホープ館 機械-04 PAC-1〜9：売場 25kW 同時ツイン、"
+                                  "寿司作業室・生ごみ庫はルームエアコン、惣菜作業室は厨房用エアコン）。")
+                R.ac_package_main = True
+            else:
+                R.warnings.append(f"冷媒: TRIAL標準により室ごとの空冷パッケージとし、屋外機 {len(groups_r)} 台を室内機に最も近い外壁上に仮置きしました"
+                                  "（客用出入口・風除室のある正面の外壁には置かない）。"
+                                  + owner_std.AC_NOTE + (owner_std.AC_NOTE_COLD if getattr(cond, "cold_region", False) else ""))
             R.ac_package = True
         elif cond.outdoor_unit_xy or total_kw <= rules.OUTDOOR_UNIT_MAX_KW:
             groups_r = [(p, terms["R"])]
@@ -685,6 +694,11 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
 
     if terms.get("V") and getattr(cond, "vent", "pipe") == "auto":
         R.warnings.append(f"通気方式: {getattr(cond, '_vent_why', '')}としました。")
+    if owner_std.is_trial(cond):
+        R.warnings.append("施主標準: TRIAL標準（建物条件 owner_standard=\"trial\"）を当てています。図面の表題欄・特記仕様書・工事区分表で"
+                          "TRIALの店舗か確かめてください（ドリームホープ館は物販店舗でもTRIAL標準ではなく、空調は本工事・売場に換気扇あり）。")
+    elif cond.fire_use == "4":
+        R.warnings.append("施主標準: 指定なし（一般の物販店舗として設計）。TRIALの店舗なら建物条件に owner_standard=\"trial\" を入れてください。")
     _place_extinguishers(R, plan)
     if owner_std.is_trial(cond):
         _trial_kitchen_extinguishers(R, plan)
