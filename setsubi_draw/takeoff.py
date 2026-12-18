@@ -13,6 +13,7 @@ import math
 import re
 from collections import defaultdict
 
+from . import owner_std
 from . import rules
 
 DUCTS = ("OA", "EA", "SE")
@@ -136,17 +137,36 @@ def compute(B) -> Takeoff:
                     T.add(fl, s, "3 器具・機器", "排気ベントキャップ" if s == "EA" else "外気取入ベントキャップ",
                           "", sz, "個", 1)
         # 衛生器具
+        trial = owner_std.is_trial(cond)
         for rm in r.plan.rooms:
             for f in rm.fixtures:
                 nm = rules.FIXTURES[f.kind][0]
+                if trial and f.kind == "kitchen":
+                    # TRIAL標準: 作業室の流し台は建築工事（器具表に載らない）。接続だけを計上
+                    T.add(fl, "CW", "3 器具・機器", "流し台接続（流し台は建築工事）", "", rm.name or "", "箇所", 1)
+                    continue
                 T.add(fl, "CW" if f.kind != "sump" else "D", "3 器具・機器", nm, "", "", "組" if f.kind != "sump" else "箇所", 1)
+        # 局所給湯の電気温水器（各室1台で計上。台数・容量は平面詳細図の補強記載・厨房機器表で確認）
+        for nm in getattr(r, "local_heaters", None) or []:
+            T.add(fl, "CW", "3 器具・機器", "電気温水器（貯湯式 14L・局所給湯）接続" if trial else "電気温水器（貯湯式・局所給湯）接続",
+                  "", nm, "台", 1)
+        for nm, desc in getattr(r, "local_instant", None) or []:
+            T.add(fl, "CW", "3 器具・機器", desc + " 接続", "", nm, "台", 1)
         # 空調
         for d in r.designs:
             for (_, _, kw) in d.indoor_units:
                 T.add(fl, "R", "3 器具・機器", "室内機（天井カセット形）", "", f"{kw}kW", "台", 1, float(kw))
+        if len(r.routes.get("R", [])) > 1:
+            for rt in r.routes["R"]:
+                kw = sum(t.load for t in rt.terminals)
+                T.add(fl, "R", "3 器具・機器", "屋外機（空冷パッケージ・別途工事）" if getattr(r, "ac_package", False)
+                      else "屋外機（ビル用マルチ）", "", f"{math.ceil(kw / 2) * 2:.0f}kW級", "台", 1)
         for xy, names in r.sources.items():
             for nm in names:
                 if nm == "屋外機":
+                    rr = r.routes.get("R", [])
+                    if len(rr) > 1:     # 系統分けした屋外機: 系統ごとに1台（同じ位置に複数系統があっても系統ごと）
+                        continue
                     kw = sum(k for d in r.designs for (_, _, k) in d.indoor_units)
                     n = max(1, math.ceil(kw / rules.OUTDOOR_UNIT_MAX_KW))
                     T.add(fl, "R", "3 器具・機器", "屋外機（ビル用マルチ）",
@@ -180,7 +200,7 @@ def compute(B) -> Takeoff:
         T.notes.append("立管は下の階の階高を長さとし、上の階の立管サイズで拾っています（屋上への通気の立上り・PS内の継手は含みません）。")
     T.notes.append("直管・ダクトは作図した中心線の実長です。割増率（既定: 配管・ダクト10%）はこの表で変更できます。")
     T.notes.append("材質は標準の仮定です。特記仕様書の指定を優先してください。")
-    T.notes.append(f"屋外機は1台{rules.OUTDOOR_UNIT_MAX_KW:.0f}kWまでとして台数を出しています（図面上の冷媒配管は1系統で作図。系統分けは実施設計で）。")
+    T.notes.append(f"屋外機は1台{rules.OUTDOOR_UNIT_MAX_KW:.0f}kWまでとして台数を出しています（上限を超える場合は図面上も系統を分け、屋外機を外壁上に仮置き）。")
     T.notes.append("保温・支持金物・スリーブ・弁類は含みません（必要なら直管の長さから算出します）。")
     return T
 

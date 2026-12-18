@@ -96,3 +96,12 @@ def route(R, plan, pts):
                       f"床下の横主管 {len(outs)} 系統にまとめ、放流先までの合計が短くなる外壁から屋外の排水管へ出しました"
                       "（油脂を含まないのでグリース阻集器は通さない。冷ケースのトラップ・間接排水は機器側で確認）。")
     return outs
+
+
+def risers(R, pts):
+    """施主標準（TRIAL）: 売場内の冷ケース1次側排水は別途工事。設備工事は立上り（VP65A キャップ止め FL+100）まで。"""
+    from . import owner_std
+    for p in pts:
+        R.sources.setdefault((round(p[0]), round(p[1])), []).append(owner_std.CASE_RISER_LABEL)
+    R.warnings.append(f"冷ケースの排水立上り {len(pts)} 箇所を VP65A キャップ止め（FL+100）としました。売場内の冷ケース1次側排水管"
+                      "（床下横主管・屋外への接続）は別途工事のため作図していません（TRIAL標準。草津矢橋・郡山八山田の設備図）。")

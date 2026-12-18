@@ -50,6 +50,9 @@ class FloorInfo:
     gondola_layers: list = field(default_factory=list)
     # 防火区画線のレイヤ（JWW "G-L"）: レイヤ名のない図面で「防火区画」の文字が載る層（草津矢橋 A-10: 1-7）
     fire_layers: list = field(default_factory=list)
+    # 壁として読むレイヤ（JWW "G-L"。":solid" で点線種も壁、":ortho" で水平・垂直線だけ）。CLI の --wall-layers より後
+    #   郡山八山田 A-101: 外壁の一部が寸法線(1-1)・AW(7-4)・構造(1-2)に、プレハブ冷蔵庫が点線種(2-1)で描かれている
+    wall_layers: list = field(default_factory=list)
     # 冷ケース（ショーケース）の排水: ピット掘込図（JWW）とその排水点の層・円の半径
     #   例 {"path": "A-22.jww", "layer": "3-1", "radius": 100}（排水点は小円。平面図と共通の文字で位置合わせ）
     case_drain: dict = field(default_factory=dict)
@@ -94,6 +97,7 @@ class BuildingConditions:
     roof_plan: str = ""                # 屋根伏図（JWW）: 竪樋の位置（雨水）
     sp_layout: str = ""                # SPの並べ方 "column"（柱の通り芯）/ "gondola"（ゴンドラ通路）。空なら rules.SP_LAYOUT
     frost_depth: float = 0.0           # 凍結深度 [m]（特定行政庁の値。屋外の埋設管はこれより深く）
+    frost_depth_drain: float = -1.0    # 屋外埋設排水管の凍結深度 [m]（給水と違う場合。郡山八山田 機械-03: 給水1.2・排水0.3。負=frost_depth）
     shop_ceiling_h: float = 0.0        # 売場の平均天井高 [m]（仕上表にない場合。平均天井高算定表 A-07 等。0=ceiling_h）
     sewer_depth: float = 0.0           # 公設汚水桝の管底深さ [m]（0=配置図の桝リストから、なければ rules.SEWER_DEPTH）
     # 放流先・引込みの位置を図面座標(mm)で直接指定（PDFの開発図など配置図JWWで読めない資料から）:
@@ -106,8 +110,16 @@ class BuildingConditions:
     fixture_table: str = ""            # 衛生器具表（機械設備図の器具表 JWW）: 室ごとの器具の種類と台数（推定より優先）
     finish_table: str = ""              # 内部仕上表（JWW/DXF/PDF）: 室ごとの天井高・備考（集水桝等）
     law_checklist: str = ""             # 法規チェックリスト（JWW/DXF）: 排煙・換気の方針を読み取る
+    # 施主標準（"trial" = TRIAL店舗の標準。郡山八山田・草津矢橋の答え合わせから。owner_std.py）
+    owner_standard: str = ""
+    outdoor_drain_slope: float = 0.0   # 屋外の汚水管の最小勾配（配置図の注記。郡山八山田「1.7/100以上」→ 0.017。0=SHASE）
     spec_pdf: str = ""                  # 特記仕様書PDF（指定すると設備の有無を自動で読み取る）
     spec_pages: list = field(default_factory=list)
+
+    def __post_init__(self):
+        # TRIAL標準は局所給湯（作業室ごとの電気温水器。草津矢橋・郡山八山田の設備図）
+        if (self.owner_standard or "").lower() == "trial" and self.hot_water == "auto":
+            self.hot_water = "local"
 
     @property
     def special_building(self) -> bool:
