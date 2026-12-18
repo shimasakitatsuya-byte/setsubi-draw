@@ -107,7 +107,7 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
     is_cad = plan.source_type == "jww"
     from .model import Text
     for hx, hy, hn in getattr(floor, "label_hints", None) or []:
-        plan.texts.append(Text(float(hx) + (off[0] if off else 0), float(hy) + (off[1] if off else 0), hn))
+        plan.texts.append(Text(float(hx) + (off[0] if off else 0), float(hy) + (off[1] if off else 0), hn, True))
     from shapely.geometry import LineString as _LS
     for pl in getattr(floor, "fire_polylines", None) or []:
         pts = [(float(x) + (off[0] if off else 0), float(y) + (off[1] if off else 0)) for x, y in pl]
@@ -205,6 +205,7 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
             plan.site[k] = tuple(v)
         finish_notes.append("放流先・引込み位置を建物条件の指定で設定: " + "・".join(
             {"sewer": "浄化槽" if getattr(cond, "septic", False) else "公設汚水桝", "meter": "量水器", "rain": "雨水の放流先", "main": "給水本管"}.get(k, k) for k in sp_))
+    plan.septic = bool(getattr(cond, "septic", False))
     floor_area = sum(r.area_m2 for r in plan.rooms)
     if not cond.total_area:
         cond.total_area = floor_area * max(1, cond.total_floors)
@@ -530,6 +531,7 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
                 outdoor.rain(R, plan, downspouts=_downspouts(cond, plan), septic=getattr(cond, "septic", False),
                              how="建物条件で指定した竪樋・樋桝の位置" if getattr(cond, "downspouts", None) else getattr(plan, "downspout_how", None),
                              ditch=owner_std.is_trial(cond) or cond.fire_use == "4", cold=getattr(cond, "cold_region", False))
+                _ground_notes(R, cond, plan, fire_tank, tpp)
                 continue
             groups = [(_outfall_clear(plan, g), g, True) for g in _cluster(ts, rules.OUTFALL_CLUSTER * 1000)]
             grid.cold_pen = 60.0
@@ -1157,10 +1159,12 @@ def _perimeter_drain(R, plan, outlets, gt=False, offset=None, label="排水"):
                    "汚水は阻集器に入れない。容量は SHASE-S217 により器具・使用状況から選定）。")
     for xy in pits:
         R.sources.setdefault(xy, []).append("屋外桝")
-    R.sources.setdefault((pD.x, pD.y), []).append(f"最終桝（{label}）→公共汚水桝へ")
+    R.sources.setdefault((pD.x, pD.y), []).append(
+        f"最終桝（{label}）→" + ("浄化槽へ" if getattr(plan, "septic", False) else "公共汚水桝へ"))
     if site.get("sewer"):
         segs.append(((pD.x, pD.y), tuple(site["sewer"]), "D 接続"))
-        R.sources.setdefault(tuple(round(v) for v in site["sewer"]), []).append("公設汚水桝（配置図）")
+        R.sources.setdefault(tuple(round(v) for v in site["sewer"]), []).append(
+            "合併浄化槽（配置図）" if getattr(plan, "septic", False) else "公設汚水桝（配置図）")
     tot = sum(w for _, w in outlets)
     R.routes.setdefault("D", []).append(Route("D", (pD.x, pD.y), [], segs))
     R.warnings.append(f"{label}は平屋のため器具群ごとに最寄りの外壁から屋外へ出し（外壁貫通 {len(outlets)} 箇所、"
@@ -1210,6 +1214,31 @@ def _cold_notes(R, designs, cond):
     R.warnings.append("寒冷地: 給水・排水の屋外埋設管は凍結深度"
                       + (f" {fr:.2f}m" if fr else "（建物条件に未入力。所轄の水道事業者・建築指導課の値を確認）") + " 以深とし、外壁貫通部・暖房のない室を通る給水管は"
                       "保温＋凍結防止ヒーター、器具の給水には水抜栓を設けます。屋外の換気口・ファンは防雪フード付き。通気管の大気開口部は霜で閉塞しないよう管径を1サイズ上げる（75A以上）か屋内に通気弁を設けます（寒冷地の通気管末端の凍結閉塞対策）。")
+
+
+def _ground_notes(R, cond, plan, fire_tank=False, pit=None):
+    """地下水位・軟弱地盤（地盤調査報告書）から、埋設の槽・管に要る対策を注記する（宮田: 地下水位 GL-1.05〜1.95、軟弱粘土）。"""
+    gw = float(getattr(cond, "groundwater_gl", 0) or 0)
+    if gw > 0:
+        deep = []
+        m = next((re.search(r"流入管底は GL-([\d.]+)m", w) for w in R.warnings if "流入管底は GL-" in w), None)
+        if m and float(m.group(1)) > gw:
+            deep.append(f"浄化槽（流入管底 GL-{m.group(1)}m。槽の底はさらに深い）")
+        elif getattr(cond, "septic", False):
+            deep.append("浄化槽")
+        if fire_tank:
+            deep.append("消火水槽（ポンプ室下部のピット）")
+        if pit:
+            deep.append("トラックヤード排水ピット PD-1（深さ 約1.0m）")
+        if any("冷ケース" in w and "立上り" in w for w in R.warnings):
+            deep.append("冷ケースピット")
+        R.warnings.append(f"地下水位は GL-{gw:g}m（地盤調査報告書）です。これより深い槽（" + "・".join(deep or ["埋設の槽"]) +
+                          "）は、空のとき地下水の浮力で浮き上がらないこと（槽の重さ＋上の土・コンクリート＞浮力。足りなければ"
+                          "浮上防止金具・底版の張出し・アンカー）と止水を確認してください。埋設配管・槽の掘削は水替え（釜場排水）を見込みます。")
+    if getattr(cond, "soft_ground", False):
+        R.warnings.append("軟弱地盤（地盤改良・杭で支える建物と、支えのない屋外の地盤で沈下量が違う）のため、建物から出る排水管・"
+                          "給水の引込み・送水口の配管など、外壁・基礎を貫通して屋外の埋設管につながる所には可とう継手（伸縮可とう管）を"
+                          "設け、屋外の埋設管は沈下を見込んだ勾配（最小勾配に余裕）とし、建物際の桝で縁を切ります。")
 
 
 def _frost_drain(cond):

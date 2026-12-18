@@ -209,9 +209,27 @@ def _sp_rect(room: Room, r_mm: float, pitch: float):
     xs = [minx + v for v in (a_s if short_x else a_l)]
     ys = [miny + v for v in (a_l if short_x else a_s)]
     area = room.poly.buffer(r_mm * 0.3)
-    pts = [(x, y) for x in xs for y in ys if area.contains(Point(x, y))]
+    pts = _snap_inside(room, [(x, y) for x in xs for y in ys if area.contains(Point(x, y))])
     room._sp_grid = (xs, ys)
     return pts or None
+
+
+def _snap_inside(room, pts, margin=300.0):
+    """格子の外周で室の外（斜めの外壁の外など）に出たヘッドを、室内の壁から margin の位置へ寄せる
+    （宮田 試行1: 斜めの外壁の外 0.2m にヘッドが出て、配管がつながらなかった）。"""
+    from shapely.ops import nearest_points
+    inner = room.poly.buffer(-margin)
+    if inner.is_empty:
+        return pts
+    out = []
+    for x, y in pts:
+        p = Point(x, y)
+        if not inner.contains(p):
+            q = nearest_points(inner, p)[0]
+            x, y = q.x, q.y
+        if all(math.hypot(x - a, y - b) > 600 for a, b in out):   # 寄せて重なったものは1個にする
+            out.append((x, y))
+    return out
 
 
 def _sp_gondola(room: Room, r_mm: float, glines):
@@ -253,7 +271,7 @@ def _sp_gondola(room: Room, r_mm: float, glines):
         return None
     _, X, Y, on, ax, ay = best
     room._sp_grid = (ax, ay, on)
-    return list(zip(X.tolist(), Y.tolist()))
+    return _snap_inside(room, list(zip(X.tolist(), Y.tolist())))
 
 
 def design_rooms(plan: Plan, opt: Options):
@@ -335,7 +353,12 @@ def design_rooms(plan: Plan, opt: Options):
             hit = next((v for v in owner_std.VENT if v[0] in nm_), None)
             if hit:
                 d.exhaust_m3h = max(hit[1], d.exhaust_m3h if u in rules.HABITABLE else 0)
-                d.exhaust_basis = f"TRIAL標準（機器表の実績）: {hit[3]} {hit[1]} m3/h"
+                if d.exhaust_m3h > hit[1]:
+                    # 居室は令20条の2の必要量が機器表の実績を上回ればそちらを採る（宮田 休憩室 370 > 実績250）
+                    d.exhaust_basis = (f"令20条の2の必要量 {d.exhaust_m3h:.0f} m3/h（TRIAL標準の実績 {hit[3]} {hit[1]} m3/h"
+                                       " では不足のため、能力を上げる）")
+                else:
+                    d.exhaust_basis = f"TRIAL標準（機器表の実績）: {hit[3]} {hit[1]} m3/h"
             elif u == "workroom" and "寿司" in nm_:
                 d.exhaust_m3h = owner_std.SUSHI_HOOD_M3H + max(d.exhaust_m3h, 0)
                 d.exhaust_basis = (f"TRIAL標準: 寿司作業室のフード排気 {owner_std.SUSHI_HOOD_M3H} m3/h（郡山八山田 FEK-7）"
@@ -546,7 +569,9 @@ def design_rooms(plan: Plan, opt: Options):
                     pts = _fill_sp(room, r, pts)
                     d.warnings.append(f"売場のSPヘッドは柱に合わせず長方形に並べました（{len(pts)}個、列 {max(np.diff(room._sp_grid[0]), default=0) / 1000:.2f}m × "
                                       f"行 {max(np.diff(room._sp_grid[1]), default=0) / 1000:.2f}m、短辺方向 2.8m 以下・対角の半分が散水半径 {r / 1000:.1f}m 以内。"
-                                      "TRIAL の設計図の売場 2.8m × 4.1〜4.4m に合わせた）。")
+                                      + ("TRIAL の設計図の売場（鳥取大杙 2.8m × 4.1〜4.4m、高感度型）に合わせた）。" if r >= 2550 else
+                                         "標準型ヘッドのため TRIAL の設計図の売場（伊達保原 2.8m × 3.6〜4.0m）に合わせた。"
+                                         "高感度型（r=2.6m、建物条件 hs_sprinkler）なら 2.8m × 4.1〜4.4m に広がる）。"))
             if pts is None and getattr(plan, "sp_layout", rules.SP_LAYOUT) == "column" and grid and A >= rules.SP_GRID_MIN_AREA:
                 pts = _sp_column_grid(room, r, grid)
                 if pts is not None:
