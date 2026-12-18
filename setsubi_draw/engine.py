@@ -758,6 +758,7 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
     if getattr(cond, "cold_region", False):
         _cold_notes(R, designs, cond)
     _find_penetrations(R, cond)
+    _area_compartment_note(R, cond, plan)
     _check_section(R, cond, floor, drain_len)
 
     for d in designs:
@@ -1402,7 +1403,46 @@ def _compartments(plan):
             except Exception:
                 out.append(p)
         parts = out
+    if len(parts) == 1 and getattr(plan, "fire_lines", None):
+        # 区画線が折れ線（1本ずつでは外形を横切らない）のとき: 外形と区画線をつないで面に分ける（宮田 A-12）
+        from shapely.ops import polygonize, unary_union as _uu
+        ext = []
+        for ls in plan.fire_lines:
+            (x0, y0), (x1, y1) = ls.coords[0], ls.coords[-1]
+            d = math.hypot(x1 - x0, y1 - y0) or 1.0
+            ux, uy = (x1 - x0) / d * 600, (y1 - y0) / d * 600
+            ext.append(_LS([(x0 - ux, y0 - uy), (x1 + ux, y1 + uy)]))
+        polys = [g.intersection(plan.outline) for g in polygonize(_uu([plan.outline.exterior] + ext))
+                 if plan.outline.contains(g.representative_point())]
+        polys = [g for g in polys if g.area > 1e6]
+        if len(polys) >= 2:
+            # 区画線の先の短い「ひげ」でできた小片は隣の大きい面に足す（面積 50m2 未満）
+            big = [g for g in polys if g.area >= 5e7]
+            if len(big) >= 2:
+                for g in polys:
+                    if g.area < 5e7:
+                        j = max(range(len(big)), key=lambda i: big[i].intersection(g.buffer(10)).area)
+                        big[j] = big[j].union(g)
+                parts = big
     return parts
+
+
+def _area_compartment_note(R, cond, plan):
+    """面積区画（令112条1項）: 耐火・準耐火の建物は 1,500m2 以内ごとに区画。スプリンクラー等の自動消火設備を設けた部分は
+    その床面積の1/2を除いて数える（宮田: 店舗(2) 2,244m2 の区画は SP があって初めて 1,500m2 以下になる）。"""
+    if cond.structure not in ("fireproof", "quasi") or not getattr(plan, "fire_lines", None):
+        return
+    parts = sorted((p.area / 1e6 for p in _compartments(plan)), reverse=True)
+    big = [a for a in parts if a > 1500]
+    if not big:
+        return
+    if "SP" in R.routes:
+        R.warnings.append("面積区画（令112条1項）: 防火区画の中で " + "・".join(f"{a:,.0f}m2" for a in big) +
+                          " の区画が 1,500m2 を超えますが、スプリンクラーを設けた部分は床面積の1/2を除いて数えるため 1,500m2 以下に収まります。"
+                          "SP は消防法では不要（平屋）でも、この区画の緩和のために建築基準法上は外せません（外すなら区画の追加が要る）。")
+    else:
+        R.warnings.append("面積区画（令112条1項）: 防火区画の中で " + "・".join(f"{a:,.0f}m2" for a in big) +
+                          " の区画が 1,500m2 を超えています。区画を追加するか、スプリンクラー等の自動消火設備（面積の1/2を除ける）が要ります。")
 
 
 def _by_compartment(plan, ts):
