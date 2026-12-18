@@ -477,8 +477,8 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
                     outdoor.drain(R, plan, [(a, w) for a, w, _ in outs], sewer_depth=cond.sewer_depth or None, frost_depth=_frost_drain(cond), septic=getattr(cond, "septic", False) and not getattr(cond, "renovation", False),
                                   slope=getattr(cond, "outdoor_drain_slope", 0.0), existing=getattr(cond, "renovation", False))
                 outdoor.rain(R, plan, downspouts=_downspouts(cond, plan), septic=getattr(cond, "septic", False),
-                             how="建物条件で指定した竪樋・樋桝の位置" if getattr(cond, "downspouts", None) else None,
-                             ditch=owner_std.is_trial(cond))
+                             how="建物条件で指定した竪樋・樋桝の位置" if getattr(cond, "downspouts", None) else getattr(plan, "downspout_how", None),
+                             ditch=owner_std.is_trial(cond), cold=getattr(cond, "cold_region", False))
                 continue
             groups = [(_outfall_clear(plan, g), g, True) for g in _cluster(ts, rules.OUTFALL_CLUSTER * 1000)]
             grid.cold_pen = 60.0
@@ -628,7 +628,7 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
                         for g in gl]
             R.warnings[-1:] = [w for w in R.warnings[-1:] if not w.startswith("屋外機位置は外壁上に仮置き")]
             R.warnings.append(f"冷媒: TRIAL標準により室ごとの空冷パッケージとし、屋外機 {len(groups_r)} 台を室内機に最も近い外壁上に仮置きしました。"
-                              + owner_std.AC_NOTE)
+                              + owner_std.AC_NOTE + (owner_std.AC_NOTE_COLD if getattr(cond, "cold_region", False) else ""))
             R.ac_package = True
         elif cond.outdoor_unit_xy or total_kw <= rules.OUTDOOR_UNIT_MAX_KW:
             groups_r = [(p, terms["R"])]
@@ -1087,6 +1087,18 @@ def _downspouts(cond, plan):
             if all(math.dist((q.x, q.y), r) > 1000 for r in pts):
                 pts.append((q.x, q.y))
         return pts
+    # 平面図そのものに「竪樋」の引出し文字がある（ドリームホープ館 A-16: 14 か所）→ 外壁上の最寄り点
+    ext = plan.outline.exterior if plan.outline is not None else None
+    if ext is not None:
+        pts = []
+        for t in list(plan.texts) + list(getattr(plan, "other_texts", [])):
+            if ("竪樋" in t.text or "たてどい" in t.text) and plan.outline.distance(Point(t.x, t.y)) < 3000:
+                q = ext.interpolate(ext.project(Point(t.x, t.y)))
+                if all(math.dist((q.x, q.y), r) > 1000 for r in pts):
+                    pts.append((q.x, q.y))
+        if len(pts) >= 4:
+            plan.downspout_how = "平面図の「竪樋」の位置"
+            return pts
     if not getattr(cond, "roof_plan", ""):
         return None
     try:

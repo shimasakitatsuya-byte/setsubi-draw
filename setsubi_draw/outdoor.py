@@ -327,7 +327,7 @@ def drain(R, plan, outlets, grease=None, label="汚水・雑排水", sewer_depth
     R.pumps = getattr(R, "pumps", []) + pumps
 
 
-def rain(R, plan, downspouts=None, roof_area=None, outfall=None, septic=False, how=None, ditch=False):
+def rain(R, plan, downspouts=None, roof_area=None, outfall=None, septic=False, how=None, ditch=False, cold=False):
     """雨水: 竪樋（なければ長辺の外壁に間隔 DOWNSPOUT_SPACING で仮定）から外周の雨水管で放流先へ。
     ditch=True（TRIAL標準）: 外周管でまとめず、竪樋ごとに雨水桝を経て最寄りの側溝へ短く接続する（郡山八山田 機械-03）。"""
     rg = Ring(ring_of(plan, rules.RAIN_OFFSET))
@@ -389,7 +389,8 @@ def rain(R, plan, downspouts=None, roof_area=None, outfall=None, septic=False, h
             R.routes.setdefault("RD", []).append(Route("RD", q, [], [segs[-1]]))
         R.warnings.append(f"雨水は{how}（{len(downspouts)} 本、1本あたり屋根 {w:.0f}m²）から、竪樋ごとに雨水桝を経て最寄りの側溝へ"
                           "短く接続しました（TRIAL標準。外周の雨水管でまとめない。郡山八山田 機械-03「側溝へ接続」）。"
-                          "側溝・集水桝の位置は外構図で確認し、寒冷地では樋に電熱ヒーターを設けてください。")
+                          "側溝・集水桝の位置は外構図で確認してください。"
+                          + ("寒冷地のため樋に電熱ヒーターを設けてください。" if cold else ""))
         return
     if outfall is None:
         # 浄化槽の位置は雨水の放流先にしない（雨水を浄化槽に入れない）
@@ -462,4 +463,6 @@ def water_entry(R, plan, meter_xy, entry_xy, cold=False, frost_depth=0.0, label=
     R.sources.setdefault((round(meter_xy[0]), round(meter_xy[1])), []).append(label)
     if cold:
         R.sources.setdefault((round(entry_xy[0]) + 1, round(entry_xy[1]) + 1), []).append("地下型水抜栓（凍結防止）")
-    return d / 1000
+    # 量水器・受水槽から外周の環までと、環から引込み位置までの区間も足す（ドリームホープ館: 受水槽が外壁から12m離れているのに「約0m」と出ていた）
+    legs = math.dist(pts[0], pts[1]) + (math.dist(pts[-2], pts[-1]) if len(pts) > 2 else 0.0)
+    return (d + legs) / 1000
