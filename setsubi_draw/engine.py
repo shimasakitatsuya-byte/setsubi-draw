@@ -524,6 +524,13 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
                             and plan.outline.distance(Point(t.x, t.y)) < 20000:
                         tank_out = (t.x, t.y)
                         break
+            if tank_out is None and site.get("tank"):
+                tank_out = tuple(site["tank"])      # 配置図の受水槽（平面図に描かれていない。ドリームホープ館 A-11）
+            if site.get("well"):
+                R.warnings.append("給水源は敷地内の井戸（配置図「井戸新規掘削」）です。井戸ポンプ→ろ過器・滅菌装置→受水槽→給水ポンプの"
+                                  "水質浄化システムを経て建物へ送るものとし、建物への給水は受水槽・給水ポンプを起点に作図しました。"
+                                  "井戸〜受水槽まわりの機器・配管（ろ過器の逆洗排水を含む）は水質浄化システムの図で確認してください。"
+                                  "飲用は水道法の水質基準（51項目）の検査と保健所への届出が要ります。")
             if owner_std.is_trial(cond) and (tank_out is not None or site.get("meter")):
                 # TRIAL標準: 受水槽（または量水器）から最寄りの外壁で1か所引き込み、1階天井配管で各室へ下ろす
                 # （郡山八山田 機械-04 ※3・※4・※11、草津矢橋 竣工図。作業室は FL+2,000 以下に露出させない）
