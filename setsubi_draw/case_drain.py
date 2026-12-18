@@ -24,6 +24,24 @@ def read(spec: dict, plan) -> list:
         off, _ = site_reader._offset(T, [(t.text, (t.x, t.y)) for t in list(plan.texts) + list(getattr(plan, "other_texts", []))])
     if off is None:
         return []
+    # 立上りの高さ: 冷ケース図・ピット図の注記「排水 VP65A FL+40」から読む（ドリームホープ館 機械-38: FL+40。
+    # TRIAL標準は FL+100）。複数あれば最も多いもの
+    import re as _re, unicodedata as _ud
+    hs = []
+    for t, _p in T + [(x.text, None) for x in list(plan.texts) + list(getattr(plan, "other_texts", []))]:
+        m = _re.search(r"VP\s*65\s*A.*?FL\s*[+＋]\s*([0-9]{2,3})", _ud.normalize("NFKC", t))
+        if m:
+            hs.append(int(m.group(1)))
+    for extra in spec.get("sheets", []) or []:
+        try:
+            for e in jr.explode(jr.read(extra)):
+                if e.kind == "text":
+                    m = _re.search(r"VP\s*65\s*A.*?FL\s*[+＋]\s*([0-9]{2,3})", _ud.normalize("NFKC", e.text))
+                    if m:
+                        hs.append(int(m.group(1)))
+        except Exception:
+            pass
+    spec["_riser_fl"] = max(set(hs), key=hs.count) if hs else None
     pts = []
     for e in E:
         if e.kind == "arc" and f"{getattr(e, 'topgroup', e.group):X}-{e.layer:X}" in lays and abs(e.data[2] - r0) < 1:
@@ -51,10 +69,13 @@ def _l(a, b):
     return [(a, m), (m, b)]
 
 
-def route(R, plan, pts):
-    """排水点を近いものどうし床下横主管にまとめ、最寄りの外壁から屋外へ出す。戻り値 [(外壁の出口, 負荷)]。"""
+def route(R, plan, pts, sleeves=None, riser_fl=None):
+    """排水点を近いものどうし床下横主管にまとめ、最寄りの外壁から屋外へ出す。戻り値 [(外壁の出口, 負荷)]。
+    sleeves（構造図の基礎梁貫通孔）があれば、外壁の出口はその孔に限る（ドリームホープ館: 冷ケースの横主管は
+    1通り・B通りの孔から屋外の桝へ。孔の外の桝はトラップ付き）。"""
     ext = plan.outline.exterior
     outs = []
+    slv = [tuple(p) for p in (sleeves or [])]
     for g in _cluster(pts, rules.CASE_CLUSTER * 1000):
         # 外壁に最も近い点から出す。放流先（公設桝）が分かっていれば、床下の横主管＋外周の屋外管の合計が短くなる外壁から出す
         # （鳥取大杙 機械-04: 売場の冷ケース横主管は床下でバックヤードを横切り、公設桝のある西側の外壁へ出ている）
@@ -76,6 +97,10 @@ def route(R, plan, pts):
                     if best is None or c < best[0]:
                         best = (c, p, w_)
             far, wall = best[1], best[2]
+        if slv:
+            far, wall = min(((p, w_) for p in g for w_ in slv), key=lambda pw: abs(pw[0][0] - pw[1][0]) + abs(pw[0][1] - pw[1][1]))
+            q = ext.interpolate(ext.project(Point(wall)))
+            wall = (q.x, q.y)
         # 外壁に近い順に、すでにつながった点の最寄りへ枝をつなぐ（最小全域木）
         done, segs = [far], []
         rest = [p for p in g if p is not far]
@@ -89,19 +114,27 @@ def route(R, plan, pts):
         sz, sl = sizing.drain_size(tot, rules.CASE_DRAIN_MIN)
         segs += [(a, b, f"D 冷ケース {sz}A {sl} 床下") for a, b in _l(far, wall)]
         R.routes.setdefault("D", []).append(Route("D", wall, [], segs))
+        lab = f"冷ケース排水立上り VP65A FL+{riser_fl}（ピット内）" if riser_fl else "冷ケース排水（ピット内）"
         for p in g:
-            R.sources.setdefault((round(p[0]), round(p[1])), []).append("冷ケース排水（ピット内）")
+            R.sources.setdefault((round(p[0]), round(p[1])), []).append(lab)
+        if slv:
+            R.sources.setdefault((round(wall[0]), round(wall[1])), []).append("トラップ付き桝（冷ケース排水・臭気止め）")
         outs.append((wall, tot))
     R.warnings.append(f"冷ケースの排水 {len(pts)} 箇所（ピット内 VP{rules.CASE_DRAIN_MIN}A）を近いものどうし"
                       f"床下の横主管 {len(outs)} 系統にまとめ、放流先までの合計が短くなる外壁から屋外の排水管へ出しました"
-                      "（油脂を含まないのでグリース阻集器は通さない。冷ケースのトラップ・間接排水は機器側で確認）。")
+                      "（油脂を含まないのでグリース阻集器は通さない。冷ケースのトラップ・間接排水は機器側で確認）。"
+                      + (f"立上りは冷ケース図の記載どおり VP65A FL+{riser_fl} です。" if riser_fl else "")
+                      + ("外壁の出口は構造図の基礎梁貫通孔に限り、孔の外の桝はトラップ付きとしました（ドリームホープ館 機械-12 の「T」桝）。" if slv else ""))
     return outs
 
 
-def risers(R, pts):
-    """施主標準（TRIAL）: 売場内の冷ケース1次側排水は別途工事。設備工事は立上り（VP65A キャップ止め FL+100）まで。"""
+def risers(R, pts, riser_fl=None):
+    """施主標準（TRIAL）: 売場内の冷ケース1次側排水は別途工事。設備工事は立上り（VP65A キャップ止め FL+100）まで。
+    冷ケース図に高さの記載（FL+40 等）があればそれを使う。"""
     from . import owner_std
+    h = riser_fl or 100
+    lab = owner_std.CASE_RISER_LABEL.replace("FL+100", f"FL+{h}")
     for p in pts:
-        R.sources.setdefault((round(p[0]), round(p[1])), []).append(owner_std.CASE_RISER_LABEL)
-    R.warnings.append(f"冷ケースの排水立上り {len(pts)} 箇所を VP65A キャップ止め（FL+100）としました。売場内の冷ケース1次側排水管"
+        R.sources.setdefault((round(p[0]), round(p[1])), []).append(lab)
+    R.warnings.append(f"冷ケースの排水立上り {len(pts)} 箇所を VP65A キャップ止め（FL+{h}{'、冷ケース図の記載' if riser_fl else ''}）としました。売場内の冷ケース1次側排水管"
                       "（床下横主管・屋外への接続）は別途工事のため作図していません（TRIAL標準。草津矢橋・郡山八山田の設備図）。")

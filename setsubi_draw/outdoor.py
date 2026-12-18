@@ -109,13 +109,44 @@ def _pits_on(rg, a, b, fwd, size):
     return out
 
 
-def gravity_net(R, rg, sink, outlets, label_prefix="D"):
+def _gap_score(rg, a, glen, obstacles):
+    """空き区間の評価: 長さ。隣地境界線・冷凍機置場などの文字が区間の近く（10m以内）にあれば、そこは管を敷きにくい
+    （境界との離れが取れない・機器基礎がある）ので2倍に評価して空き区間に選ばれやすくする（ドリームホープ館の東側）。"""
+    if obstacles and glen > 0:
+        n = max(4, int(glen / 2000))
+        for i in range(n + 1):
+            p = rg.pt(a + glen * i / n)
+            if any(math.dist(p, q) <= 10000 for q in obstacles):
+                return glen * 2
+    return glen
+
+
+def _trunk_dirs(rg, sink, outlets, obstacles=None):
+    """外周に沿った管の総延長が最小になる流れの向き: 出口と放流先を外周順に並べ、いちばん長い空き区間（管を
+    敷かない区間）を切り、各出口はその区間を通らない向きに流す（ドリームホープ館 機械-12: 北→西→南と回る1本の
+    幹線で全ての孔を拾い、出口のない東側には管を敷かない）。"""
+    ss = sorted({s for s, _ in outlets} | {sink})
+    if len(ss) < 2:
+        return [(s, w, *rg.fwd(s, sink)) for s, w in outlets]
+    gaps = [(((ss[(i + 1) % len(ss)] - ss[i]) % rg.L) or rg.L, ss[i]) for i in range(len(ss))]
+    glen, g0 = max(gaps, key=lambda g: _gap_score(rg, g[1], g[0], obstacles))
+    gmid = (g0 + glen / 2) % rg.L
+    out = []
+    for s, w in outlets:
+        fwd = not rg.on_arc(gmid, s, sink, True)
+        d = ((sink - s) % rg.L) if fwd else ((s - sink) % rg.L)
+        out.append((s, w, fwd, d))
+    return out
+
+
+def gravity_net(R, rg, sink, outlets, label_prefix="D", trunk=False, obstacles=None, min_size=None):
     """outlets = [(s, w)] を弧に沿って sink（位置 s）へ自然流下で集める。区間ごとに負荷を積み上げて管径を決める。
+    trunk=True なら、出口ごとの最短の向きではなく、外周の管の総延長が最小になる向き（1本の幹線）で流す。
     戻り値: (区間リスト, 桝座標リスト, 最大延長[m])"""
     segs, pits = [], []
     if not outlets:
         return segs, pits, 0.0
-    dirs = [(s, w, *rg.fwd(s, sink)) for s, w in outlets]
+    dirs = _trunk_dirs(rg, sink, outlets, obstacles) if trunk else [(s, w, *rg.fwd(s, sink)) for s, w in outlets]
     brk = sorted({s for s, _ in outlets} | {sink} | set(rg.verts))
     brk = brk + [brk[0] + rg.L]
     maxlen = max(d for _, _, _, d in dirs) / 1000
@@ -131,7 +162,9 @@ def gravity_net(R, rg, sink, outlets, label_prefix="D"):
                 fw_any = fwd
         if w <= 0:
             continue
-        size, slope = sizing.drain_size(w, rules.PERIM_MIN)
+        size, slope = sizing.drain_size(w, min_size or rules.PERIM_MIN)
+        if min_size and size == min_size:
+            slope = "1/100"      # 屋外の主管は 1/100（宅地内。答えの 150φ も 1/100）
         pts = rg.arc_pts(a % rg.L, b % rg.L, True)
         for p, q in zip(pts[:-1], pts[1:]):
             segs.append((p, q, f"{label_prefix} {size}A {slope}"))
@@ -142,7 +175,7 @@ def gravity_net(R, rg, sink, outlets, label_prefix="D"):
 
 
 def drain(R, plan, outlets, grease=None, label="汚水・雑排水", sewer_depth=None, frost_depth=0.0, septic=False, slope=0.0,
-          existing=False):
+          existing=False, trunk=False, extra=None, perim_min=None):
     """平屋の屋外排水。outlets / grease = [((x, y) 外壁の出口, 負荷DFU)]。
     grease（油脂を含む作業室の雑排水）は作業室の近くの屋外GTに集め、GTの出口を汚水系に合流させる。"""
     S = slope or rules.OUT_SLOPE          # 屋外汚水管の勾配（配置図の注記があればその値。郡山八山田 1.7/100）
@@ -153,6 +186,13 @@ def drain(R, plan, outlets, grease=None, label="汚水・雑排水", sewer_depth
     site = getattr(plan, "site", None) or {}
     road = [t for t in list(plan.texts) + list(getattr(plan, "other_texts", [])) if "道路境界" in t.text]
     pos = [(rg.proj(xy), w) for xy, w in outlets]
+    # 同じ敷地の他の建物の排水が合流する点（建物条件 site_buildings の join）。外周の管に負荷を足す
+    for xy, w, nm in (extra or []):
+        q = rg.pt(rg.proj(xy))
+        pos.append((rg.proj(xy), w))
+        R.routes.setdefault("D", []).append(Route("D", tuple(xy), [], [(tuple(xy), q, f"D {nm}排水管 合流")]))
+        R.sources.setdefault((round(xy[0]), round(xy[1])), []).append(f"{nm}からの排水（合流 {w:.0f} DFU）")
+        notes.append(f"同じ敷地の {nm} の排水（{w:.0f} DFU）を外周の排水管に合流させ、管径に含めました（建物条件 site_buildings）。")
     for xy, w in list(outlets) + list(grease or []):     # 外壁の出口 → 外周の桝
         q = rg.pt(rg.proj(xy))
         size, slope = sizing.drain_size(w, 75)
@@ -258,7 +298,15 @@ def drain(R, plan, outlets, grease=None, label="汚水・雑排水", sewer_depth
     else:
         near = [(s, w) for s, w in pos if rg.fwd(s, sD)[1] <= lmax]
         far = [(s, w) for s, w in pos if rg.fwd(s, sD)[1] > lmax]
-    g0, p0, mlen = gravity_net(R, rg, sD, near)
+    obst = [(t.x, t.y) for t in list(plan.texts) + list(getattr(plan, "other_texts", []))
+            if any(k in t.text for k in ("隣地境界", "冷凍機置場", "室外機置場", "キュービクル"))]
+    g0, p0, mlen = gravity_net(R, rg, sD, near, trunk=trunk, obstacles=obst, min_size=perim_min)
+    if perim_min and perim_min > rules.PERIM_MIN:
+        notes.append(f"屋外の汚水主管は {perim_min}A・勾配1/100 としました（物販店舗の大型の屋外主管。ドリームホープ館 機械-12 の桝1〜22 は全て150φ、"
+                     "小口径塩ビ桝200φ。負荷単位では100Aに収まっても、冷ケース・作業室の連続した排水と他棟の合流を見込む）。")
+    if trunk and len(near) > 1:
+        notes.append("屋外の排水は、出口（基礎梁の孔）を外周順につなぐ1本の幹線とし、出口のない区間には管を敷かない向きに流しました"
+                     "（外周の管の総延長が最小。ドリームホープ館 機械-12 の桝1〜22）。桝は各出口・曲がり・管径の120倍以内に置きます。")
     segs += g0; pits += p0
     if far:
         # 向きごとに、遠い出口を延長 lmax 以内のまとまりに分け、まとまりの最下流にポンプ槽を置く
@@ -327,7 +375,7 @@ def drain(R, plan, outlets, grease=None, label="汚水・雑排水", sewer_depth
     R.pumps = getattr(R, "pumps", []) + pumps
 
 
-def rain(R, plan, downspouts=None, roof_area=None, outfall=None, septic=False, how=None, ditch=False):
+def rain(R, plan, downspouts=None, roof_area=None, outfall=None, septic=False, how=None, ditch=False, cold=False):
     """雨水: 竪樋（なければ長辺の外壁に間隔 DOWNSPOUT_SPACING で仮定）から外周の雨水管で放流先へ。
     ditch=True（TRIAL標準）: 外周管でまとめず、竪樋ごとに雨水桝を経て最寄りの側溝へ短く接続する（郡山八山田 機械-03）。"""
     rg = Ring(ring_of(plan, rules.RAIN_OFFSET))
@@ -389,7 +437,8 @@ def rain(R, plan, downspouts=None, roof_area=None, outfall=None, septic=False, h
             R.routes.setdefault("RD", []).append(Route("RD", q, [], [segs[-1]]))
         R.warnings.append(f"雨水は{how}（{len(downspouts)} 本、1本あたり屋根 {w:.0f}m²）から、竪樋ごとに雨水桝を経て最寄りの側溝へ"
                           "短く接続しました（TRIAL標準。外周の雨水管でまとめない。郡山八山田 機械-03「側溝へ接続」）。"
-                          "側溝・集水桝の位置は外構図で確認し、寒冷地では樋に電熱ヒーターを設けてください。")
+                          "側溝・集水桝の位置は外構図で確認してください。"
+                          + ("寒冷地のため樋に電熱ヒーターを設けてください。" if cold else ""))
         return
     if outfall is None:
         # 浄化槽の位置は雨水の放流先にしない（雨水を浄化槽に入れない）
@@ -462,4 +511,6 @@ def water_entry(R, plan, meter_xy, entry_xy, cold=False, frost_depth=0.0, label=
     R.sources.setdefault((round(meter_xy[0]), round(meter_xy[1])), []).append(label)
     if cold:
         R.sources.setdefault((round(entry_xy[0]) + 1, round(entry_xy[1]) + 1), []).append("地下型水抜栓（凍結防止）")
-    return d / 1000
+    # 量水器・受水槽から外周の環までと、環から引込み位置までの区間も足す（ドリームホープ館: 受水槽が外壁から12m離れているのに「約0m」と出ていた）
+    legs = math.dist(pts[0], pts[1]) + (math.dist(pts[-2], pts[-1]) if len(pts) > 2 else 0.0)
+    return (d + legs) / 1000

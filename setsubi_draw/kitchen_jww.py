@@ -12,7 +12,26 @@ from .kitchen_reader import Connection, KitchenSheet, _kind, _size
 PT = 72.0 / 25.4      # 用紙 mm → pt
 
 
-def read(path: str):
+def room_centers(path: str, labels):
+    """1つの JWW に複数室の給排水図が別々に描かれているとき（ドリームホープ館 機械-25〜28: 惣菜・寿司・鮮魚が1図、
+    産直が別の図）、室名ごとに「まわり 200mm（用紙）以内に接続注記が最も多い室名の文字」の位置を返す。{室名: (x, y) 用紙mm}"""
+    doc = jr.read(path)
+    ents = list(jr.explode(doc))
+    conns = [e for e in ents if e.kind == "text" and _kind(e.text.strip()) and _size(e.text.strip())]
+    out = {}
+    for lab in labels:
+        best = None
+        for e in ents:
+            if e.kind == "text" and lab in e.text:
+                n = sum(1 for c in conns if abs(c.data[0] - e.data[0]) < 200 and abs(c.data[1] - e.data[1]) < 200)
+                if n and (best is None or n > best[0]):
+                    best = (n, (e.data[0], e.data[1]))
+        if best:
+            out[lab] = best[1]
+    return out
+
+
+def read(path: str, near=None):
     """戻り値: (KitchenSheet, 線分リスト[pt, y下向き], 給排水図の範囲[pt])"""
     doc = jr.read(path)
     ents = list(jr.explode(doc))
@@ -24,9 +43,15 @@ def read(path: str):
     if not conns:
         return ks, [], None
     # 同じ JWW に別縮尺の詳細図の注記が混じることがある → 注記の中央値から 200mm（用紙）以内だけを使う
-    mx = sorted(c.data[0] for c in conns)[len(conns) // 2]
-    my = sorted(c.data[1] for c in conns)[len(conns) // 2]
-    conns = [c for c in conns if abs(c.data[0] - mx) < 200 and abs(c.data[1] - my) < 200]
+    if near:
+        # 指定の室名の近くの注記の中央値を中心にする（同じ JWW の別の室の給排水図を混ぜない）
+        cc = [c for c in conns if abs(c.data[0] - near[0]) < 200 and abs(c.data[1] - near[1]) < 200] or conns
+    else:
+        cc = conns
+    mx = sorted(c.data[0] for c in cc)[len(cc) // 2]
+    my = sorted(c.data[1] for c in cc)[len(cc) // 2]
+    lim = 150 if near else 200
+    conns = [c for c in conns if abs(c.data[0] - mx) < lim and abs(c.data[1] - my) < lim]
     # 給排水図の範囲: 接続注記の外接矩形を広げたもの（同じ JWW の平面図・電気設備図は含めない）
     xs = [c.data[0] for c in conns] + [c.data[2] for c in conns]
     ys = [c.data[1] for c in conns]

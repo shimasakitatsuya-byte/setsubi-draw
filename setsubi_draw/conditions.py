@@ -108,6 +108,12 @@ class BuildingConditions:
     site_points: dict = field(default_factory=dict)
     downspouts: list = field(default_factory=list)  # 竪樋・樋桝の位置 [(x, y)] を直接指定（配置図の「樋桝」を平面図座標へ変換したもの等）
     sp_loading: bool = True            # 荷受けステージ・トラックヤードにSPヘッド（屋内的用途で床面積に算入）。開放の庇下なら False
+    # 基礎梁の貫通孔（構造図の地中梁貫通補強材一覧・床伏図）の位置 [(x, y)]（平面図座標 mm）。床下の排水はこの孔から外へ出す
+    beam_sleeves: list = field(default_factory=list)
+    # 同じ敷地で設備を共用する他の建物（ドリームホープ館: 浄化槽・井戸・受水槽をグロッサリア館と共用、578人槽）。
+    # 各要素 {"name": 名前, "area": 延床m2, "use": "物販"|"飲食"|"事務所"|… または "n_per_m2": 人員算定の係数,
+    #         "dfu": 合流する排水負荷（省略時は延床×0.15）, "join": [x, y]（平面図座標の合流点。省略時は浄化槽の人槽だけに足す）}
+    site_buildings: list = field(default_factory=list)
     septic: bool = False               # 下水道処理区域外 → 汚水・雑排水の放流先は敷地内の合併浄化槽（site_points["sewer"] に位置）
     site_plan: str = ""                # 設備の配置図・外構図（JWW）: 公設汚水桝・量水器の位置
     fixture_table: str = ""            # 衛生器具表（機械設備図の器具表 JWW）: 室ごとの器具の種類と台数（推定より優先）
