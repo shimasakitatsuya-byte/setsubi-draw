@@ -8,6 +8,7 @@ class Text:
     x: float
     y: float
     text: str
+    hint: bool = False      # 建物条件の label_hints（図面の文字より優先して室名にする）
 
 
 @dataclass

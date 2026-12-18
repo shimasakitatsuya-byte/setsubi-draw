@@ -35,8 +35,9 @@ ROOM_USES = {
     "eave":      ["庇下", "軒下"],
 }
 # 判定順（長い・特殊なものを優先）
+# 事務所・事務室は office を rest（「事務」を含む休憩・管理系）より先に判定する（宮田: 事務所が休憩扱いになっていた）
 USE_ORDER = ["eps", "ps", "ds", "toilet", "pantry", "cold", "workroom", "kitchen", "bath", "meeting",
-             "rest", "office", "living", "shop", "machine", "storage", "stair", "outdoor", "eave", "corridor"]
+             "office", "rest", "living", "shop", "machine", "storage", "stair", "outdoor", "eave", "corridor"]
 
 # 居室（建築基準法 2条4号）扱いの用途
 HABITABLE = {"office", "meeting", "living", "shop", "kitchen", "workroom", "rest"}

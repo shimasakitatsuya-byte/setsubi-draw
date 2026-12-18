@@ -46,6 +46,9 @@ class FloorInfo:
     label_hints: list = field(default_factory=list)
     # 防火区画線の補足 [[(x, y), ...], ...]（図面座標 mm）: 区画線が専用レイヤにない図面用（防煙区画と同じ層など）
     fire_polylines: list = field(default_factory=list)
+    # 壁線の補足 [[(x, y), ...], ...]（図面座標 mm）: 間仕切りが一部しか壁レイヤにない図面用
+    #   宮若宮田 A-12: 寿司作業室と鮮魚作業室の間仕切りの上半分が壁芯(1-1)の点線だけ
+    wall_polylines: list = field(default_factory=list)
     # ゴンドラ（陳列棚）レイアウトのレイヤ（JWW "G-L"）: 売場のSPを通路に沿って並べる
     gondola_layers: list = field(default_factory=list)
     # 防火区画線のレイヤ（JWW "G-L"）: レイヤ名のない図面で「防火区画」の文字が載る層（草津矢橋 A-10: 1-7）
@@ -93,7 +96,9 @@ class BuildingConditions:
     detail_plans: list = field(default_factory=list)
     gt_indoor: bool = False            # GTを作業室ごとの室内型にする（平面詳細図に室内の「ＧＴ」の記載がある等。草津矢橋 A-11,12）
     kitchen_fuel: str = "gas"          # 厨房の熱源 gas / electric（電気厨房は令20条の3の火気使用室に当たらない。グロッサリア館 機械-08「ガスの使用はない」）
-    koji_abc: bool = True              # A/B/C工事区分表を出す（テナント出店）。施主の一括発注（市の改修等）は False＝全て本工事
+    # A/B/C工事区分表を出す（テナント出店）。施主の一括発注（市の改修等）は False＝全て本工事。
+    # None（未指定）: TRIAL標準の新築は施主（TRIAL）自らの発注なので、TRIAL の関連工事区分表の「本工事／別途」で書く（宮田 A-02〜04）。それ以外は A/B/C
+    koji_abc: bool | None = None
     raised_floor: bool = False         # 上げ床（床下点検口・床下配管ができる。グロッサリア館 FL=GL+800）: 改修でも GT を屋外に置ける（機械-10 GT 屋外2台）
     renovation: bool = False           # 既存建物の改修（伊勢崎 2026-12-17: 屋外排水を新設しにくいので GT は作業室ごとの室内型。機器表 GT-1〜3 室内）
     cold_region: bool = False          # 寒冷地（給水の地下型水抜栓・凍結深度・SP不凍液の注記）
@@ -106,14 +111,20 @@ class BuildingConditions:
     # 放流先・引込みの位置を図面座標(mm)で直接指定（PDFの開発図など配置図JWWで読めない資料から）:
     #   {"sewer": (x, y), "meter": (x, y), "rain": (x, y)}。配置図の読取り結果より優先
     site_points: dict = field(default_factory=dict)
+    outdoor_yard: list = field(default_factory=list)   # 空調屋外機置場の線 [[x, y], ...]（平面図座標 mm）。TRIAL・物販の室ごとのパッケージで使う
+    outdoor_yard_note: str = ""        # その根拠（図面名・記載）
+    site_offset: list | None = None    # 配置図→平面図の平行移動 [dx, dy]（配置図座標 − 平面図座標, mm）。文字で重ならない図面用
     downspouts: list = field(default_factory=list)  # 竪樋・樋桝の位置 [(x, y)] を直接指定（配置図の「樋桝」を平面図座標へ変換したもの等）
     sp_loading: bool = True            # 荷受けステージ・トラックヤードにSPヘッド（屋内的用途で床面積に算入）。開放の庇下なら False
     # 基礎梁の貫通孔（構造図の地中梁貫通補強材一覧・床伏図）の位置 [(x, y)]（平面図座標 mm）。床下の排水はこの孔から外へ出す
     beam_sleeves: list = field(default_factory=list)
+    beam_sleeves_proposed: bool = False   # True: beam_sleeves は構造図の指定ではなく設備側の提案（構造図に「設備図による」とある）
     # 同じ敷地で設備を共用する他の建物（ドリームホープ館: 浄化槽・井戸・受水槽をグロッサリア館と共用、578人槽）。
     # 各要素 {"name": 名前, "area": 延床m2, "use": "物販"|"飲食"|"事務所"|… または "n_per_m2": 人員算定の係数,
     #         "dfu": 合流する排水負荷（省略時は延床×0.15）, "join": [x, y]（平面図座標の合流点。省略時は浄化槽の人槽だけに足す）}
     site_buildings: list = field(default_factory=list)
+    groundwater_gl: float = 0.0        # 地下水位 [m]（GLからの深さ。地盤調査報告書。0=不明）: これより深い槽の浮力・止水を注記
+    soft_ground: bool = False          # 軟弱地盤（地盤改良・杭）: 建物と屋外の境の配管に可とう継手を注記
     septic: bool = False               # 下水道処理区域外 → 汚水・雑排水の放流先は敷地内の合併浄化槽（site_points["sewer"] に位置）
     site_plan: str = ""                # 設備の配置図・外構図（JWW）: 公設汚水桝・量水器の位置
     fixture_table: str = ""            # 衛生器具表（機械設備図の器具表 JWW）: 室ごとの器具の種類と台数（推定より優先）

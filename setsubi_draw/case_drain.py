@@ -14,6 +14,8 @@ from .model import Route
 def read(spec: dict, plan) -> list:
     """ピット掘込図の排水点（指定層の半径 r の小円）を平面図の座標で返す。"""
     from . import jww_reader as jr, site_reader
+    if spec.get("marker") == "star":
+        return _read_stars(spec, plan)
     doc = jr.read(spec["path"])
     lays = {x.strip() for x in str(spec.get("layer", "")).split(",")}   # 複数層は "1-4,1-C"
     r0 = float(spec.get("radius", 100))
@@ -48,6 +50,39 @@ def read(spec: dict, plan) -> list:
             p = (e.data[0] - off[0], e.data[1] - off[1])
             if plan.outline.contains(Point(p)) and all(math.dist(p, q) > 50 for q in pts):
                 pts.append(p)
+    return pts
+
+
+def _read_stars(spec: dict, plan) -> list:
+    """排水点が「＊」印（短い線の交差）で描かれた図面（宮若宮田 A-12: 冷設図グループの層 A-7、
+    引出線の先に＊、文字「排水 VP65A FL+40」）。平面図と同じ座標の図面に限る（offset で補正可）。"""
+    from . import jww_reader as jr
+    import re as _re, unicodedata as _ud
+    lays = {x.strip() for x in str(spec.get("layer", "")).split(",")}
+    off = spec.get("offset") or (0.0, 0.0)
+    E = list(jr.entities_mm(jr.read(spec["path"])))
+    hs = []
+    for e in E:
+        if e.kind == "text":
+            m = _re.search(r"VP\s*65\s*A.*?FL\s*[+＋]\s*([0-9]{2,3})", _ud.normalize("NFKC", e.text))
+            if m:
+                hs.append(int(m.group(1)))
+    spec["_riser_fl"] = max(set(hs), key=hs.count) if hs else None
+    lim = float(spec.get("star_size", 500))
+    mids = [((e.data[0] + e.data[2]) / 2, (e.data[1] + e.data[3]) / 2) for e in E
+            if e.kind == "line" and f"{getattr(e, 'topgroup', e.group):X}-{e.layer:X}" in lays
+            and math.dist(e.data[:2], e.data[2:4]) < lim]
+    groups = []
+    for m in mids:
+        g = next((g for g in groups if math.dist(g[0], m) < lim * 0.3), None)
+        (g.append(m) if g else groups.append([m]))
+    pts = []
+    for g in groups:
+        if len(g) < 2:        # ＊は2本以上の短い線が同じ中心で交わる
+            continue
+        p = (sum(q[0] for q in g) / len(g) - off[0], sum(q[1] for q in g) / len(g) - off[1])
+        if plan.outline.contains(Point(p)):
+            pts.append(p)
     return pts
 
 
