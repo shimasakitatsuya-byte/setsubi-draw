@@ -107,7 +107,9 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
     is_cad = plan.source_type == "jww"
     from .model import Text
     for hx, hy, hn in getattr(floor, "label_hints", None) or []:
-        plan.texts.append(Text(float(hx) + (off[0] if off else 0), float(hy) + (off[1] if off else 0), hn))
+        _t = Text(float(hx) + (off[0] if off else 0), float(hy) + (off[1] if off else 0), hn)
+        _t.hint = True      # 室名の補足は、室内の什器名・部門表示（例: 売場の「惣菜」）より優先する（GR大野城）
+        plan.texts.append(_t)
     from shapely.geometry import LineString as _LS
     for pl in getattr(floor, "fire_polylines", None) or []:
         pts = [(float(x) + (off[0] if off else 0), float(y) + (off[1] if off else 0)) for x, y in pl]
@@ -215,6 +217,10 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
     opt = design.Options.from_conditions(cond, judg)
     plan.sp_layout = getattr(cond, "sp_layout", "") or rules.SP_LAYOUT
     plan.sp_layout_explicit = bool(getattr(cond, "sp_layout", ""))   # 明示指定なら売場もその並べ方（北見は柱割り）
+    for r in plan.rooms:
+        hs = [h for h in getattr(cond, "hoods", None) or [] if r.name and r.name.startswith(h.get("room", "\0"))]
+        if hs:
+            r.hood_spec = hs
     designs, terms = design.design_rooms(plan, opt)
     R = Result(plan, designs, floor, judg)
     R.warnings += finish_notes
@@ -648,7 +654,15 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
         grid.cold_pen = 0.0
 
     # ---------------- 冷媒（屋外機 → 室内機）
-    if terms["R"]:
+    if terms["R"] and getattr(cond, "existing_ac", False):
+        # 既存空調の再利用（改修）: 室内機の位置は記号だけ示し、屋外機・冷媒配管は新設しない
+        R.warnings.append(f"冷媒: 既存の空調（天井カセット・屋外機）を再利用する改修のため、屋外機・冷媒配管は新設しません"
+                          f"（室内機 {len(terms['R'])} 台は位置の目安。既存機の能力・台数・撤去（フサギ）は現地調査で確認）。")
+        R.routes["R"] = []
+        for d in R.designs:
+            d.warnings = [("参考（既存空調を再利用するため新設しない）: " + w) if "空調は空冷パッケージ" in w else w
+                          for w in d.warnings]
+    elif terms["R"]:
         if cond.outdoor_unit_xy:
             p = Point(cond.outdoor_unit_xy)
         else:
@@ -909,8 +923,14 @@ def _add_kitchen(R, plan, ksh, terms, opt):
     if _tg:
         from shapely.ops import unary_union as _uu2
         _zone = _uu2(_tg)
-    tf = align.align(part, pl, center, 15000 if center else 1e9,
-                     points=[(c.x * k, -c.y * k) for c in ks.connections], zone=_zone)
+    if ksh.get("transform"):
+        # 位置合わせの指定 [回転(90°単位), dx, dy]: 厨房図の向き・縮尺が平面図と違い自動で合わない図面用
+        # （GR大野城: マルゼン図は平面図に対し90°回転。平面図に貼り込まれた厨房機器の線と端点の40%が一致する値）
+        _r, _dx, _dy = ksh["transform"][:3]
+        tf = (int(_r), float(_dx), float(_dy), 1.0)
+    else:
+        tf = align.align(part, pl, center, 15000 if center else 1e9,
+                         points=[(c.x * k, -c.y * k) for c in ks.connections], zone=_zone)
     if tf is None:
         R.warnings.append(f"厨房図 {path}: 平面図への位置合わせができませんでした。")
         return
@@ -931,8 +951,12 @@ def _add_kitchen(R, plan, ksh, terms, opt):
             r_ = next((r.name for r in plan.rooms if r.poly.contains(Point(x, y))), None)
             print("KC", c.kind, c.size, round(c.x), round(c.y), round(x), round(y), r_, c.text[:20])
         print("TF", tf)
+    _out = 0
     for c in ks.connections:
         x, y = align.apply((c.x * k, -c.y * k), tf)
+        if ksh.get("transform") and not plan.outline.buffer(300).contains(Point(x, y)):
+            _out += 1          # 引出線の読み違い（隣の図・凡例に伸びた線）で建物の外に出た接続点は使わない（GR大野城）
+            continue
         rid = next((r.id for r in plan.rooms if r.poly.contains(Point(x, y))), None)
         if rid is None:
             rid = min(plan.rooms, key=lambda r: r.poly.distance(Point(x, y))).id
@@ -960,6 +984,8 @@ def _add_kitchen(R, plan, ksh, terms, opt):
             nd_ = sum(1 for t in terms["D"][len(terms["D"]) - n["D"]:] if t.room_id == d.room.id) if n["D"] else 0
             d.warnings.append(f"厨房図の接続点（給水{ncw}・排水{nd_}）を使い、推定した流し・手洗器は外しました"
                               "（床排水の集水桝は設備工事として残す）。")
+    if _out:
+        R.warnings.append(f"厨房図 {path.split('/')[-1]}: 建物の外に出た接続点 {_out} 個（引出線の読み違い）は使いませんでした。")
     R.kitchens.append(dict(path=path, page=page + 1, room=label, n=n,
                                                        rotation=tf[0] * 90, score=round(float(tf[3]), 2),
                                                        indirect=sum(c.indirect for c in ks.connections),

@@ -450,7 +450,7 @@ def detect_rooms(plan: Plan, wall_half: float = 60.0, gap_close: float = 150.0,
         cpt = r.poly.representative_point()
         inside_xy = sorted([tx for tx in plan.texts if r.poly.contains(Point(tx.x, tx.y))
                             and _norm_label(tx.text) not in signs],
-                           key=lambda tx: (tx.x - cpt.x) ** 2 + (tx.y - cpt.y) ** 2)
+                           key=lambda tx: (not getattr(tx, "hint", False), (tx.x - cpt.x) ** 2 + (tx.y - cpt.y) ** 2))
         known = [(tx.text, classify_use(tx.text)) for tx in inside_xy
                  if classify_use(tx.text) != "unknown" and not _is_panel_label(tx.text) and not _is_note(tx.text)]
         # 「PS仮配置」等の注記: シャフト類の名前は小さい室（≦20m2）にだけ付ける
@@ -525,6 +525,11 @@ def detect_rooms(plan: Plan, wall_half: float = 60.0, gap_close: float = 150.0,
             r.poly = max(polys, key=lambda g: g.area)
         keep.append(r)
     rooms = keep
+    # 室名の補足（建物条件 label_hints）は最後に必ず当てる: 壁の欠落で結合した室や什器名（例: 売場の「惣菜」）より優先（GR大野城）
+    for r in rooms:
+        hs = [tx for tx in plan.texts if getattr(tx, "hint", False) and r.poly.contains(Point(tx.x, tx.y))]
+        if hs and classify_use(hs[0].text) != "unknown":
+            r.name, r.use = hs[0].text, classify_use(hs[0].text)
     for i, r in enumerate(rooms):
         r.id = i
     # 器具
