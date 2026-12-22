@@ -37,6 +37,9 @@ class Options:
     cold_region: bool = False         # 寒冷地（プレファブ冷蔵庫にもSP）
     owner: str = ""                   # 施主標準（"trial"。owner_std.py）
     kitchen_fuel: str = "gas"         # gas / electric
+    vent_units: list = field(default_factory=list)   # 図面の換気扇（建物条件 vent_units）
+    ac_units: list = field(default_factory=list)     # 図面の空調機（建物条件 ac_units）
+    aux_points: list = field(default_factory=list)   # 図面の補助散水栓
     store_rules: bool = True          # 物販店舗（TRIAL等）の売場の実績値を使う（売場に換気扇なし・25kWツイン）
 
     @classmethod
@@ -53,6 +56,8 @@ class Options:
                    sp_loading=getattr(c, "sp_loading", True), cold_region=getattr(c, "cold_region", False),
                    owner=(getattr(c, "owner_standard", "") or "").lower(),
                    kitchen_fuel=(getattr(c, "kitchen_fuel", "gas") or "gas").lower(),
+                   vent_units=list(getattr(c, "vent_units", None) or []), ac_units=list(getattr(c, "ac_units", None) or []),
+                   aux_points=list(getattr(c, "aux_points", None) or []),
                    store_rules=(getattr(c, "owner_standard", "") or "").lower() == "trial" or c.fire_use == "4")
 
 
@@ -454,13 +459,40 @@ def design_rooms(plan: Plan, opt: Options):
             if opt.owner == owner_std.TRIAL:
                 d.exhaust_m3h = 0
             sa = 0
+        vu = [v for v in opt.vent_units if v["room"] == room.name]
+        if vu and opt.ventilation:
+            q = sum(v["m3h"] for v in vu)
+            d.exhaust_m3h = q
+            d.exhaust_basis = "平面図に記載の機種: " + "・".join(f"{v['label']} {v['m3h']:.0f} m3/h" for v in vu)
+            d.vent_units = vu
+            if u == "shop":
+                d.warnings = [w for w in d.warnings if not w.startswith("売場に")]
+                d.warnings.append(f"売場は平面図の記載どおり壁付の有圧換気扇 {len(vu)} 台（計 {q:.0f} m3/h）で排気します"
+                                  f"（この室の必要換気量 {d.vent_req_m3h:.0f} m3/h: {d.vent_basis}）。給気の取入口は図面に記載がないため作図していません。"
+                                  "排気と同じ量の給気口・給気ファンが要ります。")
+            elif sa and u == "workroom" and "惣菜" in (room.name or ""):
+                sa = math.ceil(q * rules.SOZAI_MAKEUP_RATIO / 10) * 10
+                d.warnings = [w for w in d.warnings if not w.startswith("惣菜作業室はフード排気")]
+                d.warnings.append(f"惣菜作業室の排気は平面図の機種の合計 {q:.0f} m3/h、給気は {rules.SOZAI_MAKEUP_RATIO:.0%} の {sa:.0f} m3/h"
+                                  "（給気ファンは図面に記載がなく仮定）としました。")
+            if d.vent_req_m3h and q < d.vent_req_m3h and u != "shop":
+                d.warnings.append(f"平面図の換気扇の合計 {q:.0f} m3/h が必要換気量 {d.vent_req_m3h:.0f} m3/h より少ない（{d.vent_basis}）。")
         if not opt.ventilation:
             d.vent_req_m3h = d.exhaust_m3h = sa = 0
         if sa:
-            n_g = max(1, math.ceil(sa / rules.TERMINAL_MAX_M3H))
+            n_g = max(1, math.ceil(sa / (rules.MAKEUP_TERMINAL_MAX_M3H if sa > 3000 and u == "workroom" else rules.TERMINAL_MAX_M3H)))
             for (x, y) in _grid_points(room, n_g, 300):
                 terms["OA"].append(Terminal("OA", x + 400, y, room.id, sa / n_g, "SA"))
-        if d.exhaust_m3h:
+        if vu and opt.ventilation:
+            duct = [v for v in vu if not v.get("wall")]
+            for v, p in zip(duct, _grid_points(room, max(1, len(duct)), 300)):
+                at = v.get("at") or [p]
+                at = at if isinstance(at[0], (list, tuple)) else [at]      # フード2台を1台のファンで受けるときは2点
+                for q_ in at:
+                    t = Terminal("EA", q_[0], q_[1], room.id, v["m3h"] / len(at), "EA " + v["label"])
+                    t.outlet = (v["x"], v["y"])
+                    terms["EA"].append(t)
+        elif d.exhaust_m3h:
             n_g = max(1, math.ceil(d.exhaust_m3h / rules.TERMINAL_MAX_M3H))
             for (x, y) in _grid_points(room, n_g, 300):
                 terms["EA"].append(Terminal("EA", x - 400, y, room.id, d.exhaust_m3h / n_g, "EA"))
@@ -483,7 +515,19 @@ def design_rooms(plan: Plan, opt: Options):
             unit = next(c for c in rules.INDOOR_UNIT_KW if c >= kw / n - 1e-6) if kw / n <= rules.INDOOR_UNIT_KW[-1] else rules.INDOOR_UNIT_KW[-1]
             if is_store:
                 unit = rules.SHOP_PAC_KW
-            for (x, y) in _grid_points(room, n, 600):
+            au = [a for a in opt.ac_units if a["room"] == room.name]
+            if opt.ac_units and not au:
+                d.warnings = [w for w in d.warnings if not w.startswith("売場の空調は空冷パッケージ")]
+                d.warnings.append(f"平面図にこの室の空調機の記載がないため、空調は作図していません（概算の冷房負荷 {kw:.1f}kW）。")
+                n = 0
+            if au:
+                n = len(au)
+                tot = sum(a["kw"] for a in au)
+                d.warnings = [w for w in d.warnings if not w.startswith("売場の空調は空冷パッケージ")]
+                d.warnings.append(f"空調は平面図に記載の機種 {n} 組（計 {tot:.1f}kW: " + "・".join(dict.fromkeys(a["label"] for a in au))
+                                  + f"）。概算の冷房負荷 {kw:.1f}kW" + ("より小さいので、空調の設計者に負荷計算の確認が要ります。" if tot < kw * 0.95 else "を満たします。"))
+            for i, (x, y) in enumerate(_grid_points(room, n, 600)):
+                unit = au[i]["kw"] if au else unit
                 d.indoor_units.append((x, y, unit))
                 terms["R"].append(Terminal("R", x, y + 300, room.id, unit, f"{unit}kW"))
                 if opt.drain_for_ac:
@@ -545,8 +589,9 @@ def design_rooms(plan: Plan, opt: Options):
                     terms["CW"].append(Terminal("CW", f.x, f.y, room.id, fu, name, wmin))
                 if hot and opt.hot_water:
                     terms["HW"].append(Terminal("HW", f.x + 150, f.y, room.id, fu * 0.75, name, 15))
-                terms["D"].append(Terminal("D", f.x, f.y - 150, room.id, dfu, name, dmin))
-                if fu > 0:
+                if dfu > 0:
+                    terms["D"].append(Terminal("D", f.x, f.y - 150, room.id, dfu, name, dmin))
+                if fu > 0 and dfu > 0:
                     far = f
             # ループ通気: 室内の最上流器具から通気を取り出す（床排水のみの室は不要）
             if far:
@@ -639,7 +684,7 @@ def design_rooms(plan: Plan, opt: Options):
         covered = {t.room_id for t in terms["SP"]}
         area = [rm for rm in plan.rooms if rm.id not in covered and rm.use not in rules.SP_AUX_NOT_NEEDED]
         if area:
-            for t in _place_hydrants(plan, rules.SP_AUX_RADIUS * 1000, area=area):
+            for t in _place_hydrants(plan, rules.SP_AUX_RADIUS * 1000, area=area, fixed=opt.aux_points):
                 terms["SP"].append(Terminal("SP", t.x, t.y, t.room_id, 1, "補助散水栓", rules.SP_AUX_BRANCH,
                                             radius=rules.SP_AUX_RADIUS * 1000))
     return designs, terms
@@ -691,7 +736,7 @@ def _estimate_fixtures(room):
                           "推定") for i, k in enumerate(kinds)]
 
 
-def _place_hydrants(plan: Plan, r_mm: float, area=None):
+def _place_hydrants(plan: Plan, r_mm: float, area=None, fixed=()):
     """廊下等の共用部の壁際に、階の全域（area指定時はその室群）を半径rで包含するよう貪欲法で配置する。"""
     floor = unary_union([rm.poly for rm in (area or plan.rooms)])
     cands = []
@@ -724,6 +769,11 @@ def _place_hydrants(plan: Plan, r_mm: float, area=None):
     cen = floor.centroid   # 被覆数が同じなら階の中心に近い（共用部中央の）位置を優先
     dc = np.hypot(C[:, 0] - cen.x, C[:, 1] - cen.y)
     chosen = []
+    for x, y in fixed or ():       # 図面に位置のあるものを先に置く
+        p = Point(x, y)
+        chosen.append((p, min(plan.rooms, key=lambda r: r.poly.distance(p)).id))
+        if len(S):
+            S = S[np.hypot(S[:, 0] - x, S[:, 1] - y) > r_mm]
     while len(S):
         D = np.hypot(C[:, None, 0] - S[None, :, 0], C[:, None, 1] - S[None, :, 1]) <= r_mm
         cnt = D.sum(axis=1)

@@ -59,6 +59,11 @@ class FloorInfo:
     # 壁として読むレイヤ（JWW "G-L"。":solid" で点線種も壁、":ortho" で水平・垂直線だけ）。CLI の --wall-layers より後
     #   郡山八山田 A-101: 外壁の一部が寸法線(1-1)・AW(7-4)・構造(1-2)に、プレハブ冷蔵庫が点線種(2-1)で描かれている
     wall_layers: list = field(default_factory=list)
+    # 室の形を直接指定 [{"name": "精肉作業室", "poly": [[x, y], ...]}]（図面座標 mm）: 壁線が粗く室の自動認識が合わない図面用。
+    #   指定があれば自動認識した室と建物外形をこれに置き換える（名古屋秋葉 A-10）
+    room_polys: list = field(default_factory=list)
+    # 図面から読んだ器具の位置 [[x, y, 種類]]（種類は rules.FIXTURES のキー）。器具のある室は推定配置をしない
+    fixture_points: list = field(default_factory=list)
     # 冷ケース（ショーケース）の排水: ピット掘込図（JWW）とその排水点の層・円の半径
     #   例 {"path": "A-22.jww", "layer": "3-1", "radius": 100}（排水点は小円。平面図と共通の文字で位置合わせ）
     case_drain: dict = field(default_factory=dict)
@@ -108,6 +113,20 @@ class BuildingConditions:
     raised_floor: bool = False         # 上げ床（床下点検口・床下配管ができる。グロッサリア館 FL=GL+800）: 改修でも GT を屋外に置ける（機械-10 GT 屋外2台）
     gt_points: list = field(default_factory=list)   # 図面の GT の位置 [(x, y)]（平面図座標 mm）。作業室の中ならそこに置く
     hoods: list = field(default_factory=list)   # 厨房図のフード寸法 [{"room": "惣菜作業室", "w": 1200, "d": 850}]: 面速0.3m/sで排気量を出す
+    # 図面に機種と位置が書かれた換気扇 [{"room": 室名, "x", "y": 外壁の吐出口, "m3h": 風量, "label": 機種, "at": 吸込口 [x, y] または [[x, y], ...], "wall": 壁付（ダクトなし）}]
+    #   名古屋秋葉 A-10 の層 E-8/E-9（売場の有圧換気扇・惣菜のフード系統）。ある室は計算値・標準値より優先
+    vent_units: list = field(default_factory=list)
+    # 図面に機種と位置が書かれた空調 [{"room": 室名, "x", "y": 屋外機, "kw": 冷房能力, "label": 機種}]
+    ac_units: list = field(default_factory=list)
+    # 図面・開発図に書かれた機器と配管をそのまま写す: given_points [[x, y, 記号の文字]]、given_pipes [{"sys": "RD", "label": "RD 250A", "pts": [[x, y], ...]}]
+    #   given_pipes に RD があれば雨水は自動で引かない（名古屋秋葉 開発図 雨水排水図）
+    given_points: list = field(default_factory=list)
+    given_pipes: list = field(default_factory=list)
+    given_note: str = ""               # その根拠（図面名）
+    detail_views: list = field(default_factory=list)   # 拡大図の範囲 [{name, box:[x0,y0,x1,y1], floor?}]。系統ごとにPNGを追加で描く
+    aux_points: list = field(default_factory=list)   # 図面の補助散水栓の位置 [[x, y]]。先に置き、足りない範囲だけ追加する
+    drain_start_depth: float = 0.0     # 屋外排水の起点の管底深さ [m]（設計GLから。基礎梁の下を通す・構内の地盤が設計GLより低い等。0=標準）
+    drain_start_note: str = ""         # その理由
     existing_ac: bool = False          # 既存の空調（天井カセット・屋外機）を再利用する改修（GR大野城 1F「天カセの×はフサギ」）: 屋外機・冷媒配管を新設しない
     renovation: bool = False           # 既存建物の改修（伊勢崎 2026-12-17: 屋外排水を新設しにくいので GT は作業室ごとの室内型。機器表 GT-1〜3 室内）
     cold_region: bool = False          # 寒冷地（給水の地下型水抜栓・凍結深度・SP不凍液の注記）

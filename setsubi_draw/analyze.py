@@ -17,6 +17,9 @@ def classify_use(name: str) -> str:
     # 「トイレ前通路」「便所前廊下」等: 末尾が通路・廊下なら通路（便所として器具を置かない。宮田）
     if re.search(r"(通路|廊下)\d*$", name.strip()):
         return "corridor"
+    # 「荷受けステージ」の「ステージ」を舞台・集会と読まない（名古屋秋葉）
+    if re.search(r"荷受|荷捌|荷さばき", name):
+        return "outdoor"
     for use in rules.USE_ORDER:
         for kw in rules.ROOM_USES[use]:
             if kw in name:
@@ -375,6 +378,30 @@ def _add_enclosed(env, src, wall_half):
     if u.geom_type == "MultiPolygon":
         u = max(u.geoms, key=lambda g: g.area)
     return Polygon(u.exterior)
+
+
+def rooms_from_polys(plan: Plan, specs) -> Plan:
+    """建物条件 room_polys で室を置き換える。外形は室の和（壁厚ぶんの隙間は閉じる）。"""
+    rooms = []
+    for s in specs:
+        g = Polygon([tuple(map(float, q)) for q in s["poly"]]).buffer(0)
+        if g.is_empty or g.geom_type != "Polygon":
+            raise ValueError(f"room_polys の形が正しくありません: {s.get('name')}")
+        rooms.append(Room(id=len(rooms), poly=g, name=s["name"], use=s.get("use") or classify_use(s["name"])))
+    for i, a in enumerate(rooms):
+        for b in rooms[i + 1:]:
+            if a.poly.intersection(b.poly).area > 0.2e6:
+                raise ValueError(f"room_polys の室が重なっています: {a.name} / {b.name}")
+    out = unary_union([r.poly.buffer(200, join_style=2) for r in rooms])
+    if out.geom_type != "Polygon":
+        raise ValueError("room_polys の室が離れています（1棟分の室だけを指定してください）")
+    plan.outline = Polygon(out.exterior)
+    plan.rooms = rooms
+    for f in plan.fixtures:
+        r = next((r for r in rooms if r.poly.buffer(120).contains(Point(f.x, f.y))), None)
+        if r:
+            r.fixtures.append(f)
+    return plan
 
 
 def detect_rooms(plan: Plan, wall_half: float = 60.0, gap_close: float = 150.0,
