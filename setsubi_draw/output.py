@@ -497,7 +497,7 @@ def report_lines(res: Result, cond) -> list:
     for d in res.designs:
         if d.indoor_units:
             L.append(f"| {d.room.name} | {d.room.area_m2:.1f} | {d.cooling_kw:.1f} | "
-                     " ＋ ".join(f"{n}台 × {k}kW" for k, n in Counter(u[2] for u in d.indoor_units).items()) + " |")
+                     + " ＋ ".join(f"{n}台 × {k}kW" for k, n in Counter(u[2] for u in d.indoor_units).items()) + " |")
     L += ["", f"冷房負荷合計 {sum(d.cooling_kw for d in res.designs):.1f} kW", ""]
     L += ["### 4. 衛生器具と負荷単位（SHASE-S206）", "", "| 室名 | 器具 | 給水FU | 排水DFU |", "|---|---|---|---|"]
     for d in res.designs:

@@ -305,7 +305,7 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
         for rid, ts, to in jobs:
             p = plan.outline.exterior.interpolate(plan.outline.exterior.project(to))
             if sysk == "OA":
-                q, ok = _clear_point(plan, p, _outlets(R, designs))
+                q, ok = _clear_point(plan, p, _outlets(R, designs), [(a["x"], a["y"]) for a in getattr(cond, "ac_units", None) or []])
                 if not ok:
                     R.warnings.append(f"[{plan.rooms[rid].name}] 外気の取入口を排気口から{rules.AIR_INTAKE_CLEAR / 1000:.0f}m以上離せません。高さか向きを変えてください。")
                 elif q.distance(p) > 200:
@@ -319,7 +319,7 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
             R.routes.setdefault(sysk, []).append(Route(sysk, (p.x, p.y), ts, rt))
 
     if moved:
-        R.warnings.append(f"外気の取入口は排気口から水平に{rules.AIR_INTAKE_CLEAR / 1000:.0f}m以上離れた外壁へ移しました（排気の吸い戻しを防ぐ）: "
+        R.warnings.append(f"外気の取入口は排気口から水平に{rules.AIR_INTAKE_CLEAR / 1000:.0f}m以上、屋外機から{rules.OUTDOOR_UNIT_CLEAR / 1000:.1f}m以上離れた外壁へ移しました（排気の吸い戻しと熱風を防ぐ）: "
                           + "・".join(dict.fromkeys(moved)) + "。")
     for d in designs:
         for v in getattr(d, "vent_units", None) or []:
@@ -1517,9 +1517,10 @@ def _outlets(R, designs):
             + [(v["x"], v["y"]) for d in designs for v in getattr(d, "vent_units", None) or [] if v.get("wall")])
 
 
-def _clear_point(plan, p, avoid):
-    """外壁上で、avoid のどの点からも AIR_INTAKE_CLEAR 以上離れた、p に最も近い点。15m以内になければ (p, False)。"""
-    ok = lambda q: all(math.dist((q.x, q.y), a) >= rules.AIR_INTAKE_CLEAR for a in avoid)
+def _clear_point(plan, p, avoid, units=()):
+    """外壁上で、avoid のどの点からも AIR_INTAKE_CLEAR 以上、屋外機 units から OUTDOOR_UNIT_CLEAR 以上離れた、p に最も近い点。15m以内になければ (p, False)。"""
+    ok = lambda q: all(math.dist((q.x, q.y), a) >= rules.AIR_INTAKE_CLEAR for a in avoid) and \
+        all(math.dist((q.x, q.y), a) >= rules.OUTDOOR_UNIT_CLEAR for a in units)
     if ok(p):
         return p, True
     ext = plan.outline.exterior
