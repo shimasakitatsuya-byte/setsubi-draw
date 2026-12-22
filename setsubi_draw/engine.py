@@ -491,14 +491,16 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
                     R.warnings.append("トラックヤードの排水は平面図の排水ポンプ槽の位置に PD-1（ピット 600×600×1000H 程度、"
                                       "TRIAL標準図）を置きました。ポンプの吐出し先（雨水系か汚水系か）は荷受場の汚れの程度で決まるため、"
                                       "設計者に確認してください（油・洗浄水を含むなら汚水系）。")
+                kind = cond.septic_kind
+                kn = rules.SEPTIC_N_PER_M2.get(kind, 0.075)
                 if cond.septic and getattr(cond, "renovation", False):
-                    n = math.ceil(0.075 * (cond.total_area or plan.outline.area / 1e6) / 10) * 10
+                    n = math.ceil(kn * (cond.total_area or plan.outline.area / 1e6) / 10) * 10
                     R.warnings.append(f"既存建物の改修のため、汚水・雑排水は敷地内の既設の排水桝・浄化槽（隣接棟のものを含む）へ接続する前提です"
                                       f"（グロッサリア館 機械-09: 隣のドリームホープ館の排水桝17へ接続、浄化槽は既設で臭突管のみ本工事）。"
-                                      f"既設浄化槽の処理対象人員に、この建物の負荷 約{n} 人（JIS A 3302 n=0.075A）を加えて余裕があるか確認してください。"
+                                      f"既設浄化槽の処理対象人員に、この建物の負荷 約{n} 人（JIS A 3302 {kind} n={kn:g}A）を加えて余裕があるか確認してください。"
                                       "仮の最終桝の位置は既設桝の位置に合わせて直してください。")
                 elif cond.septic:
-                    n = math.ceil(0.075 * (cond.total_area or plan.outline.area / 1e6) / 10) * 10
+                    n = math.ceil(kn * (cond.total_area or plan.outline.area / 1e6) / 10) * 10
                     sb = getattr(cond, "site_buildings", None) or []
                     n_self = n
                     if sb:
@@ -510,11 +512,14 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
                             n += nb
                         R.warnings.append(f"浄化槽は同じ敷地の建物と共用です。処理対象人員の合計 約{n} 人（" + "、".join(parts) +
                                           "。JIS A 3302）。浄化槽への流入管は建物ごとに分ける場合があります（ドリームホープ館 機械-15: 578人槽・流入管2本）。")
-                    R.warnings.append(f"合併浄化槽の処理対象人員（JIS A 3302 店舗・マーケット n=0.075A）は この建物だけで 約{n_self} 人槽です"
+                    R.warnings.append(f"合併浄化槽の処理対象人員（JIS A 3302 {kind} n={kn:g}A）は この建物だけで 約{n_self} 人槽です"
                                       "（延べ面積から。浄化槽の容量・構造は浄化槽設備図と浄化槽法・構造基準で決まり、本ソフトでは作図しない）。"
                                       "雨水を除き、汚水・雑排水（GTを経た厨房排水・冷ケース排水を含む）を全て浄化槽へ入れます。"
                                       "敷地内の他の建物と共用する浄化槽なら、人槽は全棟の合計で決まります（ドリームホープ館はグロッサリア館と共用で"
                                       " 578人槽・流入管2本。機械-15）。処理水は放流ポンプで側溝へ（土被り600以上）。")
+                    if n >= 501:
+                        R.warnings.append(f"浄化槽の処理対象人員が 約{n} 人で 501人以上になるため、水質汚濁防止法の特定施設（施行令別表第一 72号"
+                                          " し尿処理施設）に当たります。設置の届出（工事着手の60日前まで）と排水基準を県・政令市に確認してください。")
                 if any("トラックヤード" in t.text for t in plan.texts) and not tpp:
                     R.warnings.append("トラックヤードの排水ピット・排水ポンプ（北見・岩出・足利の設計図では PD-1）は、ピットの資料がないため"
                                       "作図していません。トラックヤードの排水計画（ピット位置・放流先）の資料を共有してください。")
@@ -594,7 +599,9 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
                 R.warnings.append("給水源は敷地内の井戸（配置図「井戸新規掘削」）です。井戸ポンプ→ろ過器・滅菌装置→受水槽→給水ポンプの"
                                   "水質浄化システムを経て建物へ送るものとし、建物への給水は受水槽・給水ポンプを起点に作図しました。"
                                   "井戸〜受水槽まわりの機器・配管（ろ過器の逆洗排水を含む）は水質浄化システムの図で確認してください。"
-                                  "飲用は水道法の水質基準（51項目）の検査と保健所への届出が要ります。")
+                                  "飲用は水道法の水質基準（51項目）の検査と保健所への届出が要ります。"
+                                  "1日最大給水量が 20m³ を超える（または居住者が100人を超える）と水道法の専用水道に当たり、布設工事の設計確認・"
+                                  "水道技術管理者・定期の水質検査が要ります。使用水量を共用の全棟で合計して保健所に確認してください。")
                 if getattr(cond, "site_buildings", None):
                     nm_ = "・".join(b.get("name", "他棟") for b in cond.site_buildings)
                     R.warnings.append(f"井戸・受水槽・給水ポンプは同じ敷地の {nm_} と共用です。受水槽の容量（1日使用水量の4/10〜6/10）と"
@@ -1418,44 +1425,53 @@ def _outfall(plan, ts):
 
 
 def _compartments(plan):
-    """防火区画線で建物外形を分けた区画（区画線がなければ外形1つ）。"""
-    from shapely.ops import split as _split
+    """防火区画線で建物外形を分けた区画（区画線がなければ外形1つ）。
+
+    まず外形と区画線（両端を少し延ばす）をつないで面に分ける。L字・T字の区画線は1本ずつでは外形を横切らないため
+    （宮田 A-12、郡山八山田 A〜E）。面に分けられないときだけ、1本ずつ外形を切る。"""
+    from shapely.ops import polygonize, split as _split, unary_union as _uu
     from shapely.geometry import LineString as _LS
+    fire = getattr(plan, "fire_lines", None) or []
+    if not fire:
+        return [plan.outline]
+    # 区画線の両端を延ばして、外形か隣の区画線に届かせる。ふつうは 1.2m（ドリームホープ館: 外形が下屋の線で 0.95m 外）。
+    # それで何にも当たらない端だけ、外形まで最大 6m 延ばす（郡山八山田: 外形が庇・ポーチの線で区画線の端より 3〜5.5m 外）
+    edge = plan.outline.exterior
+
+    def reach(p, u, me):
+        near = _LS([p, (p[0] + u[0] * 1200, p[1] + u[1] * 1200)])
+        if near.intersects(edge) or any(o is not me and near.intersects(o) for o in fire):
+            return 1200
+        far = _LS([p, (p[0] + u[0] * 6000, p[1] + u[1] * 6000)])
+        return far.intersection(edge).distance(Point(p)) + 10 if far.intersects(edge) else 1200
+
+    ext = []
+    for ls in fire:
+        p0, p1 = ls.coords[0], ls.coords[-1]
+        d = math.hypot(p1[0] - p0[0], p1[1] - p0[1]) or 1.0
+        u = ((p1[0] - p0[0]) / d, (p1[1] - p0[1]) / d)
+        a, b = reach(p0, (-u[0], -u[1]), ls), reach(p1, u, ls)
+        ext.append(_LS([(p0[0] - u[0] * a, p0[1] - u[1] * a), (p1[0] + u[0] * b, p1[1] + u[1] * b)]))
+    polys = [g.intersection(plan.outline) for g in polygonize(_uu([plan.outline.exterior] + ext))
+             if plan.outline.contains(g.representative_point())]
+    polys = [g for g in polys if g.area > 1e6]
+    # 区画線の先の短い「ひげ」や二重線の間でできた小片は隣の大きい面に足す（面積 50m2 未満）
+    big = [g for g in polys if g.area >= 5e7]
+    if len(big) >= 2:
+        for g in polys:
+            if g.area < 5e7:
+                j = max(range(len(big)), key=lambda i: big[i].intersection(g.buffer(10)).area)
+                big[j] = big[j].union(g)
+        return big
     parts = [plan.outline]
-    for ls in getattr(plan, "fire_lines", []) or []:
-        # 区画線を少し延ばして外形を確実に切る
-        (x0, y0), (x1, y1) = ls.coords[0], ls.coords[-1]
-        d = math.hypot(x1 - x0, y1 - y0) or 1.0
-        ux, uy = (x1 - x0) / d * 600, (y1 - y0) / d * 600
-        ext = _LS([(x0 - ux, y0 - uy), (x1 + ux, y1 + uy)])
+    for ls in ext:
         out = []
         for p in parts:
             try:
-                out += [g for g in _split(p, ext).geoms if g.area > 1e6]
+                out += [g for g in _split(p, ls).geoms if g.area > 1e6]
             except Exception:
                 out.append(p)
         parts = out
-    if len(parts) == 1 and getattr(plan, "fire_lines", None):
-        # 区画線が折れ線（1本ずつでは外形を横切らない）のとき: 外形と区画線をつないで面に分ける（宮田 A-12）
-        from shapely.ops import polygonize, unary_union as _uu
-        ext = []
-        for ls in plan.fire_lines:
-            (x0, y0), (x1, y1) = ls.coords[0], ls.coords[-1]
-            d = math.hypot(x1 - x0, y1 - y0) or 1.0
-            ux, uy = (x1 - x0) / d * 600, (y1 - y0) / d * 600
-            ext.append(_LS([(x0 - ux, y0 - uy), (x1 + ux, y1 + uy)]))
-        polys = [g.intersection(plan.outline) for g in polygonize(_uu([plan.outline.exterior] + ext))
-                 if plan.outline.contains(g.representative_point())]
-        polys = [g for g in polys if g.area > 1e6]
-        if len(polys) >= 2:
-            # 区画線の先の短い「ひげ」でできた小片は隣の大きい面に足す（面積 50m2 未満）
-            big = [g for g in polys if g.area >= 5e7]
-            if len(big) >= 2:
-                for g in polys:
-                    if g.area < 5e7:
-                        j = max(range(len(big)), key=lambda i: big[i].intersection(g.buffer(10)).area)
-                        big[j] = big[j].union(g)
-                parts = big
     return parts
 
 
@@ -1468,7 +1484,11 @@ def _area_compartment_note(R, cond, plan):
     big = [a for a in parts if a > 1500]
     if not big:
         return
-    if "SP" in R.routes:
+    if "SP" in R.routes and big[0] > 3000:
+        R.warnings.append("面積区画（令112条1項）: 防火区画の中で " + "・".join(f"{a:,.0f}m2" for a in big if a > 3000) +
+                          " の区画は、スプリンクラーを設けた部分の床面積の1/2を除いても 1,500m2 を超えます（区画 3,000m2 まで）。"
+                          "区画線の読み落としがないか確認し、なければ区画の追加が要ります。")
+    elif "SP" in R.routes:
         R.warnings.append("面積区画（令112条1項）: 防火区画の中で " + "・".join(f"{a:,.0f}m2" for a in big) +
                           " の区画が 1,500m2 を超えますが、スプリンクラーを設けた部分は床面積の1/2を除いて数えるため 1,500m2 以下に収まります。"
                           "SP は消防法では不要（平屋）でも、この区画の緩和のために建築基準法上は外せません（外すなら区画の追加が要る）。")

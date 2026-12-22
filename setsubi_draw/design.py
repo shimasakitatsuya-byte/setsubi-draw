@@ -16,7 +16,10 @@ from . import rules
 class Options:
     building: str = "fireproof"       # 耐火建築物: fireproof / fireproof_hs / other
     sprinkler: bool = True            # スプリンクラー設置対象か（消防法施行令12条の判定は設計者）
-    special_building: bool = False    # 特殊建築物（令20条の2 N≦3）
+    vent_n3: bool = False             # 法28条3項の特殊建築物＝劇場・集会場等（令20条の2 N≦3）
+    shop_window_vent: bool = False    # 売場に換気上有効な開口（床面積の1/20以上）がある
+    sushi_hood_m3h: float = 0.0       # 寿司作業室のフード排気（図面にある店だけ）
+    sp_radius: float = 0.0            # ヘッドの有効散水半径 [m] の指定（0=building の区分の値）
     kitchen_kw: float = 20.0          # 厨房の火気使用器具 燃料消費量 [kW]
     hood_coef: int = rules.FIRE_ROOM_COEF
     ceiling_h: float = 2.7            # 天井高 [m]
@@ -40,7 +43,8 @@ class Options:
     def from_conditions(cls, c, judg):
         b = "fireproof_hs" if (c.structure == "fireproof" and c.hs_sprinkler) else \
             "fireproof" if c.structure == "fireproof" else "other"
-        return cls(building=b, sprinkler=judg["SP"].required, special_building=c.special_building,
+        return cls(building=b, sprinkler=judg["SP"].required, vent_n3=c.vent_n3,
+                   shop_window_vent=c.shop_window_vent, sushi_hood_m3h=c.sushi_hood_m3h, sp_radius=c.sp_radius,
                    kitchen_kw=c.kitchen_kw, hood_coef=c.hood_coef, ceiling_h=c.ceiling_h,
                    shop_ceiling_h=getattr(c, "shop_ceiling_h", 0.0),
                    hot_water=judg["HW"].required and getattr(c, "hot_water", "auto") != "local", hydrant=judg["FH"].required, smoke=judg["SE"].required,
@@ -292,13 +296,19 @@ def design_rooms(plan: Plan, opt: Options):
         # ---- 換気（居室）
         if u in rules.HABITABLE:
             N = rules.OCCUPANT_AREA_N.get(u, 10.0)
-            N = min(N, 3.0 if opt.special_building else 10.0)
+            sales = u == "shop" and not any(k in (room.name or "") for k in rules.SHOP_SEAT_NAMES)
+            if sales:
+                N = rules.SHOP_N
+            N = min(N, 3.0 if opt.vent_n3 else 10.0)
             v1 = 20 * A / N
             n = rules.SICKHOUSE_N.get(u, rules.SICKHOUSE_N_DEFAULT)
             v2 = n * A * h
             d.vent_req_m3h = math.ceil(max(v1, v2) / 10) * 10
             d.vent_basis = (f"令20条の2: 20×{A:.1f}/{N:g}={v1:.0f} / 令20条の8: {n}×{A:.1f}×{h}={v2:.0f}"
                             f" → {d.vent_req_m3h:.0f} m3/h")
+            if sales and not opt.vent_n3:
+                d.vent_basis += (f"（物販の売場は法28条3項の対象外で N の上限は 10m2/人。運用指針の目安 {rules.SHOP_N_GUIDE:g}m2/人なら"
+                                 f" {math.ceil(20 * A / rules.SHOP_N_GUIDE / 10) * 10:.0f} m3/h。どちらを採るかは設計者・確認申請先と決める）")
         if getattr(room, "hood_spec", None):
             # 厨房図のフード寸法（建物条件 hoods）: 面速 0.3m/s × 開口面積で排気量を決める（GR大野城 マルゼン図 SUSフード GF付）
             hs = room.hood_spec
@@ -365,16 +375,18 @@ def design_rooms(plan: Plan, opt: Options):
             if hit:
                 d.exhaust_m3h = max(hit[1], d.exhaust_m3h if u in rules.HABITABLE else 0)
                 if d.exhaust_m3h > hit[1]:
-                    # 居室は令20条の2の必要量が機器表の実績を上回ればそちらを採る（宮田 休憩室 370 > 実績250）
-                    d.exhaust_basis = (f"令20条の2の必要量 {d.exhaust_m3h:.0f} m3/h（TRIAL標準の実績 {hit[3]} {hit[1]} m3/h"
-                                       " では不足のため、能力を上げる）")
+                    # 居室は計算した換気量が機器表の実績を上回ればそちらを採る（宮田 休憩室 370 > 実績250）。
+                    # 計算の N（休憩室 3・事務室 5m2/人）は設計の目安で、法の上限（10m2/人）ではない → 法令違反とは書かない
+                    d.exhaust_basis = (f"計算値 {d.exhaust_m3h:.0f} m3/h（N は設計の目安。TRIAL標準の実績 {hit[3]} {hit[1]} m3/h"
+                                       f" より多い。法の上限 N=10 なら {math.ceil(20 * A / 10 / 10) * 10:.0f} m3/h）")
                 else:
                     d.exhaust_basis = f"TRIAL標準（機器表の実績）: {hit[3]} {hit[1]} m3/h"
-            elif u == "workroom" and "寿司" in nm_:
-                d.exhaust_m3h = owner_std.SUSHI_HOOD_M3H + max(d.exhaust_m3h, 0)
-                d.exhaust_basis = (f"TRIAL標準: 寿司作業室のフード排気 {owner_std.SUSHI_HOOD_M3H} m3/h（郡山八山田 FEK-7）"
+            elif u == "workroom" and "寿司" in nm_ and opt.sushi_hood_m3h:
+                hood = opt.sushi_hood_m3h
+                d.exhaust_m3h = hood + max(d.exhaust_m3h, 0)
+                d.exhaust_basis = (f"寿司作業室のフード排気 {hood:.0f} m3/h（建物条件 sushi_hood_m3h）"
                                    f"＋室の換気 → {d.exhaust_m3h:.0f} m3/h")
-                trial_sa = math.ceil(owner_std.SUSHI_HOOD_M3H * rules.SOZAI_MAKEUP_RATIO / 10) * 10 + d.vent_req_m3h
+                trial_sa = math.ceil(hood * rules.SOZAI_MAKEUP_RATIO / 10) * 10 + d.vent_req_m3h
             elif u == "storage" and A >= 100:
                 n_fs = max(1, math.ceil(A / owner_std.STORE_FS_AREA))
                 d.exhaust_m3h = 0
@@ -407,15 +419,21 @@ def design_rooms(plan: Plan, opt: Options):
             if opt.owner != owner_std.TRIAL:
                 # TRIAL以外: 天井換気扇で 0.3回/h（令20条の8）。ドリームホープ館 FE-1 460m3/h × 5台
                 q = rules.SHOP_SICKHOUSE_ACH * A * h
-                d.vent_req_m3h = math.ceil(q / 10) * 10
-                d.vent_basis = f"令20条の8: {rules.SHOP_SICKHOUSE_ACH}×{A:.1f}×{h}={q:.0f}（法28条の開口がある前提で令20条の2は不要）"
+                if opt.shop_window_vent:
+                    d.vent_req_m3h = math.ceil(q / 10) * 10
+                    d.vent_basis = f"令20条の8: {rules.SHOP_SICKHOUSE_ACH}×{A:.1f}×{h}={q:.0f}（法28条2項の開口がある前提で令20条の2は不要）"
+                else:
+                    # 開口の資料がなければ機械換気（令20条の2）で決める（ドリームホープ館 A-04「機械換気による」）
+                    q = max(q, 20 * A / rules.SHOP_N)
                 n_f = max(1, math.ceil(q / rules.SHOP_CEILING_FAN_M3H))
                 d.exhaust_m3h = n_f * rules.SHOP_CEILING_FAN_M3H
                 d.exhaust_basis = (f"売場の換気: 天井換気扇（24時間換気） {n_f}台 × {rules.SHOP_CEILING_FAN_M3H:.0f} m3/h"
                                    f" ≧ {d.vent_req_m3h:.0f} m3/h（{d.vent_basis}。ドリームホープ館 FE-1）")
                 d.warnings.append(f"売場は天井換気扇 {n_f} 台（{rules.SHOP_CEILING_FAN_M3H:.0f} m3/h）で24時間換気とし、給気は外壁の外気取入口"
-                                  "（防虫網付）からとしました。窓・扉による換気上有効な開口（法28条2項、床面積の1/20以上）を意匠図で確認し、"
-                                  "足りなければ令20条の2（20×A/N）の換気量が必要です。")
+                                  "（防虫網付）からとしました。"
+                                  + ("窓・扉による換気上有効な開口（法28条2項、床面積の1/20以上）を意匠図で確認し、"
+                                     "足りなければ令20条の2（20×A/N）の換気量が必要です。" if opt.shop_window_vent else
+                                     "換気上有効な開口（法28条2項）は見込まず、令20条の2 の機械換気の量を満たす台数です。"))
                 sa = 0
             elif not rules.SHOP_WALL_FANS:
                 d.exhaust_basis = (f"売場の換気: 換気扇・ダクトを設けず、空調機の外気取入れとバックヤードの給排気で換気"
@@ -568,7 +586,7 @@ def design_rooms(plan: Plan, opt: Options):
             if cold_sp:
                 d.warnings.append("寒冷地のためプレファブ冷蔵・冷凍庫にもSPヘッドを設けます（庫内は凍結するので乾式・予作動式"
                                   "または不凍液充填の配管とする。所轄消防と協議）。")
-            r = rules.SP_RADIUS[opt.building] * 1000
+            r = (opt.sp_radius or rules.SP_RADIUS[opt.building]) * 1000
             gl = getattr(plan, "gondola_lines", None)
             grid = getattr(plan, "grid_lines", None)
             import numpy as np

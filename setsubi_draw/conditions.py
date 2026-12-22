@@ -27,9 +27,12 @@ FIRE_USES = {
     "16イ": "複合用途（特定用途を含む）",
     "16ロ": "複合用途（特定用途を含まない）",
 }
-# 建築基準法 別表第一 の特殊建築物に当たる項（令20条の2の N≦3 の判定用）
+# 建築基準法 別表第一 の特殊建築物に当たる項（排煙 令126条の2 の判定用。換気の N≦3 には使わない）
 SPECIAL_BUILDING_USES = {"1イ", "1ロ", "2イ", "3ロ", "4", "5イ", "5ロ", "6イ", "6ロ", "6ハ", "7", "8",
                          "9イ", "13イ", "14", "16イ"}
+# 建築基準法28条3項の「特殊建築物の居室」＝別表第一(い)欄(一)項（劇場・映画館・演芸場・観覧場・公会堂・集会場）だけ。
+# 令20条の2 の N の上限が 3m2/人 になるのはここだけで、物販店舗・飲食店などは「その他の居室」（上限 10m2/人）
+VENT_N3_USES = {"1イ", "1ロ"}
 # 消防法上の特定防火対象物
 SPECIFIC_USES = {"1イ", "1ロ", "2イ", "3ロ", "4", "5イ", "6イ", "6ロ", "6ハ", "9イ", "16イ"}
 
@@ -71,7 +74,10 @@ class BuildingConditions:
     structure: str = "fireproof"         # fireproof(耐火) / quasi(準耐火) / other
     interior_finish: bool = True         # 内装を難燃材料以上で仕上げ（令11条2項の倍読み）
     hs_sprinkler: bool = False           # 高感度型ヘッド（r=2.6m）
+    sp_radius: float = 0.0               # 消火設備の機器表のヘッドの有効散水半径 [m]（宮若宮田: 超高感度1種 2.8）。0=上の区分の値
     ceiling_h: float = 2.7               # 天井高 [m]
+    shop_window_vent: bool = False       # 売場に換気上有効な開口（法28条2項、床面積の1/20以上）がある。True なら売場は令20条の2 を求めず 24時間換気だけ
+    sushi_hood_m3h: float = 0.0          # 寿司作業室のフード排気 [m3/h]（厨房図・機器表にフードがある店だけ。郡山八山田 FEK-7 2,560）
     slab_t: float = 0.15                 # スラブ厚 [m]
     beam_depth: float = 0.7              # 大梁せい [m]（スラブ上端から）
     evac_verified: bool = False          # 全館避難安全検証法（令129条の2）で安全性を確かめた建築物
@@ -128,6 +134,7 @@ class BuildingConditions:
     site_buildings: list = field(default_factory=list)
     groundwater_gl: float = 0.0        # 地下水位 [m]（GLからの深さ。地盤調査報告書。0=不明）: これより深い槽の浮力・止水を注記
     soft_ground: bool = False          # 軟弱地盤（地盤改良・杭）: 建物と屋外の境の配管に可とう継手を注記
+    septic_use: str = ""               # 浄化槽の人員算定の用途 "店舗"|"飲食"|"事務所"|…（JIS A 3302。空なら消防法の項から。rules.SEPTIC_N_PER_M2）
     septic: bool = False               # 下水道処理区域外 → 汚水・雑排水の放流先は敷地内の合併浄化槽（site_points["sewer"] に位置）
     site_plan: str = ""                # 設備の配置図・外構図（JWW）: 公設汚水桝・量水器の位置
     fixture_table: str = ""            # 衛生器具表（機械設備図の器具表 JWW）: 室ごとの器具の種類と台数（推定より優先）
@@ -150,6 +157,16 @@ class BuildingConditions:
     @property
     def special_building(self) -> bool:
         return self.fire_use in SPECIAL_BUILDING_USES
+
+    @property
+    def vent_n3(self) -> bool:
+        """令20条の2 の N の上限が 3m2/人 になる建物か（法28条3項）。"""
+        return self.fire_use in VENT_N3_USES
+
+    @property
+    def septic_kind(self) -> str:
+        """浄化槽の人員算定（JIS A 3302）の用途。フードコート等の複合用途は septic_use で指定する。"""
+        return self.septic_use or {"3ロ": "飲食", "15": "事務所", "1ロ": "集会"}.get(self.fire_use, "店舗")
 
     @property
     def total_floors(self) -> int:

@@ -421,7 +421,7 @@ def write_png(res: Result, out_path: str, systems=None, title=""):
 
 
 def report_lines(res: Result, cond) -> list:
-    sp_r = rules.SP_RADIUS["fireproof_hs" if cond.hs_sprinkler and cond.structure == "fireproof" else
+    sp_r = cond.sp_radius or rules.SP_RADIUS["fireproof_hs" if cond.hs_sprinkler and cond.structure == "fireproof" else
                            "fireproof" if cond.structure == "fireproof" else "other"]
     fl = res.floor
     L = [f"## {fl.name}（平面図: `{res.plan.source_path}`）", "",
@@ -453,7 +453,7 @@ def report_lines(res: Result, cond) -> list:
     L += [""]
     if any(d.sp_heads for d in res.designs):
         L += ["### 5. スプリンクラー（消防法施行規則13条の2）", "",
-              f"水平距離 r = {sp_r} m の円で天井全域を包含（正方形配置 間隔 r√2）", "", "| 室名 | ヘッド数 |", "|---|---|"]
+              f"水平距離 r = {sp_r:g} m の円で天井全域を包含（正方形配置 間隔 r√2）", "", "| 室名 | ヘッド数 |", "|---|---|"]
         L += [f"| {d.room.name} | {d.sp_heads} |" for d in res.designs if d.sp_heads]
         L += ["", f"合計 {sum(d.sp_heads for d in res.designs)} 個", ""]
         # 水源・ポンプ（規則13条の6第1項・第2項, 規則14条1項11号）: 同時開放個数 × 1.6m3、× 90 L/min ★

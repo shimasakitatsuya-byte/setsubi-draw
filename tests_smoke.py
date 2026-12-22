@@ -43,4 +43,36 @@ ft = finish_table.parse_texts(T)
 assert ft.lookup("冷蔵庫1", 1).ceiling_h == 3.0 and ft.lookup("冷蔵庫1", 1).note == "集水桝設置"
 assert ft.lookup("機械室", 1).direct and ft.lookup("WC男", 1).ceiling_h == 2.4
 assert ft.lookup("通路1", 2).ceiling_h == 2.7 and ft.lookup("通路1", 2).floor == 2
+
+# 換気: 法28条3項（N≦3）は劇場・集会場等だけ。物販の売場は N=10、寿司のフードは指定した店だけ
+from setsubi_draw import design, outdoor, rules
+from setsubi_draw.model import Room, Plan
+from shapely.geometry import box, LineString
+from types import SimpleNamespace as NS
+assert not BuildingConditions(fire_use="4").vent_n3 and BuildingConditions(fire_use="1イ").vent_n3
+assert BuildingConditions(fire_use="4").special_building          # 排煙の判定では特殊建築物のまま
+
+
+def _vent(name, use, **kw):
+    o = design.Options(sprinkler=False, owner="trial", **kw)
+    ds, _ = design.design_rooms(NS(rooms=[Room(id=0, poly=box(0, 0, 30000, 10000), name=name, use=use)]), o)
+    return ds[0]
+
+
+assert _vent("売場", "shop").vent_req_m3h == 600                   # 20×300/10
+assert _vent("売場", "shop", vent_n3=True).vent_req_m3h == 2000    # 20×300/3
+assert _vent("寿司作業室", "workroom").exhaust_m3h < 2000
+assert _vent("寿司作業室", "workroom", sushi_hood_m3h=2560).exhaust_m3h > 2560
+
+# 雨水横管（1/200、100mm/h）: 立て管の表ではなく横管の表で選ぶ
+assert [outdoor.rain_size(a) for a in (100, 228, 297, 424, 600)] == [100, 125, 150, 150, 200]
+
+# 浄化槽の人員算定の用途
+assert BuildingConditions(fire_use="4").septic_kind == "店舗"
+assert BuildingConditions(fire_use="16イ", septic_use="飲食").septic_kind == "飲食"
+
+# 防火区画: L字の区画線・外形が区画線の端より外にある図面でも面に分ける
+sq = box(0, 0, 60000, 40000)
+L_ = [LineString([(1000, 20000), (30000, 20000)]), LineString([(30000, 20000), (30000, 3000)])]
+assert sorted(round(p.area / 1e6) for p in engine._compartments(NS(outline=sq, fire_lines=L_))) == [600, 1800]
 print("OK")
