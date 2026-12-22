@@ -299,7 +299,18 @@ def design_rooms(plan: Plan, opt: Options):
             d.vent_req_m3h = math.ceil(max(v1, v2) / 10) * 10
             d.vent_basis = (f"令20条の2: 20×{A:.1f}/{N:g}={v1:.0f} / 令20条の8: {n}×{A:.1f}×{h}={v2:.0f}"
                             f" → {d.vent_req_m3h:.0f} m3/h")
-        if u == "kitchen":
+        if getattr(room, "hood_spec", None):
+            # 厨房図のフード寸法（建物条件 hoods）: 面速 0.3m/s × 開口面積で排気量を決める（GR大野城 マルゼン図 SUSフード GF付）
+            hs = room.hood_spec
+            area = sum(h["w"] * h["d"] for h in hs) / 1e6
+            v = max(d.vent_req_m3h, area * rules.HOOD_FACE_V * 3600)
+            d.exhaust_m3h = math.ceil(v / 10) * 10
+            d.exhaust_basis = (f"フード {len(hs)} 台（" + "・".join(f"W{h['w']:.0f}×D{h['d']:.0f}" for h in hs)
+                               + f"、計 {area:.2f}m2）× 面速 {rules.HOOD_FACE_V} m/s → {d.exhaust_m3h:.0f} m3/h（厨房図のフード寸法）")
+            d.warnings.append(f"{room.name}は厨房図のフード {len(hs)} 台の寸法から排気 {d.exhaust_m3h:.0f} m3/h とし、"
+                              f"給気は排気の{rules.KITCHEN_MAKEUP_RATIO:.0%}を給気ファンで機械給気し、室を負圧に保ちます"
+                              "（自然給気だけでは大風量を取り込めず扉が開きにくくなる。グロッサリア館の点検で決めた厨房の負圧）。")
+        elif u == "kitchen":
             if opt.kitchen_fuel == "electric":
                 # 電気厨房: 燃焼器具がないので令20条の3（火気使用室）の対象外。居室の換気（令20条の2）とフードの捕集で決める
                 d.exhaust_m3h = d.vent_req_m3h

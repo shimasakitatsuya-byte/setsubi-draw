@@ -539,6 +539,11 @@ def detect_rooms(plan: Plan, wall_half: float = 60.0, gap_close: float = 150.0,
             r.poly = max(polys, key=lambda g: g.area)
         keep.append(r)
     rooms = keep
+    # 室名の補足（建物条件 label_hints）は最後に必ず当てる: 壁の欠落で結合した室や什器名（例: 売場の「惣菜」）より優先（GR大野城）
+    for r in rooms:
+        hs = [tx for tx in plan.texts if getattr(tx, "hint", False) and r.poly.contains(Point(tx.x, tx.y))]
+        if hs and classify_use(hs[0].text) != "unknown":
+            r.name, r.use = hs[0].text, classify_use(hs[0].text)
     for i, r in enumerate(rooms):
         r.id = i
     # 器具

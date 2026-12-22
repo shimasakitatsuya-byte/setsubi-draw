@@ -100,6 +100,9 @@ class BuildingConditions:
     # None（未指定）: TRIAL標準の新築は施主（TRIAL）自らの発注なので、TRIAL の関連工事区分表の「本工事／別途」で書く（宮田 A-02〜04）。それ以外は A/B/C
     koji_abc: bool | None = None
     raised_floor: bool = False         # 上げ床（床下点検口・床下配管ができる。グロッサリア館 FL=GL+800）: 改修でも GT を屋外に置ける（機械-10 GT 屋外2台）
+    gt_points: list = field(default_factory=list)   # 図面の GT の位置 [(x, y)]（平面図座標 mm）。作業室の中ならそこに置く
+    hoods: list = field(default_factory=list)   # 厨房図のフード寸法 [{"room": "惣菜作業室", "w": 1200, "d": 850}]: 面速0.3m/sで排気量を出す
+    existing_ac: bool = False          # 既存の空調（天井カセット・屋外機）を再利用する改修（GR大野城 1F「天カセの×はフサギ」）: 屋外機・冷媒配管を新設しない
     renovation: bool = False           # 既存建物の改修（伊勢崎 2026-12-17: 屋外排水を新設しにくいので GT は作業室ごとの室内型。機器表 GT-1〜3 室内）
     cold_region: bool = False          # 寒冷地（給水の地下型水抜栓・凍結深度・SP不凍液の注記）
     roof_plan: str = ""                # 屋根伏図（JWW）: 竪樋の位置（雨水）
