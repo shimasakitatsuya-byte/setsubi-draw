@@ -76,6 +76,7 @@ class BuildingConditions:
     hs_sprinkler: bool = False           # 高感度型ヘッド（r=2.6m）
     sp_radius: float = 0.0               # 消火設備の機器表のヘッドの有効散水半径 [m]（宮若宮田: 超高感度1種 2.8）。0=上の区分の値
     ceiling_h: float = 2.7               # 天井高 [m]
+    shop_area_per_person: float = 5.0    # 物販の売場の1人あたり面積 [m2/人]（省エネ計算のスーパーの売場 5。法の上限 10、換気計算の目安 3）
     shop_window_vent: bool = False       # 売場に換気上有効な開口（法28条2項、床面積の1/20以上）がある。True なら売場は令20条の2 を求めず 24時間換気だけ
     sushi_hood_m3h: float = 0.0          # 寿司作業室のフード排気 [m3/h]（厨房図・機器表にフードがある店だけ。郡山八山田 FEK-7 2,560）
     slab_t: float = 0.15                 # スラブ厚 [m]

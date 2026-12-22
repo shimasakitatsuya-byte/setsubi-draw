@@ -420,6 +420,43 @@ def write_png(res: Result, out_path: str, systems=None, title=""):
     plt.close(fig)
 
 
+def _hygiene_lines(res: Result, cond) -> list:
+    """1人毎時30m3 とビル管理法の空気環境の基準の確認（厚生労働省 令和4年6月30日版）。"""
+    from .requirements import hygiene_building
+    ds = [d for d in res.designs if d.persons and d.vent_req_m3h]
+    if not ds:
+        return []
+    Q = rules.VENT_PER_PERSON
+    spec = hygiene_building(cond)
+    L = ["", "### 2-2. 1人毎時30m³とビル管理法の空気環境の基準（厚生労働省 令和4年6月30日版）", "",
+         (f"延べ {cond.total_area:.0f}m² で**特定建築物に当たります**。次の基準に従った維持管理が義務です。" if spec else
+          f"延べ {cond.total_area:.0f}m² で特定建築物（店舗等で 3,000m² 以上）には当たりません。次の基準に従うよう努める義務があります。"), "",
+         "| 項目 | 基準 | この図での扱い |", "|---|---|---|"]
+    L += [f"| {a} | {b} | {c} |" for a, b, c in rules.BLDG_HYGIENE_AIR]
+    L += ["", "| 室名 | 想定人数 | 必要な外気 m³/h | 図の排気 m³/h | 図の排気でまかなえる人数 | 判定 |", "|---|---|---|---|---|---|"]
+    for d in ds:
+        ok = d.exhaust_m3h >= Q * d.persons - 0.5
+        L.append(f"| {d.room.name or '-'} | {d.persons:.1f} | {Q * d.persons:.0f} | {d.exhaust_m3h:.0f} | "
+                 f"{d.exhaust_m3h / Q:.1f} | " + ("足りる" if ok else f"{Q * d.persons - d.exhaust_m3h:.0f} m³/h を空調の外気取入れ等で確保") + " |")
+    shops = [d for d in ds if d.room.use == "shop"]
+    if shops:
+        need = sum(Q * d.persons for d in shops)
+        ex = sum(d.exhaust_m3h for d in res.designs)
+        L += ["", f"売場の合計: {sum(d.persons for d in shops):.0f} 人 × {Q:.0f} = {need:.0f} m³/h。図の排気は建物全体で {ex:.0f} m³/h。"
+              + (f"売場へ入れる外気が排気より {need - ex:.0f} m³/h 多くなるため、その分の排気口（全熱交換器・排気ファン）も要ります。"
+                 if need > ex else "外気は売場へ入れてバックヤードから出す流れにすれば、排気の量は足ります。")
+              + "外気の量が足りないときは、在館人数の上限を下げて1人毎時30m³を守る方法もあります。"]
+    sales = [d for d in shops if not any(k in (d.room.name or "") for k in rules.SHOP_SEAT_NAMES)]
+    if sales:
+        A = sum(d.room.area_m2 for d in sales)
+        L += ["", f"物販の売場 {A:.1f}m² の外気量は、1人あたりの面積の決め方で次のように変わります（建物条件 shop_area_per_person）。", "",
+              "| 1人あたり m² | 根拠 | 人数 | 1人毎時30m³ | 建築基準法の下限 1人毎時20m³ |", "|---|---|---|---|---|"]
+        n0 = A / sum(d.persons for d in sales)
+        L += [f"| {'**' if abs(n - n0) < 0.01 else ''}{n:g}{'（採用）**' if abs(n - n0) < 0.01 else ''} | {t} | {A / n:.0f} | {Q * A / n:.0f} | "
+              f"{rules.VENT_LAW_PER_PERSON * A / n:.0f} |" for n, t in rules.SHOP_N_TABLE]
+    return L
+
+
 def report_lines(res: Result, cond) -> list:
     sp_r = cond.sp_radius or rules.SP_RADIUS["fireproof_hs" if cond.hs_sprinkler and cond.structure == "fireproof" else
                            "fireproof" if cond.structure == "fireproof" else "other"]
@@ -434,6 +471,7 @@ def report_lines(res: Result, cond) -> list:
         r = d.room
         L.append(f"| {r.name or '-'} | {r.use} | {r.area_m2:.1f} | {d.vent_req_m3h:.0f} | {d.vent_basis or '-'} | "
                  f"{d.exhaust_m3h:.0f} | {d.exhaust_basis or '-'} |")
+    L += _hygiene_lines(res, cond)
     _pk = (("室ごとの空冷パッケージ・本工事" if getattr(res, "ac_package_main", False) else "室ごとの空冷パッケージ・別途工事")
            if getattr(res, "ac_package", False) else "ビル用マルチ")
     if getattr(res, "existing_ac", False):
@@ -489,6 +527,7 @@ def report_lines(res: Result, cond) -> list:
 
 SOURCES = ["## 採用基準値の出典", "",
            "- 換気: 建築基準法施行令 第20条の2, 第20条の3, 第20条の8 / 昭45建告1826",
+           "- 換気の指標: 厚生労働省「換気の悪い密閉空間を改善するための換気の方法」（令和4年6月30日版）1人毎時30m³、ビル管理法の空気環境の基準",
            "- 排煙: 建築基準法施行令 第126条の2, 第126条の3",
            "- 防火区画貫通: 建築基準法施行令 第112条20項・21項, 第129条の2の4第1項7号, 昭48建告2565",
            "- 衛生: SHASE-S206（空調・衛生技術データブック 図表N-2〜N-4 / 給排水・衛生設備計画設計の実務の知識 表2・32）",
