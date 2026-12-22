@@ -137,4 +137,12 @@ assert oa_ and abs(sum(t.load for rt in oa_ for t in rt.terminals) - g2_.shop_oa
 assert all(math.dist(rt.source, (0, 5000)) >= rules.AIR_INTAKE_CLEAR for rt in oa_)
 assert all(t.room_id not in (1, 2) for rt in g2_.routes.get("V", []) for t in rt.terminals)   # 作業室に通気を付けない
 assert engine._perim_min(BuildingConditions(**k_, given_pipes=[{"sys": "D", "label": "D 取付管 φ100", "pts": [[0, 0], [1, 0]]}])) == owner_std.SEWER_MAIN_MIN
+# JWW の縦長の楕円（扁平率>1。上熊本 A-10）を DXF に書けること・形が変わらないこと
+from setsubi_draw import jww_reader as jr_
+d_ = jr_.JwwDoc(version=600, scales=[1.0] * 16)
+d_.entities = [jr_.JEnt("arc", data=(10.0, 20.0, 5.0, 0.0, math.pi / 2, 0.3, 1.2, 0))]
+el_ = [e for e in jr_.build_dxf(d_).modelspace() if e.dxftype() == "ELLIPSE"][0]
+for th_, pt_ in zip((0.0, math.pi / 2), (el_.start_point, el_.end_point)):
+    u_, v_ = 5 * math.cos(th_), 6 * math.sin(th_)
+    assert math.dist((pt_.x, pt_.y), (10 + u_ * math.cos(0.3) - v_ * math.sin(0.3), 20 + u_ * math.sin(0.3) + v_ * math.cos(0.3))) < 1e-6
 print("OK")
