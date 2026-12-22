@@ -148,7 +148,9 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
             r = min(plan.rooms, key=lambda r: r.poly.distance(p_))
             if r.poly.distance(p_) > 600:
                 raise ValueError(f"fixture_points の ({x}, {y}, {k}) がどの室にも入りません")
-            byr[r.id].append(_FI(k, p_.x, p_.y, "図面"))
+            byr[r.id]
+            if k != "none":
+                byr[r.id].append(_FI(k, p_.x, p_.y, "図面"))
         for r in plan.rooms:
             if r.id in byr:
                 r.fixtures = byr[r.id]
@@ -401,7 +403,8 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
         if owner_std.is_trial(cond):
             # TRIAL標準: 14L 貯湯式を各作業室・サラダ・休憩室に1台、精肉・惣菜は瞬間式を追加（郡山八山田 機械-02）
             hot_rooms = sorted({d.room.name for d in designs if d.room.name and (d.room.use == "workroom" or
-                                any(k in d.room.name for k in owner_std.EH_ROOMS))})
+                                any(k in d.room.name for k in owner_std.EH_ROOMS))
+                                and (d.room.fixtures or not getattr(d.room, "fixtures_given", False))})
             R.local_instant = [(nm, v) for nm in hot_rooms for k, v in owner_std.EH_INSTANT.items() if k in nm]
         R.warnings.append("給湯は局所式（各室に電気温水器・瞬間湯沸器）とし、中央式の給湯配管は作図していません。"
                           "対象室: " + "・".join(hot_rooms))

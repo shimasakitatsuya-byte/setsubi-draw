@@ -26,7 +26,8 @@ def hood_dims(texts):
     「換気フード」の近くの「幅x奥行xH高さ」を組にし、最も近い作業室の室名に割り当てる。
     辺の比が 5 を超えるものは桁の誤記とみて長い辺を 1/10 にし、typo=True とする（名古屋秋葉 A-12 の 650x5500 は 650x550）。"""
     nz = [(x, y, unicodedata.normalize("NFKC", t).strip()) for x, y, t in texts]
-    rooms = [(x, y, t) for x, y, t in nz if t.endswith("作業室")]
+    # テナントの「厨房」も室名として数える（数えないと、そのフードが離れた作業室の分になる。上熊本 ベーカリー厨房）
+    rooms = [(x, y, t) for x, y, t in nz if t.endswith(("作業室", "厨房"))]
     marks = [(x, y) for x, y, t in nz if "換気フード" in t or t == "排気フード"]
     dims = [(x, y, m) for x, y, t in nz for m in [_DIM.search(t)] if m]
     out = {}

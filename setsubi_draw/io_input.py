@@ -505,7 +505,7 @@ def load_jww(path: str, wall_layers: list[str] | None = None, name_layers: list[
             leaders.append(ls)       # 室名レイヤの線 = 引出し線
             continue
         n = lname(e)
-        if (fire_layers and lid(e) in fire_layers) or _match(n, FIRE_LAYER_HINTS):
+        if ((fire_layers and lid(e) in fire_layers) or _match(n, FIRE_LAYER_HINTS)) and "-" + lid(e) not in (fire_layers or ()):
             fire.append(ls)
         elif _match(n, BEAM_LAYER_HINTS):
             beams.append(ls)

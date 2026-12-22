@@ -145,4 +145,29 @@ el_ = [e for e in jr_.build_dxf(d_).modelspace() if e.dxftype() == "ELLIPSE"][0]
 for th_, pt_ in zip((0.0, math.pi / 2), (el_.start_point, el_.end_point)):
     u_, v_ = 5 * math.cos(th_), 6 * math.sin(th_)
     assert math.dist((pt_.x, pt_.y), (10 + u_ * math.cos(0.3) - v_ * math.sin(0.3), 20 + u_ * math.sin(0.3) + v_ * math.cos(0.3))) < 1e-6
+# テナントの厨房のフードは、離れた作業室の分にしない（上熊本 A-11）
+h_ = store_air.hood_dims([(0, 0, "青果作業室"), (9000, 0, "ﾃﾅﾝﾄ厨房"), (9000, 500, "換気フード"), (9000, 300, "1250x1150xH600")])
+assert list(h_) == ["テナント厨房"]
+# fixture_points の "none" = 図面に器具がない室（推定の器具・配管を付けない。上熊本 休憩室2）
+F3_ = FloorInfo(name="1F", level=1, path="samples/sample_office.dxf",
+                room_polys=[{"name": "売場", "poly": [[0, 0], [60000, 0], [60000, 60000], [0, 60000]]},
+                            {"name": "休憩室2", "poly": [[60000, 0], [70000, 0], [70000, 60000], [60000, 60000]]}])
+for none_ in (False, True):
+    F3_.fixture_points = [[65000, 5000, "none"]] if none_ else []
+    g3_ = engine.run_building(BuildingConditions(fire_use="4", total_area=4200, owner_standard="trial", floors_above=1, floors=[F3_])).floors[0]
+    assert any(t.room_id == 1 for rt in g3_.routes.get("CW", []) for t in rt.terminals) != none_
+# fire_layers の "-1-F" は、名前が「区画ライン」の層でも防火区画として読まない（上熊本 A-10 は防煙垂壁が混ざる）
+from setsubi_draw import io_input as io_
+_doc = jr_.JwwDoc(version=600, scales=[1.0] * 16)
+_doc.layer_names = {}
+_read, _ents = jr_.read, jr_.entities_mm
+_sq = [((0, 0), (9000, 0)), ((9000, 0), (9000, 9000)), ((9000, 9000), (0, 9000)), ((0, 9000), (0, 0))]
+try:
+    jr_.read = lambda *a, **k: _doc
+    jr_.entities_mm = lambda *a, **k: iter([jr_.JEnt("line", data=(*a_, *b_), group=1, layer=3) for a_, b_ in _sq]
+                                           + [jr_.JEnt("line", data=(0, 4000, 9000, 4000), group=1, layer=15)])
+    n_ = [len(io_.load_jww("x.jww", ["1-3"], None, f_).fire_lines) for f_ in (["1-F"], ["1-F", "-1-F"])]
+finally:
+    jr_.read, jr_.entities_mm = _read, _ents
+assert n_ == [1, 0], n_
 print("OK")

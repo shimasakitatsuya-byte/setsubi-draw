@@ -492,7 +492,7 @@ def design_rooms(plan: Plan, opt: Options):
             d.warnings.append(f"喫煙室は出入口で室内へ向かう気流 0.2m/s 以上が要ります。開口を {rules.SMOKING_DOOR_M2:.1f}m2（幅0.8×高さ2.0m、仮定）とすると "
                               f"{need:.0f} m3/h で、排気 {d.exhaust_m3h:.0f} m3/h は" + ("足りません（開口を "
                               f"{d.exhaust_m3h / 3600 / rules.SMOKING_DOOR_V:.1f}m2 以下に絞るか、風量を上げる）。" if d.exhaust_m3h < need else "足ります。"))
-        if opt.owner == owner_std.TRIAL and not vt and opt.ventilation and u in ("workroom", "office", "rest") and "喫煙" not in (room.name or ""):
+        if opt.owner == owner_std.TRIAL and not vt and opt.ventilation and u in ("workroom", "office", "rest", "meeting") and "喫煙" not in (room.name or ""):
             # 惣菜のフード分だけ給気ファンで入れ、残りは売場・通路からのパスで補う（室は負圧）
             hood_sa = sa if "惣菜" in (room.name or "") or trial_sa is not None else 0
             d.pass_m3h = max(0.0, d.exhaust_m3h - hood_sa)
@@ -577,6 +577,8 @@ def design_rooms(plan: Plan, opt: Options):
         # 器具が物理的に置けない小さな区画（壁の欠けで切れた断片。1.1m2 の「女子トイレ」等）には推定で器具を置かない
         need_est = (u in ("pantry", "workroom", "kitchen") and not room.fixtures and A >= 3.0) or \
             (u == "toilet" and A >= 1.2 and not any(f.kind in ("wc_fv", "wc_tank", "urinal") for f in room.fixtures))
+        if getattr(room, "fixtures_given", False) and not room.fixtures:
+            need_est = False          # fixture_points の "none" = 図面に器具がない室
         if need_est:
             room.fixtures = room.fixtures + [f for f in _estimate_fixtures(room)
                                              if not (f.kind == "lav" and any(g.kind == "lav" for g in room.fixtures))]
@@ -584,7 +586,7 @@ def design_rooms(plan: Plan, opt: Options):
                 d.warnings.append("衛生器具が図面から読めないため、室の大きさから推定しました（" +
                                   "・".join(sorted({rules.FIXTURES[f.kind][0] for f in room.fixtures})) +
                                   f" 計{len(room.fixtures)}台）。器具配置を確認してください。")
-        if opt.store_rules and not room.fixtures:
+        if opt.store_rules and not room.fixtures and not getattr(room, "fixtures_given", False):
             # 物販店舗のバックヤード（ドリームホープ館 機械-09・12）: 休憩室は流し（流し台は建築工事、水栓・排水は本工事）、
             # 生ごみ庫はステンレスのバスケット桝 DT（床排水）と散水用の水栓。どちらも北側（バックヤード）の屋外桝へ出る
             from .model import FixtureInsert

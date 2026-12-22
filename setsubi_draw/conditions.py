@@ -55,6 +55,7 @@ class FloorInfo:
     # ゴンドラ（陳列棚）レイアウトのレイヤ（JWW "G-L"）: 売場のSPを通路に沿って並べる
     gondola_layers: list = field(default_factory=list)
     # 防火区画線のレイヤ（JWW "G-L"）: レイヤ名のない図面で「防火区画」の文字が載る層（草津矢橋 A-10: 1-7）
+    #   "-1-F" のように頭に - を付けた層は、名前が「区画ライン」でも読まない（防煙垂壁の線が混ざる図面。上熊本 A-10）
     fire_layers: list = field(default_factory=list)
     # 壁として読むレイヤ（JWW "G-L"。":solid" で点線種も壁、":ortho" で水平・垂直線だけ）。CLI の --wall-layers より後
     #   郡山八山田 A-101: 外壁の一部が寸法線(1-1)・AW(7-4)・構造(1-2)に、プレハブ冷蔵庫が点線種(2-1)で描かれている
@@ -63,6 +64,7 @@ class FloorInfo:
     #   指定があれば自動認識した室と建物外形をこれに置き換える（名古屋秋葉 A-10）
     room_polys: list = field(default_factory=list)
     # 図面から読んだ器具の位置 [[x, y, 種類]]（種類は rules.FIXTURES のキー）。器具のある室は推定配置をしない
+    #   種類 "none" は「図面に器具がない室」の印（大きさからの推定もしない。上熊本 休憩室2）
     fixture_points: list = field(default_factory=list)
     # 冷ケース（ショーケース）の排水: ピット掘込図（JWW）とその排水点の層・円の半径
     #   例 {"path": "A-22.jww", "layer": "3-1", "radius": 100}（排水点は小円。平面図と共通の文字で位置合わせ）
