@@ -165,11 +165,11 @@ def route(R, plan, pts, sleeves=None, riser_fl=None):
 
 def risers(R, pts, riser_fl=None):
     """施主標準（TRIAL）: 売場内の冷ケース1次側排水は別途工事。設備工事は立上り（VP65A キャップ止め FL+100）まで。
-    冷ケース図に高さの記載（FL+40 等）があればそれを使う。"""
+    高さは設備図の FL+100 に合わせる。冷ケース図の FL+40 等は冷ケース工事側の寸法（宮田・名古屋秋葉とも、冷ケース図 FL+40 に対し設備図は FL+100）。"""
     from . import owner_std
-    h = riser_fl or 100
-    lab = owner_std.CASE_RISER_LABEL.replace("FL+100", f"FL+{h}")
+    h = 100
+    lab = owner_std.CASE_RISER_LABEL
     for p in pts:
         R.sources.setdefault((round(p[0]), round(p[1])), []).append(lab)
-    R.warnings.append(f"冷ケースの排水立上り {len(pts)} 箇所を VP65A キャップ止め（FL+{h}{'、冷ケース図の記載' if riser_fl else ''}）としました。売場内の冷ケース1次側排水管"
+    R.warnings.append(f"冷ケースの排水立上り {len(pts)} 箇所を VP65A キャップ止め（FL+{h}{f'。冷ケース図は FL+{riser_fl}' if riser_fl and riser_fl != h else ''}）としました。売場内の冷ケース1次側排水管"
                       "（床下横主管・屋外への接続）は別途工事のため作図していません（TRIAL標準。草津矢橋・郡山八山田の設備図）。")

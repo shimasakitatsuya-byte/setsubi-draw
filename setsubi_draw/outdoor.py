@@ -303,7 +303,10 @@ def drain(R, plan, outlets, grease=None, label="汚水・雑排水", sewer_depth
     obst = [(t.x, t.y) for t in list(plan.texts) + list(getattr(plan, "other_texts", []))
             if any(k in t.text for k in ("隣地境界", "冷凍機置場", "室外機置場", "キュービクル"))]
     g0, p0, mlen = gravity_net(R, rg, sD, near, trunk=trunk, obstacles=obst, min_size=perim_min)
-    if perim_min and perim_min > rules.PERIM_MIN:
+    if perim_min and perim_min < rules.PERIM_MIN_STORE:
+        notes.append(f"屋外の汚水主管は {perim_min}A 以上・勾配1/100 としました（取付管・公共桝が 150A より細いため、負荷 "
+                     f"{sum(w for _, w in pos):.0f} DFU で足りる口径まで下げた。名古屋秋葉 機械-03 と同じ）。")
+    elif perim_min and perim_min > rules.PERIM_MIN:
         notes.append(f"屋外の汚水主管は {perim_min}A・勾配1/100 としました（物販店舗の大型の屋外主管。ドリームホープ館 機械-12 の桝1〜22 は全て150φ、"
                      "小口径塩ビ桝200φ。負荷単位では100Aに収まっても、冷ケース・作業室の連続した排水と他棟の合流を見込む）。")
     if trunk and len(near) > 1:

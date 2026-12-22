@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 from shapely.ops import unary_union
 from shapely.geometry import Point, LineString
 
-from . import owner_std
+from . import owner_std, store_air
 from . import io_input, analyze, design, router, sizing, rules, requirements
 from .conditions import BuildingConditions, FloorInfo
 from .model import Plan, Route, Terminal
@@ -241,8 +241,10 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
         hs = [h for h in getattr(cond, "hoods", None) or [] if r.name and r.name.startswith(h.get("room", "\0"))]
         if hs:
             r.hood_spec = hs
+    hood_note = _detail_hoods(cond, plan, opt) if owner_std.is_trial(cond) else []
     designs, terms = design.design_rooms(plan, opt)
     R = Result(plan, designs, floor, judg)
+    R.warnings += hood_note
     R.warnings += finish_notes
     for ksh in cond.kitchen_sheets:
         if ksh.get("level", floor.level) == floor.level:
@@ -383,7 +385,7 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
                 a, s = sizing.drain_size(L, max(m, 40))
                 return f"D {a}A {s}"
             if sysk == "V":
-                return f"V {max(m, rules.VENT_MIN, 50 if nv.get(c, 0) >= 2 else 0)}A"      # 100A の排水横枝管の1/2以上
+                return f"V {int(max(m, rules.VENT_MIN, 50 if nv.get(c, 0) >= 2 else 0))}A"      # 100A の排水横枝管の1/2以上
             if sysk == "DR":
                 return f"DR {sizing.drain_ac_size(L)}A"
             if sysk == "SP":
@@ -501,6 +503,8 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
                 if gt_out and food_ids:     # 油脂系統と一般系統は別々にまとめる（汚水を阻集器に通さない）
                     cl = _cluster([t for t in ts if t.room_id in food_ids], rules.PERIM_CLUSTER * 1000) + \
                         _cluster([t for t in ts if t.room_id not in food_ids], rules.PERIM_CLUSTER * 1000)
+                elif owner_std.is_trial(cond) and not getattr(cond, "beam_sleeves", None):
+                    cl = _by_room(plan, ts, rules.PERIM_CLUSTER * 1000)
                 else:
                     cl = _cluster(ts, rules.PERIM_CLUSTER * 1000)
                 groups = [(_outfall_clear(plan, g, sleeves=getattr(cond, "beam_sleeves", None)), g, True) for g in cl]
@@ -854,6 +858,8 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
     elif cond.fire_use == "4":
         R.warnings.append("施主標準: 指定なし（一般の物販店舗として設計）。TRIALの店舗なら建物条件に owner_standard=\"trial\" を入れてください。")
     _given_items(R, cond)
+    if owner_std.is_trial(cond) and opt.ventilation:
+        store_air.place(R, plan, designs)
     _place_extinguishers(R, plan)
     if owner_std.is_trial(cond):
         _trial_kitchen_extinguishers(R, plan)
@@ -887,8 +893,11 @@ def _given_items(R, cond):
     trunk = max([int(m) for rt in R.routes.get("D", []) for _, _, l in rt.segments for m in re.findall(r"D (\d+)A", l)] or [0])
     thin = [int(m) for g in pipes if g["sys"] == "D" and "取付管" in g["label"] for m in re.findall(r"φ(\d+)", g["label"])]
     if thin and min(thin) < trunk:
-        R.warnings.append(f"図面の取付管 φ{min(thin)} が、上流の屋外汚水主管 {trunk}A より細くなっています。排水管は下流へ向かって細くできないため、"
-                          f"取付管を {trunk}A 以上にするか、負荷を確かめて主管を細くするか、下水道の管理者と決めてください。")
+        R.warnings.append(f"図面の取付管 φ{min(thin)} が、上流の屋外汚水主管 {trunk}A より細くなっています。"
+                          + ("公共桝で受けて取付管へつなぐ形とします（名古屋秋葉の設備図は主管125A→公共桝→取付管100A）。桝の下流で細くなるので、"
+                             "排水量を示して下水道の管理者と確認してください。" if owner_std.is_trial(cond) and trunk <= owner_std.SEWER_MAIN_MIN else
+                             "排水管は下流へ向かって細くできないため、"
+                          f"取付管を {trunk}A 以上にするか、負荷を確かめて主管を細くするか、下水道の管理者と決めてください。"))
     if pipes or pts:
         R.warnings.append(f"図面に書かれた配管 {len(pipes)} 本・機器 {len(pts)} か所は、位置と管径を図面から写しました"
                           + (f"（{cond.given_note}）" if getattr(cond, "given_note", "") else "") + "。管径の計算はしていません。")
@@ -1165,7 +1174,51 @@ def _trunk(cond):
     return bool(getattr(cond, "beam_sleeves", None)) or (bool(getattr(cond, "septic", False)) and not cond.sewer_depth)
 
 
+def _by_room(plan, ts, dmax):
+    """排水の出口を室ごとに分ける。各室からまっすぐ外壁へ出し、屋外の桝で合流させる（宮田 37桝・名古屋秋葉 22桝の設備図。
+    室内の横引きが短くなり、詰まりが隣の室に及ばない）。便所・掃除用具庫は、隣り合うものを1つにまとめる。"""
+    by, wet = {}, []
+    for t in ts:
+        r = plan.rooms[t.room_id] if 0 <= t.room_id < len(plan.rooms) else None
+        if r is not None and (r.use == "toilet" or "掃除" in (r.name or "")):
+            wet.append(t)
+        else:
+            by.setdefault(t.room_id, []).append(t)
+    out = []
+    for g in by.values():
+        out += _cluster(g, dmax * 2)
+    return out + _cluster(wet, dmax)
+
+
+def _detail_hoods(cond, plan, opt):
+    """平面詳細図に書かれた換気フードの寸法で排気量を決める（面速 0.3m/s）。換気扇の機種の風量より優先する。
+    名古屋秋葉: 機種の合計 8,400 に対し、設備図は寸法から決めた 5,590＋天井扇ほか。"""
+    out = []
+    found = store_air.read_hoods(getattr(cond, "detail_plans", None))
+    for nm, hs in found.items():
+        q = sum(store_air.hood_m3h(h["w"], h["d"]) for h in hs)
+        txt = "・".join(f"{h['w']:.0f}×{h['d']:.0f}" for h in hs)
+        vu = [v for v in opt.vent_units if v["room"] == nm]
+        used = [v for v in vu if v.get("hood")]
+        for r in plan.rooms:
+            if r.name == nm and not vu and not getattr(r, "hood_spec", None):
+                r.hood_spec = hs
+        if any(h["typo"] for h in hs):
+            out.append(f"[{nm}] 平面詳細図のフード寸法に桁の誤記とみられるものがあります。長い辺を 1/10 にして計算しました（{txt}）。設計者に確認してください。")
+        if vu and not used:
+            out.append(f"[{nm}] 平面詳細図にフードの寸法があります（{txt}）。面速 0.3m/s なら計 {q:,} m3/h です。"
+                       "図の換気扇は機種の風量のままなので、建物条件 vent_units の hood に寸法を入れて合わせてください。")
+        else:
+            out.append(f"[{nm}] フードの排気は、平面詳細図の寸法（{txt}）と面速 0.3m/s から計 {q:,} m3/h としました。")
+    return out
+
+
 def _perim_min(cond):
+    # 取付管・公共桝が 150A より細いと分かっている店は、主管を負荷で足りる口径まで下げる（名古屋秋葉 機械-03: 主管125A→公共桝→100A）
+    thin = [int(m) for g in getattr(cond, "given_pipes", None) or [] if g["sys"] == "D" and "取付管" in g["label"]
+            for m in re.findall(r"φ(\d+)", g["label"])]
+    if thin and min(thin) < rules.PERIM_MIN_STORE and owner_std.is_trial(cond):
+        return owner_std.SEWER_MAIN_MIN
     if cond.fire_use == "4" and (cond.total_area or 0) >= rules.PERIM_STORE_AREA:
         return rules.PERIM_MIN_STORE
     return None
@@ -1406,21 +1459,19 @@ def _frost_drain(cond):
 
 
 def _trial_kitchen_extinguishers(R, plan):
-    """TRIAL標準: 作業室（厨房）に強化液消火器 3L を約25m²に1本（郡山八山田 機械-14: 強化液3L 17本）。"""
+    """TRIAL標準: 作業室（厨房）の中と、すぐ外（3m以内）の消火器を強化液 3L にする。本数は床全体で数えた本数のまま。
+    作業室ごとに少なくとも1本を近くに確保する。"""
+    works = [r for r in plan.rooms if r.use == "workroom"]
+    if not works:
+        return
     n = 0
-    for rm in plan.rooms:
-        if rm.use != "workroom":
-            continue
-        k = max(1, math.ceil(rm.area_m2 / 25))
-        bd = rm.poly.exterior
-        for i in range(k):
-            q = bd.interpolate(bd.length * (i + 0.25) / k)
-            c = rm.poly.centroid
-            x, y = q.x + (c.x - q.x) * 0.08, q.y + (c.y - q.y) * 0.08
-            R.sources.setdefault((round(x), round(y)), []).append(owner_std.EXT_KITCHEN)
+    abc = "消火器 ABC10型"
+    for k in list(R.sources):
+        if abc in R.sources[k] and min(w.poly.distance(Point(k)) for w in works) <= 3000:
+            R.sources[k] = [owner_std.EXT_KITCHEN if v == abc else v for v in R.sources[k]]
             n += 1
-    if n:
-        R.warnings.append(f"作業室（厨房）に強化液消火器 3L を {n} 本追加しました（TRIAL標準。郡山八山田 ABC10型35＋強化液3L 17）。")
+    R.warnings.append(f"消火器のうち作業室の中とすぐ外の {n} 本は強化液 3L としました（油火災と再燃への対応。TRIAL標準）。"
+                      "消防の指示で全部を強化液とした店もあります（名古屋秋葉: 延べ面積/100/2 本以上）。所轄に確認してください。")
 
 
 def _place_extinguishers(R, plan):

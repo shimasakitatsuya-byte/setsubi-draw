@@ -113,4 +113,28 @@ try:
     raise SystemExit("室の重なりを見逃した")
 except ValueError:
     pass
+# 名古屋秋葉の答え合わせ: フード寸法・開放風量・作業室のパス・売場の給気口・細い公共桝の主管・室ごとの排水出口
+from setsubi_draw import owner_std, store_air
+assert [store_air.hood_m3h(*q) for q in ((1200, 1150), (2100, 750), (1190, 1050), (650, 550))] == [1500, 1710, 1350, 390]
+h_ = store_air.hood_dims([(0, 0, "鮮魚作業室"), (500, 500, "換気フード"), (500, 300, "６５０ｘ５５００ｘＨ６００"), (9000, 0, "惣菜作業室"),
+                          (9000, 500, "換気フード"), (9000, 300, "1200x1150xH600")])
+assert (h_["鮮魚作業室"][0]["w"], h_["鮮魚作業室"][0]["d"], h_["鮮魚作業室"][0]["typo"]) == (650, 550, True)
+assert (h_["惣菜作業室"][0]["w"], h_["惣菜作業室"][0]["typo"]) == (1200, False)
+assert store_air.unit_m3h({"m3h": 3000, "open_air": True, "wall": True}) == 2400 and store_air.unit_m3h({"m3h": 800}) == 800
+F2_ = FloorInfo(name="1F", level=1, path="samples/sample_office.dxf",
+                room_polys=[{"name": "売場", "poly": [[0, 0], [60000, 0], [60000, 60000], [0, 60000]]},
+                            {"name": "惣菜作業室", "poly": [[60000, 0], [70000, 0], [70000, 30000], [60000, 30000]]},
+                            {"name": "青果作業室", "poly": [[60000, 30000], [70000, 30000], [70000, 60000], [60000, 60000]]}],
+                fixture_points=[[62000, 5000, "kitchen"], [66000, 50000, "hose"], [66000, 45000, "floor_drain"]])
+k_ = dict(fire_use="4", total_area=4200, owner_standard="trial", floors_above=1, floors=[F2_],
+          vent_units=[{"room": "売場", "x": 0, "y": 5000, "m3h": 3000, "label": "FE-1", "wall": True, "open_air": True}])
+g2_ = engine.run_building(BuildingConditions(**k_, given_pipes=[{"sys": "D", "label": "D 取付管 φ100", "pts": [[-5000, 0], [-9000, 0]]}])).floors[0]
+src_ = [(k, n) for k, v in g2_.sources.items() for n in v]
+assert any(n.startswith("パス") and abs(k[0] - 60000) < 500 for k, n in src_)
+assert not any(t.room_id == 2 for rt in g2_.routes["OA"] for t in rt.terminals)      # 青果は外気取入口なし
+oa_ = [rt for rt in g2_.routes["OA"] if rt.terminals and rt.terminals[0].room_id == 0]
+assert oa_ and abs(sum(t.load for rt in oa_ for t in rt.terminals) - g2_.shop_oa_m3h) < 1
+assert all(math.dist(rt.source, (0, 5000)) >= rules.AIR_INTAKE_CLEAR for rt in oa_)
+assert all(t.room_id not in (1, 2) for rt in g2_.routes.get("V", []) for t in rt.terminals)   # 作業室に通気を付けない
+assert engine._perim_min(BuildingConditions(**k_, given_pipes=[{"sys": "D", "label": "D 取付管 φ100", "pts": [[0, 0], [1, 0]]}])) == owner_std.SEWER_MAIN_MIN
 print("OK")

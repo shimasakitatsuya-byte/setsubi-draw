@@ -1,7 +1,7 @@
 """室ごとの設計値算定（法規・基準）と末端機器の配置。"""
 from __future__ import annotations
 import math
-from . import owner_std
+from . import owner_std, store_air
 import re
 from dataclasses import dataclass, field
 
@@ -92,6 +92,7 @@ class RoomDesign:
     sp_heads: int = 0
     shop_fans: int = 0                # 売場の壁付給気ファンの台数（ダクトなし）
     shop_fan_m3h: float = 0.0
+    pass_m3h: float = 0.0             # 売場・通路からのパスで補う風量（TRIAL標準）
     smoke_m3min: float = 0.0
     warnings: list = field(default_factory=list)
 
@@ -326,8 +327,9 @@ def design_rooms(plan: Plan, opt: Options):
             d.exhaust_basis = (f"フード {len(hs)} 台（" + "・".join(f"W{h['w']:.0f}×D{h['d']:.0f}" for h in hs)
                                + f"、計 {area:.2f}m2）× 面速 {rules.HOOD_FACE_V} m/s → {d.exhaust_m3h:.0f} m3/h（厨房図のフード寸法）")
             d.warnings.append(f"{room.name}は厨房図のフード {len(hs)} 台の寸法から排気 {d.exhaust_m3h:.0f} m3/h とし、"
-                              f"給気は排気の{rules.KITCHEN_MAKEUP_RATIO:.0%}を給気ファンで機械給気し、室を負圧に保ちます"
-                              "（自然給気だけでは大風量を取り込めず扉が開きにくくなる。グロッサリア館の点検で決めた厨房の負圧）。")
+                              + (f"給気は排気の{rules.KITCHEN_MAKEUP_RATIO:.0%}を給気ファンで機械給気し、室を負圧に保ちます"
+                               "（自然給気だけでは大風量を取り込めず扉が開きにくくなる。グロッサリア館の点検で決めた厨房の負圧）。" if opt.owner != owner_std.TRIAL else
+                               "給気は惣菜だけ給気ファンで排気と同じ量を入れ、ほかの作業室は売場・通路からのパスで補います（名古屋秋葉 機械-14〜16）。"))
         elif u == "kitchen":
             if opt.kitchen_fuel == "electric":
                 # 電気厨房: 燃焼器具がないので令20条の3（火気使用室）の対象外。居室の換気（令20条の2）とフードの捕集で決める
@@ -366,7 +368,7 @@ def design_rooms(plan: Plan, opt: Options):
             d.exhaust_m3h = math.ceil(v / 10) * 10
             d.exhaust_basis = (f"惣菜のフード排気の目安 {rules.SOZAI_HOOD_M3H:.0f} m3/h（足利 FEK-1〜5 計7,590・北見 約6,400 の設計図。"
                                "電気式のフライヤー・スチコンは令20条の3の火気使用室に当たらないが、油煙・熱の排出のため）")
-            d.warnings.append(f"惣菜作業室はフード排気 {d.exhaust_m3h:.0f} m3/h・給気 {d.exhaust_m3h * rules.SOZAI_MAKEUP_RATIO:.0f} m3/h"
+            d.warnings.append(f"惣菜作業室はフード排気 {d.exhaust_m3h:.0f} m3/h・給気 {d.exhaust_m3h * (owner_std.SOZAI_MAKEUP_RATIO if opt.owner == owner_std.TRIAL else rules.SOZAI_MAKEUP_RATIO):.0f} m3/h"
                               "（目安。厨房機器の発熱・フード寸法で確定）としました。")
         elif u in rules.EXHAUST_ACH:
             ach = rules.EXHAUST_ACH[u]
@@ -394,7 +396,7 @@ def design_rooms(plan: Plan, opt: Options):
                 d.exhaust_m3h = hood + max(d.exhaust_m3h, 0)
                 d.exhaust_basis = (f"寿司作業室のフード排気 {hood:.0f} m3/h（建物条件 sushi_hood_m3h）"
                                    f"＋室の換気 → {d.exhaust_m3h:.0f} m3/h")
-                trial_sa = math.ceil(hood * rules.SOZAI_MAKEUP_RATIO / 10) * 10 + d.vent_req_m3h
+                trial_sa = math.ceil(hood * owner_std.SOZAI_MAKEUP_RATIO / 10) * 10
             elif u == "storage" and A >= 100:
                 n_fs = max(1, math.ceil(A / owner_std.STORE_FS_AREA))
                 d.exhaust_m3h = 0
@@ -409,9 +411,9 @@ def design_rooms(plan: Plan, opt: Options):
         if trial_sa is not None:
             sa = trial_sa
         elif d.exhaust_basis.startswith("フード "):
-            sa = math.ceil(d.exhaust_m3h * rules.KITCHEN_MAKEUP_RATIO / 10) * 10
+            sa = math.ceil(d.exhaust_m3h * (owner_std.SOZAI_MAKEUP_RATIO if opt.owner == owner_std.TRIAL else rules.KITCHEN_MAKEUP_RATIO) / 10) * 10
         elif d.exhaust_basis.startswith("惣菜のフード排気"):
-            sa = math.ceil(d.exhaust_m3h * rules.SOZAI_MAKEUP_RATIO / 10) * 10
+            sa = math.ceil(d.exhaust_m3h * (owner_std.SOZAI_MAKEUP_RATIO if opt.owner == owner_std.TRIAL else rules.SOZAI_MAKEUP_RATIO) / 10) * 10
         vt = getattr(room, "vent_table", None)
         if vt:
             # 換気機器表がある室: 排気は機器表の風量（FE・FEK の合計）、給気は FS の風量（なければ第3種換気で給気ダクトなし）
@@ -462,7 +464,7 @@ def design_rooms(plan: Plan, opt: Options):
             if opt.owner == owner_std.TRIAL:
                 d.exhaust_m3h = 0
             sa = 0
-        vu = [v for v in opt.vent_units if v["room"] == room.name]
+        vu = [dict(v, m3h=store_air.unit_m3h(v)) for v in opt.vent_units if v["room"] == room.name]
         if vu and opt.ventilation:
             q = sum(v["m3h"] for v in vu)
             d.exhaust_m3h = q
@@ -471,12 +473,13 @@ def design_rooms(plan: Plan, opt: Options):
             if u == "shop":
                 d.warnings = [w for w in d.warnings if not w.startswith("売場に")]
                 d.warnings.append(f"売場は平面図の記載どおり壁付の有圧換気扇 {len(vu)} 台（計 {q:.0f} m3/h）で排気します"
-                                  f"（この室の必要換気量 {d.vent_req_m3h:.0f} m3/h: {d.vent_basis}）。給気の取入口は図面に記載がないため作図していません。"
-                                  "排気と同じ量の給気口・給気ファンが要ります。")
+                                  f"（この室の必要換気量 {d.vent_req_m3h:.0f} m3/h: {d.vent_basis}）。"
+                                  + ("" if opt.owner == owner_std.TRIAL else "給気の取入口は図面に記載がないため作図していません。排気と同じ量の給気口・給気ファンが要ります。"))
             elif sa and u == "workroom" and "惣菜" in (room.name or ""):
-                sa = math.ceil(q * rules.SOZAI_MAKEUP_RATIO / 10) * 10
+                hq = sum(v["m3h"] for v in vu if v.get("hood"))
+                sa = math.ceil((hq if opt.owner == owner_std.TRIAL and hq else q * (owner_std.SOZAI_MAKEUP_RATIO if opt.owner == owner_std.TRIAL else rules.SOZAI_MAKEUP_RATIO)) / 10) * 10
                 d.warnings = [w for w in d.warnings if not w.startswith("惣菜作業室はフード排気")]
-                d.warnings.append(f"惣菜作業室の排気は平面図の機種の合計 {q:.0f} m3/h、給気は {rules.SOZAI_MAKEUP_RATIO:.0%} の {sa:.0f} m3/h"
+                d.warnings.append(f"惣菜作業室の排気は平面図の機種の合計 {q:.0f} m3/h、給気は {'フードの排気と同じ' if hq and opt.owner == owner_std.TRIAL else f'{sa / q:.0%} の'} {sa:.0f} m3/h"
                                   "（給気ファンは図面に記載がなく仮定）としました。")
             if d.vent_req_m3h and q < d.vent_req_m3h and u != "shop":
                 d.warnings.append(f"平面図の換気扇の合計 {q:.0f} m3/h が必要換気量 {d.vent_req_m3h:.0f} m3/h より少ない（{d.vent_basis}）。")
@@ -489,6 +492,11 @@ def design_rooms(plan: Plan, opt: Options):
             d.warnings.append(f"喫煙室は出入口で室内へ向かう気流 0.2m/s 以上が要ります。開口を {rules.SMOKING_DOOR_M2:.1f}m2（幅0.8×高さ2.0m、仮定）とすると "
                               f"{need:.0f} m3/h で、排気 {d.exhaust_m3h:.0f} m3/h は" + ("足りません（開口を "
                               f"{d.exhaust_m3h / 3600 / rules.SMOKING_DOOR_V:.1f}m2 以下に絞るか、風量を上げる）。" if d.exhaust_m3h < need else "足ります。"))
+        if opt.owner == owner_std.TRIAL and not vt and opt.ventilation and u in ("workroom", "office", "rest") and "喫煙" not in (room.name or ""):
+            # 惣菜のフード分だけ給気ファンで入れ、残りは売場・通路からのパスで補う（室は負圧）
+            hood_sa = sa if "惣菜" in (room.name or "") or trial_sa is not None else 0
+            d.pass_m3h = max(0.0, d.exhaust_m3h - hood_sa)
+            sa = hood_sa
         if sa:
             n_g = max(1, math.ceil(sa / (rules.MAKEUP_TERMINAL_MAX_M3H if sa > 3000 and u == "workroom" else rules.TERMINAL_MAX_M3H)))
             for (x, y) in _grid_points(room, n_g, 300):
@@ -604,8 +612,9 @@ def design_rooms(plan: Plan, opt: Options):
                 if fu > 0 and dfu > 0:
                     far = f
             # ループ通気: 室内の最上流器具から通気を取り出す（床排水のみの室は不要）
-            if far:
-                terms["V"].append(Terminal("V", far.x - 150, far.y - 150, room.id, 0, "通気", rules.VENT_MIN))
+            if far and (opt.owner != owner_std.TRIAL or u == "toilet"):
+                terms["V"].append(Terminal("V", far.x - 150, far.y - 150, room.id, 0, "通気",
+                                           owner_std.VENT_A if opt.owner == owner_std.TRIAL else rules.VENT_MIN))
         elif u in ("toilet", "pantry", "kitchen", "bath"):
             d.warnings.append("水回り室ですが衛生器具が図面から検出できません（ブロック名/文字を確認）。")
 
@@ -647,6 +656,7 @@ def design_rooms(plan: Plan, opt: Options):
             import numpy as np
             pts = None
             if u == "shop" and not getattr(plan, "sp_layout_explicit", False) and rules.SP_SHOP_LAYOUT == "rect" \
+                    and not (opt.owner == owner_std.TRIAL and grid) \
                     and A >= rules.SP_GRID_MIN_AREA:
                 pts = _sp_rect(room, r, rules.SP_SHOP_PITCH * 1000)
                 if pts is not None:

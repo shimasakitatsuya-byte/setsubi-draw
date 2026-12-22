@@ -203,6 +203,8 @@ def for_source(x, y, labels):
         return sewage_pit(x, y)
     if "量水器" in t:
         return meter(x, y)
+    if t.startswith("パス") or "エアー搬送" in t:
+        return supply_fan(x, y)
     return None
 
 
