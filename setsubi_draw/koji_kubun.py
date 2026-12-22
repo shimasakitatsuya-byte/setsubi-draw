@@ -61,7 +61,10 @@ def items(B) -> list[tuple[str, str, str]]:
     for r in B.floors:
         site = getattr(r.plan, "site", None) or {}
         if site.get("sewer"):
-            add("公設汚水桝（公共桝）への接続・取付管" + ("【位置は仮定】" if site.get("sewer_assumed") else ""))
+            if getattr(B.cond, "septic", False):
+                add("合併浄化槽（本体・放流）への接続" + ("【位置は仮定】" if site.get("sewer_assumed") else ""))
+            else:
+                add("公設汚水桝（公共桝）への接続・取付管" + ("【位置は仮定】" if site.get("sewer_assumed") else ""))
         if site.get("meter"):
             add("量水器・水道本管分岐（分水栓）")
         if site.get("rain"):
@@ -87,8 +90,36 @@ def items(B) -> list[tuple[str, str, str]]:
     return out
 
 
+# TRIAL の関連工事区分表（本工事／別途）。TRIAL自らが発注する新築店舗（宮田 A-02〜04、郡山八山田・草津矢橋の設備図）
+TRIAL_KUBUN = [
+    ("別途", r"冷媒|空調ドレン|空調|PAC", "空調工事（室ごとの空冷パッケージ・屋外機・冷媒・ドレン）は別途（区分表の空調欄。郡山八山田・草津矢橋の設備図にない）"),
+    ("本工事", r"冷ケース排水の立上り", "冷ケース排水の立上り VP65A キャップ止めまでは衛生の本工事（1次側の接続は冷ケース工事。郡山八山田 設備図）"),
+    ("別途", r"床下横主管|冷ケース工事|冷凍機", "冷ケース工事（1次側）は別途。衛生は立上り VP65A キャップ止めまで（郡山八山田 設備図）"),
+    ("別途", r"浄化槽（本体", "浄化槽本体は浄化槽工事（浄化槽設備図）。屋外汚水管の接続までが衛生の本工事"),
+    ("別途", r"温水器|EH|瞬間湯沸", "機器は施主支給・別途が多い（接続の給水・給湯・排水は本工事）。区分表で確認"),
+    ("本工事", r"量水器|本管分岐|分水栓", "市水引込み・負担金は本工事（区分表・特記で確認。宮田 A-01「市水引込工事・負担金は本工事」）"),
+    ("本工事", r".", "衛生・換気・消火は本工事（TRIAL の関連工事区分表）"),
+]
+
+
+def _trial_mode(cond) -> bool:
+    v = getattr(cond, "koji_abc", True)
+    return v is None and (getattr(cond, "owner_standard", "") or "").lower() == "trial" \
+        and not getattr(cond, "renovation", False)
+
+
 def report_lines(B) -> list[str]:
-    if not getattr(getattr(B, "cond", None), "koji_abc", True):
+    cond = getattr(B, "cond", None)
+    if cond is not None and _trial_mode(cond):
+        L = ["## 工事区分（本工事・別途工事）", "",
+             "> TRIAL自らが発注する新築店舗のため、貸主・出店者の A/B/C 工事ではなく、TRIAL の関連工事区分表の"
+             "「本工事／別途」で示します（区分表 A-02〜04 等で最終確認）。", "",
+             "| 項目 | 区分 | 理由・資料 |", "|---|---|---|"]
+        for name, _, _ in items(B):
+            k, why = next((k, w) for k, pat, w in TRIAL_KUBUN if re.search(pat, name))
+            L.append(f"| {name} | {k} | {why} |")
+        return L + [""]
+    if getattr(cond, "koji_abc", True) is False:
         return ["## 工事区分", "", "施主の一括発注の工事（テナント出店ではない）のため、A/B/C 工事の区分は設けず、"
                 "設備は全て本工事としました（グロッサリア館 機械-01〜03: 設備はすべて本工事、厨房器具・冷蔵冷凍設備本体のみ別途）。", ""]
     L = ["## 工事区分（A工事・B工事・C工事）", "",

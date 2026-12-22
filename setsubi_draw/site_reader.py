@@ -57,7 +57,7 @@ def _uniq(T):
     return {t: xy for t, xy in T if c[t] == 1}
 
 
-def read(path: str, plan_texts) -> dict:
+def read(path: str, plan_texts, offset=None) -> dict:
     """戻り値: {"sewer": (x, y) or None, "meter": (x, y) or None, "main": (x, y) or None, "note": str}
     座標は平面図の座標系（mm）。plan_texts は [(文字, (x, y))]。"""
     from . import jww_reader as jr
@@ -75,6 +75,9 @@ def read(path: str, plan_texts) -> dict:
                 out["sewer_depth"] = vals[0] / 1000
                 break
     sim, ns = _similarity(T, plan_texts)
+    if offset is not None:
+        # 配置図と平面図で室名・外構の文字の位置が違い、文字で重ねられない図面（宮若宮田 A-09: 建物の斜めの外壁で合わせた）
+        off, n, sim = tuple(offset), 0, None
     if sim is not None and (off is None or ns > n + 1):
         mv, n, how = sim, ns, "縮尺・回転を合わせて"
     elif off is not None:
@@ -129,7 +132,7 @@ def read(path: str, plan_texts) -> dict:
         sp = next((mv(xy) for t, xy in T if re.fullmatch(r"(合併)?浄化槽", t)), None)
         if sp:
             out["sewer"], out["septic"] = sp, True
-    out["note"] = (f"配置図を平面図に{how}重ねました（共通の文字 {n} 個で位置合わせ）: "
+    out["note"] = ((f"配置図を平面図に{how}重ねました（" + (f"共通の文字 {n} 個で位置合わせ" if n else "建物条件の site_offset で位置合わせ") + "）: ")
                    + "・".join(k for k, v in (("浄化槽" if out.get("septic") else "公設汚水桝", out["sewer"]), ("量水器", out["meter"]), ("公設雨水桝", out["rain"]), ("受水槽", out.get("tank")), ("井戸", out.get("well"))) if v)
                    + (f"、道路境界線 {len(out['roads'])} 箇所" if out.get("roads") else "")
                    + (f"、公設汚水桝の管底 {out['sewer_depth']:.2f}m（桝リスト）" if out["sewer_depth"] else "")

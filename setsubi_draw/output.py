@@ -70,11 +70,14 @@ def write_dxf(res: Result, out_path: str, systems=None):
     doc.header["$LTSCALE"] = 100
     if "JP" not in doc.styles:
         doc.styles.add("JP", font="msgothic.ttc")
-    for lt in ("DASHED", "DASHDOT"):
+    from . import symbols as SY
+    for lt in ("DASHED", "DASHDOT", "DASHDOT2", "DOT"):
         if lt not in doc.linetypes:
             ezdxf.setup_linetypes(doc)
             break
     for k, (name, layer, color, lt) in rules.SYSTEMS.items():
+        if k in SY.LINE_STYLE:      # 線の色・線種は設計図の凡例（機械-01）に合わせる
+            color, lt = SY.LINE_STYLE[k][0], SY.LINE_STYLE[k][1]
         if layer not in doc.layers:
             doc.layers.add(layer, color=color, linetype=lt)
         if layer + "-文字" not in doc.layers:
@@ -111,12 +114,9 @@ def write_dxf(res: Result, out_path: str, systems=None):
                         doc.layers.add("F-包括円", color=6, linetype="DASHED")
                     msp.add_circle((t.x, t.y), t.radius, dxfattribs={"layer": "F-包括円"})
                 if s == "SP" and t.label == "補助散水栓":
-                    msp.add_lwpolyline([(p[0] - 300, p[1] - 150), (p[0] + 300, p[1] - 150), (p[0] + 300, p[1] + 150),
-                                        (p[0] - 300, p[1] + 150)], close=True, dxfattribs={"layer": layer})
-                    msp.add_text("補助散水栓", dxfattribs={**txt, "layer": layer + "-文字", "height": 120}).set_placement((p[0] + 350, p[1]))
+                    _emit_dxf(msp, SY.aux_hydrant(*p), layer)
                 elif s == "SP":
-                    msp.add_circle(p, 150, dxfattribs={"layer": layer})
-                    msp.add_line((p[0] - 150, p[1]), (p[0] + 150, p[1]), dxfattribs={"layer": layer})
+                    _emit_dxf(msp, SY.sp_head(p[0], p[1], _sp_kind(res, t)), layer)
                 elif s == "FH":
                     msp.add_lwpolyline([(p[0] - 400, p[1] - 150), (p[0] + 400, p[1] - 150), (p[0] + 400, p[1] + 150),
                                         (p[0] - 400, p[1] + 150)], close=True, dxfattribs={"layer": layer})
@@ -127,15 +127,11 @@ def write_dxf(res: Result, out_path: str, systems=None):
                     msp.add_text(f"排煙口 {t.load:.0f}m3/min", dxfattribs={**txt, "layer": layer + "-文字", "height": 120}
                                  ).set_placement((p[0] + 450, p[1] - 450))
                 elif s in ("OA", "EA"):
-                    msp.add_lwpolyline([(p[0] - 225, p[1] - 225), (p[0] + 225, p[1] - 225),
-                                        (p[0] + 225, p[1] + 225), (p[0] - 225, p[1] + 225)],
-                                       close=True, dxfattribs={"layer": layer})
-                    if s == "OA":
-                        msp.add_circle(p, 150, dxfattribs={"layer": layer})
-                    else:
-                        msp.add_line((p[0] - 225, p[1] - 225), (p[0] + 225, p[1] + 225), dxfattribs={"layer": layer})
-                    msp.add_text(f"{t.label} {t.load:.0f}m3/h", dxfattribs={**txt, "layer": layer + "-文字", "height": 120}
-                                 ).set_placement((p[0] + 260, p[1] - 260))
+                    # 天井換気扇（四角にX）・給気（四角に円）と風量（機械-14）
+                    _emit_dxf(msp, (SY.supply_fan if s == "OA" else SY.ceiling_fan)(p[0], p[1], t.load), layer)
+                    if t.label:
+                        msp.add_text(t.label, dxfattribs={**txt, "layer": layer + "-文字", "height": 120}
+                                     ).set_placement((p[0] + 430, p[1] + 120))
                 else:
                     msp.add_circle(p, 60, dxfattribs={"layer": layer})
 
@@ -159,17 +155,21 @@ def write_dxf(res: Result, out_path: str, systems=None):
     if "R" in systems:
         for d in res.designs:
             for (x, y, kw) in d.indoor_units:
-                msp.add_lwpolyline([(x - 420, y - 420), (x + 420, y - 420), (x + 420, y + 420), (x - 420, y + 420)],
-                                   close=True, dxfattribs={"layer": "M-機器"})
-                msp.add_text(f"AC {kw}kW", dxfattribs={**txt, "layer": "M-機器", "height": 150}).set_placement((x - 380, y - 380))
+                _emit_dxf(msp, SY.indoor_unit(x, y, kw), "M-機器")
     # 起点（立管・屋外機）
     for p, syss in res.sources.items():
         if p is None or not _src_visible(syss, systems):
             continue
         name = "/".join(dict.fromkeys(syss)) if (syss in (["屋外機"], ["屋外桝"]) or all(any(k in x for k in _NOT_RISER) for x in syss)) \
             else "立管(" + "/".join(syss) + ")"
-        msp.add_circle(p, 250, dxfattribs={"layer": "M-機器"})
-        msp.add_text(name, dxfattribs={**txt, "layer": "M-機器", "height": 180}).set_placement((p[0] + 300, p[1] + 300))
+        sym = SY.for_source(p[0], p[1], syss)
+        if sym is not None:
+            _emit_dxf(msp, sym, "M-機器")
+            if not any(k in name for k in ("消火器", "屋外桝", "竪樋")):
+                msp.add_text(name, dxfattribs={**txt, "layer": "M-機器", "height": 150}).set_placement((p[0] + 600, p[1] - 500))
+        else:
+            _emit_dxf(msp, SY.riser(*p), "M-機器")
+            msp.add_text(name, dxfattribs={**txt, "layer": "M-機器", "height": 180}).set_placement((p[0] + 300, p[1] + 300))
     # 室情報
     for d in res.designs:
         c = d.room.poly.representative_point()
@@ -180,7 +180,93 @@ def write_dxf(res: Result, out_path: str, systems=None):
             lines.append(f"冷房 {d.cooling_kw:.1f}kW")
         msp.add_mtext("\\P".join(lines), dxfattribs={"layer": "M-室情報", "char_height": 150, "style": "JP"}
                       ).set_location((c.x, c.y - 400))
+    # 凡例（設計図の凡例の形。図面の左外）
+    if res.plan.outline is not None and not res.plan.outline.is_empty:
+        bx0, by0, bx1, by1 = res.plan.outline.bounds
+        try:      # 下図（建築図）の外側に置く: 図形全体の左端より左
+            from ezdxf import bbox as _bb
+            ext = _bb.extents(msp, fast=True)
+            if ext.has_data:
+                bx0, by1 = min(bx0, ext.extmin.x), max(by1, min(ext.extmax.y, by1 + 30000))
+        except Exception:
+            pass
+        if "M-凡例" not in doc.layers:
+            doc.layers.add("M-凡例", color=7)
+        _emit_dxf(msp, SY.legend(bx0 - 19000, by1, [k for k in systems if k in res.routes]), "M-凡例")
     _save(doc, out_path)
+
+
+def _emit_dxf(msp, prims, layer, style="JP", color=None):
+    """symbols.py の部品を DXF に描く（塗りは SOLID ハッチ）。"""
+    from . import symbols as SY
+    att = {"layer": layer}
+    if color is not None:
+        att["color"] = color
+    for pr in prims:
+        k = pr[0]
+        if k == "line":
+            msp.add_line(pr[1], pr[2], dxfattribs=att)
+        elif k == "circle":
+            msp.add_circle(pr[1], pr[2], dxfattribs=att)
+        elif k == "fill":
+            h = msp.add_hatch(dxfattribs=att)
+            h.paths.add_polyline_path(pr[1], is_closed=True)
+        elif k == "text":
+            t = msp.add_text(pr[2], dxfattribs={**att, "style": style, "height": pr[3]})
+            if pr[4] == "c":
+                from ezdxf.enums import TextEntityAlignment
+                t.set_placement(pr[1], align=TextEntityAlignment.MIDDLE_CENTER)
+            else:
+                t.set_placement(pr[1])
+        elif k == "pipe":
+            st = SY.LINE_STYLE.get(pr[1])
+            lay = rules.SYSTEMS[pr[1]][1]
+            msp.add_line(pr[2], pr[3], dxfattribs={"layer": lay})
+            if st and st[4]:
+                mx = (pr[2][0] + pr[3][0]) / 2
+                msp.add_text(st[4], dxfattribs={"layer": lay, "style": style, "height": 200}).set_placement((mx - 150, pr[2][1] + 80))
+
+
+def _emit_mpl(ax, prims, color, lw=0.7):
+    """symbols.py の部品を matplotlib に描く。"""
+    import matplotlib.pyplot as plt
+    from . import symbols as SY
+    for pr in prims:
+        k = pr[0]
+        if k == "line":
+            ax.plot([pr[1][0], pr[2][0]], [pr[1][1], pr[2][1]], color=color, lw=lw)
+        elif k == "circle":
+            ax.add_patch(plt.Circle(pr[1], pr[2], fill=False, ec=color, lw=lw))
+        elif k == "fill":
+            ax.add_patch(plt.Polygon(pr[1], closed=True, fc=color, ec=color, lw=0.3))
+        elif k == "text":
+            ax.text(pr[1][0], pr[1][1], pr[2], fontsize=max(3, pr[3] / 60), color=color,
+                    ha="center" if pr[4] == "c" else "left", va="center" if pr[4] == "c" else "bottom")
+        elif k == "pipe":
+            st = SY.LINE_STYLE.get(pr[1])
+            ax.plot([pr[2][0], pr[3][0]], [pr[2][1], pr[3][1]], color=st[2], ls=st[3], lw=1.2)
+            if st[4]:
+                ax.text((pr[2][0] + pr[3][0]) / 2, pr[2][1] + 120, st[4], fontsize=4, color=st[2], ha="center")
+
+
+def _sp_kind(res, t):
+    """SPヘッドの種類: 直天の室=上向、加熱調理のある作業室（惣菜）・厨房=96℃、その他=下向72℃（機械-08・09）。"""
+    rm = _room_of(res, t)
+    if rm is None:
+        return "down"
+    if rm.use == "kitchen" or "惣菜" in (rm.name or ""):
+        return "hot"
+    if getattr(rm, "direct_ceiling", False):
+        return "up"
+    return "down"
+
+
+def _room_of(res, t):
+    m = getattr(res, "_room_by_id", None)
+    if m is None:
+        m = {getattr(r, "id", i): r for i, r in enumerate(res.plan.rooms)}
+        res._room_by_id = m
+    return m.get(t.room_id)
 
 
 def _new_dxf():
@@ -250,9 +336,9 @@ def write_png(res: Result, out_path: str, systems=None, title=""):
             plt.rcParams["font.family"] = f
             break
     systems = systems or list(rules.SYSTEMS)
-    color = {"CW": "#1f77b4", "HW": "#d62728", "D": "#2ca02c", "V": "#7f7f7f", "R": "#9467bd",
-             "DR": "#17becf", "OA": "#1f9bcf", "EA": "#ff7f0e", "SP": "#e377c2", "FH": "#b30000",
-             "SE": "#8c564b", "RD": "#6a3d9a"}
+    from . import symbols as SY
+    # 線の色・線種は設計図の凡例（機械-01）に合わせる（symbols.LINE_STYLE）
+    color = {k: v[2] for k, v in SY.LINE_STYLE.items()}
     fig, ax = plt.subplots(figsize=(16, 11))
     lines = res.plan.raw_lines or res.plan.walls
     for w in lines:
@@ -269,12 +355,12 @@ def write_png(res: Result, out_path: str, systems=None, title=""):
         ax.text(c.x, c.y, f"{d.room.name}\n{d.room.area_m2:.1f}m²", fontsize=6, ha="center", color="#444")
         for (x, y, kw) in d.indoor_units:
             if "R" in systems:
-                ax.add_patch(plt.Rectangle((x - 420, y - 420), 840, 840, fill=False, ec=color["R"], lw=1))
+                _emit_mpl(ax, SY.indoor_unit(x, y, kw), color["R"], lw=0.8)
     for s, routes in res.routes.items():
         if s not in systems:
             continue
         lw = 2.2 if s in ("OA", "EA", "SE") else 1.2
-        ls = "--" if rules.SYSTEMS[s][3] == "DASHED" else "-." if rules.SYSTEMS[s][3] == "DASHDOT" else "-"
+        ls = SY.LINE_STYLE[s][3] if s in SY.LINE_STYLE else "-"
         for rt in routes:
             for a, b, lab in rt.segments:
                 a2, b2 = _off(a, s), _off(b, s)
@@ -290,10 +376,14 @@ def write_png(res: Result, out_path: str, systems=None, title=""):
                     ax.text((a2[0] + b2[0]) / 2, (a2[1] + b2[1]) / 2, lab, fontsize=5, color=color[s],
                             rotation=90 if abs(a[0] - b[0]) < 1 else 0)
             for t in rt.terminals:
-                mk = {"SP": "o", "OA": "s", "EA": "x", "FH": "D", "SE": "s"}.get(s, ".")
-                if t.label == "補助散水栓":
-                    mk = "s"
-                ax.plot(t.x, t.y, marker=mk, color=color[s], ms=4 if mk == "o" else 6, mfc="none")
+                if s == "SP":
+                    _emit_mpl(ax, SY.aux_hydrant(t.x, t.y) if t.label == "補助散水栓"
+                              else SY.sp_head(t.x, t.y, _sp_kind(res, t)), color[s], lw=0.5)
+                elif s in ("EA", "OA"):
+                    _emit_mpl(ax, (SY.supply_fan if s == "OA" else SY.ceiling_fan)(t.x, t.y, t.load), color[s], lw=0.6)
+                else:
+                    mk = {"FH": "D", "SE": "s"}.get(s, ".")
+                    ax.plot(t.x, t.y, marker=mk, color=color[s], ms=4, mfc="none")
                 if t.radius:
                     ax.add_patch(Circle((t.x, t.y), t.radius, fill=False, ec=color[s], lw=0.4,
                                         ls=(0, (4, 3)), alpha=0.8))
@@ -301,15 +391,22 @@ def write_png(res: Result, out_path: str, systems=None, title=""):
         name = "/".join(dict.fromkeys(syss)) if (syss in (["屋外機"], ["屋外桝"]) or all(any(k in x for k in _NOT_RISER) for x in syss)) \
             else "立管(" + "/".join(syss) + ")"
         if p and _src_visible(syss, systems):
-            ax.plot(*p, marker="*", color="k", ms=10)
-            ax.text(p[0] + 300, p[1] + 300, name, fontsize=6)
+            sym = SY.for_source(p[0], p[1], syss)
+            if sym is not None:
+                _emit_mpl(ax, sym, "k", lw=0.6)
+                if not any(k in name for k in ("消火器", "屋外桝", "竪樋")):
+                    ax.text(p[0] + 600, p[1] - 500, name, fontsize=5)
+            else:
+                _emit_mpl(ax, SY.riser(*p), "k", lw=0.8)
+                ax.text(p[0] + 300, p[1] + 300, name, fontsize=6)
     for pe in res.penetrations:
         if pe.system in systems:
             ax.plot(pe.x, pe.y, marker="^", color="red", ms=6)
     for si in res.section:
         if si.system in systems:
             ax.plot(si.x, si.y, marker="!" if False else "X", color="black", ms=6)
-    handles = [plt.Line2D([], [], color=color[s], label=f"{s} {rules.SYSTEMS[s][0]}") for s in systems if s in res.routes]
+    handles = [plt.Line2D([], [], color=color[s], ls=SY.LINE_STYLE[s][3], label=f"{s} {rules.SYSTEMS[s][0]}")
+               for s in systems if s in res.routes]
     if res.penetrations:
         handles.append(plt.Line2D([], [], color="red", marker="^", ls="", label="区画貫通処理/FD"))
     if res.section:
@@ -323,8 +420,52 @@ def write_png(res: Result, out_path: str, systems=None, title=""):
     plt.close(fig)
 
 
+def _hygiene_lines(res: Result, cond) -> list:
+    """1人毎時30m3 とビル管理法の空気環境の基準の確認（厚生労働省 令和4年6月30日版）。"""
+    from .requirements import hygiene_building
+    ds = [d for d in res.designs if d.persons and d.vent_req_m3h]
+    if not ds:
+        return []
+    Q = rules.VENT_PER_PERSON
+    spec = hygiene_building(cond)
+    L = ["", "### 2-2. 1人毎時30m³とビル管理法の空気環境の基準（厚生労働省 令和4年6月30日版）", "",
+         (f"延べ {cond.total_area:.0f}m² で**特定建築物に当たります**。次の基準に従った維持管理が義務です。" if spec else
+          f"延べ {cond.total_area:.0f}m² で特定建築物（店舗等で 3,000m² 以上）には当たりません。次の基準に従うよう努める義務があります。"), "",
+         "| 項目 | 基準 | この図での扱い |", "|---|---|---|"]
+    L += [f"| {a} | {b} | {c} |" for a, b, c in rules.BLDG_HYGIENE_AIR]
+    L += ["", "| 室名 | 想定人数 | 必要な外気 m³/h | 図の排気 m³/h | 図の排気でまかなえる人数 | 判定 |", "|---|---|---|---|---|---|"]
+    for d in ds:
+        ok = d.exhaust_m3h >= Q * d.persons - 0.5
+        L.append(f"| {d.room.name or '-'} | {d.persons:.1f} | {Q * d.persons:.0f} | {d.exhaust_m3h:.0f} | "
+                 f"{d.exhaust_m3h / Q:.1f} | " + ("足りる" if ok else f"{Q * d.persons - d.exhaust_m3h:.0f} m³/h を空調の外気取入れ等で確保") + " |")
+    shops = [d for d in ds if d.room.use == "shop"]
+    if shops:
+        need = sum(Q * d.persons for d in shops)
+        ex = sum(d.exhaust_m3h for d in res.designs)
+        L += ["", f"売場の合計: {sum(d.persons for d in shops):.0f} 人 × {Q:.0f} = {need:.0f} m³/h。図の排気は建物全体で {ex:.0f} m³/h。"
+              + (f"売場へ入れる外気が排気より {need - ex:.0f} m³/h 多くなるため、その分の排気口（全熱交換器・排気ファン）も要ります。"
+                 if need > ex else "外気は売場へ入れてバックヤードから出す流れにすれば、排気の量は足ります。")
+              + "外気の量が足りないときは、在館人数の上限を下げて1人毎時30m³を守る方法もあります。"]
+    sales = [d for d in shops if not any(k in (d.room.name or "") for k in rules.SHOP_SEAT_NAMES)]
+    if sales:
+        A = sum(d.room.area_m2 for d in sales)
+        L += ["", f"物販の売場 {A:.1f}m² の外気量は、1人あたりの面積の決め方で次のように変わります（建物条件 shop_area_per_person）。", "",
+              "| 1人あたり m² | 根拠 | 人数 | 1人毎時30m³ | 建築基準法の下限 1人毎時20m³ |", "|---|---|---|---|---|"]
+        n0 = A / sum(d.persons for d in sales)
+        L += [f"| {'**' if abs(n - n0) < 0.01 else ''}{n:g}{'（採用）**' if abs(n - n0) < 0.01 else ''} | {t} | {A / n:.0f} | {Q * A / n:.0f} | "
+              f"{rules.VENT_LAW_PER_PERSON * A / n:.0f} |" for n, t in rules.SHOP_N_TABLE]
+    L += ["", "#### 換気の根拠", ""]
+    if sales:
+        L += [f"売場の人数は {n0:g} m²/人で計算しています。"
+              + (f"{rules.SHOP_N_DECISION}しました。確認申請先が 3 m²/人を求める場合は、風量を見直します。" if abs(n0 - rules.SHOP_N_DEFAULT) < 0.01
+                 else "建物条件（shop_area_per_person・vent_n3）で指定した値です。"), ""]
+    L += ["| 決めたこと | 値 | 理由 | 出典 |", "|---|---|---|---|"]
+    L += ["| " + " | ".join(row) + " |" for row in rules.VENT_SOURCES if sales or not row[0].startswith("売場")]
+    return L
+
+
 def report_lines(res: Result, cond) -> list:
-    sp_r = rules.SP_RADIUS["fireproof_hs" if cond.hs_sprinkler and cond.structure == "fireproof" else
+    sp_r = cond.sp_radius or rules.SP_RADIUS["fireproof_hs" if cond.hs_sprinkler and cond.structure == "fireproof" else
                            "fireproof" if cond.structure == "fireproof" else "other"]
     fl = res.floor
     L = [f"## {fl.name}（平面図: `{res.plan.source_path}`）", "",
@@ -337,8 +478,12 @@ def report_lines(res: Result, cond) -> list:
         r = d.room
         L.append(f"| {r.name or '-'} | {r.use} | {r.area_m2:.1f} | {d.vent_req_m3h:.0f} | {d.vent_basis or '-'} | "
                  f"{d.exhaust_m3h:.0f} | {d.exhaust_basis or '-'} |")
-    L += ["", "### 3. 空調（" + (("室ごとの空冷パッケージ・本工事" if getattr(res, "ac_package_main", False) else "室ごとの空冷パッケージ・別途工事")
-                                    if getattr(res, "ac_package", False) else "ビル用マルチ")
+    L += _hygiene_lines(res, cond)
+    _pk = (("室ごとの空冷パッケージ・本工事" if getattr(res, "ac_package_main", False) else "室ごとの空冷パッケージ・別途工事")
+           if getattr(res, "ac_package", False) else "ビル用マルチ")
+    if getattr(res, "existing_ac", False):
+        _pk = "既存空調を再利用・新設なし。下表は冷房負荷の参考"
+    L += ["", "### 3. 空調（" + _pk
           + ", 概算原単位）", "", "| 室名 | 面積m² | 冷房負荷kW | 室内機 |", "|---|---|---|---|"]
     for d in res.designs:
         if d.indoor_units:
@@ -353,7 +498,7 @@ def report_lines(res: Result, cond) -> list:
     L += [""]
     if any(d.sp_heads for d in res.designs):
         L += ["### 5. スプリンクラー（消防法施行規則13条の2）", "",
-              f"水平距離 r = {sp_r} m の円で天井全域を包含（正方形配置 間隔 r√2）", "", "| 室名 | ヘッド数 |", "|---|---|"]
+              f"水平距離 r = {sp_r:g} m の円で天井全域を包含（正方形配置 間隔 r√2）", "", "| 室名 | ヘッド数 |", "|---|---|"]
         L += [f"| {d.room.name} | {d.sp_heads} |" for d in res.designs if d.sp_heads]
         L += ["", f"合計 {sum(d.sp_heads for d in res.designs)} 個", ""]
         # 水源・ポンプ（規則13条の6第1項・第2項, 規則14条1項11号）: 同時開放個数 × 1.6m3、× 90 L/min ★
@@ -389,6 +534,7 @@ def report_lines(res: Result, cond) -> list:
 
 SOURCES = ["## 採用基準値の出典", "",
            "- 換気: 建築基準法施行令 第20条の2, 第20条の3, 第20条の8 / 昭45建告1826",
+           "- 換気の指標: 厚生労働省「換気の悪い密閉空間を改善するための換気の方法」（令和4年6月30日版）1人毎時30m³、ビル管理法の空気環境の基準",
            "- 排煙: 建築基準法施行令 第126条の2, 第126条の3",
            "- 防火区画貫通: 建築基準法施行令 第112条20項・21項, 第129条の2の4第1項7号, 昭48建告2565",
            "- 衛生: SHASE-S206（空調・衛生技術データブック 図表N-2〜N-4 / 給排水・衛生設備計画設計の実務の知識 表2・32）",

@@ -375,6 +375,13 @@ def drain(R, plan, outlets, grease=None, label="汚水・雑排水", sewer_depth
     R.pumps = getattr(R, "pumps", []) + pumps
 
 
+def rain_size(area):
+    """雨水横管の管径 [A]: 受け持つ屋根面積 [m2] から（勾配 rules.RAIN_SLOPE、降雨強度 rules.RAIN_INTENSITY）。"""
+    kk = (rules.RAIN_SLOPE / 0.01) ** 0.5      # 表は勾配 1/100 の値。満流流量は √勾配 に比例（マニング式）
+    a = area * rules.RAIN_INTENSITY / 100.0
+    return next((d for d, mx in rules.RAIN_PIPE_AREA if a <= mx * kk), rules.RAIN_PIPE_AREA[-1][0])
+
+
 def rain(R, plan, downspouts=None, roof_area=None, outfall=None, septic=False, how=None, ditch=False, cold=False):
     """雨水: 竪樋（なければ長辺の外壁に間隔 DOWNSPOUT_SPACING で仮定）から外周の雨水管で放流先へ。
     ditch=True（TRIAL標準）: 外周管でまとめず、竪樋ごとに雨水桝を経て最寄りの側溝へ短く接続する（郡山八山田 機械-03）。"""
@@ -427,16 +434,18 @@ def rain(R, plan, downspouts=None, roof_area=None, outfall=None, septic=False, h
                 downspouts.append((q.x, q.y))
     w = A / len(downspouts)                     # 竪樋1本あたりの屋根面積 [m2]
     site = getattr(plan, "site", None) or {}
+    # 竪樋から桝・側溝までの横引きも横管なので、竪樋1本の屋根面積で選ぶ（郡山八山田: 424m2/本 → 150A・1/200。答えの150φと一致）
+    stub = max(100, rain_size(w))
     if ditch:
         segs = []
         for p in downspouts:
             q = rg.pt(rg.proj(p))
-            segs.append((tuple(p), q, "RD 100A"))
+            segs.append((tuple(p), q, f"RD {stub}A"))
             R.sources.setdefault((round(p[0]), round(p[1])), []).append("竪樋")
             R.sources.setdefault((round(q[0]), round(q[1])), []).append("雨水桝（泥だめ150以上）→ 側溝へ接続")
             R.routes.setdefault("RD", []).append(Route("RD", q, [], [segs[-1]]))
         R.warnings.append(f"雨水は{how}（{len(downspouts)} 本、1本あたり屋根 {w:.0f}m²）から、竪樋ごとに雨水桝を経て最寄りの側溝へ"
-                          "短く接続しました（TRIAL標準。外周の雨水管でまとめない。郡山八山田 機械-03「側溝へ接続」）。"
+                          f"{stub}A（勾配1/{round(1 / rules.RAIN_SLOPE)}、降雨強度 {rules.RAIN_INTENSITY:.0f}mm/h の雨水横管の許容屋根面積で選定）で短く接続しました（TRIAL標準。外周の雨水管でまとめない。郡山八山田 機械-03「側溝へ接続」）。"
                           "側溝・集水桝の位置は外構図で確認してください。"
                           + ("寒冷地のため樋に電熱ヒーターを設けてください。" if cold else ""))
         return
@@ -454,7 +463,6 @@ def rain(R, plan, downspouts=None, roof_area=None, outfall=None, septic=False, h
         groups = [(outs[i], v) for i, v in grp.items() if v]
     else:
         groups = [(outs[0], list(zip(downspouts, pos_all)))]
-    kk = (getattr(rules, "RAIN_SLOPE", 0.01) / 0.01) ** 0.5     # 表は勾配 1/100 の値。満流流量は √勾配 に比例（マニング式）
     for outfall, gp in groups:
         dsp = [p for p, _ in gp]
         pos = [q for _, q in gp]
@@ -473,13 +481,12 @@ def rain(R, plan, downspouts=None, roof_area=None, outfall=None, septic=False, h
             area = sum(ws for s, ws, fwd, _ in dirs if rg.on_arc(mid, s, sD, fwd))
             if area <= 0:
                 continue
-            area_eff = area * rules.RAIN_INTENSITY / 100.0
-            size = next((d for d, mx in rules.RAIN_PIPE_AREA if area_eff <= mx * kk), rules.RAIN_PIPE_AREA[-1][0])
+            size = max(100, rain_size(area))
             pts = rg.arc_pts(a_ % rg.L, b_ % rg.L, True)
             segs += [(p, q, f"RD {size}A 1/{round(1 / getattr(rules, 'RAIN_SLOPE', 0.01))}") for p, q in zip(pts[:-1], pts[1:])]
         for p, (s_, _) in zip(dsp, pos):
             q = rg.pt(s_)
-            segs.append((p, q, "RD 100A"))
+            segs.append((p, q, f"RD {stub}A"))
             pits.append(q)
             R.sources.setdefault((round(p[0]), round(p[1])), []).append("竪樋")
         for q in pits:

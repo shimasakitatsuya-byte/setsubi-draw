@@ -78,10 +78,20 @@ def read(path: str) -> FixtureTable:
             hdr = names
             break
     if not hdr:
+        # 列見出しが段違いに書かれた表（GR大野城: 客用トイレ女・惣菜作業室・フードコート…が高さ 2,920〜3,490 にばらつく）:
+        # 最も上の室名から 800mm 以内の室名をまとめて列見出しとする。「（店舗作業室）」のような括弧書きの補足は除く
+        cand = [t for t in below if re.search(r"(トイレ|便房|室|庫|屋外|外部|コート)", t[2])
+                and not re.match(r"[（(]", t[2].strip()) and not re.search(r"器具|名称|表", t[2])]
+        if cand:
+            top = max(t[1] for t in cand)
+            band = [t for t in cand if t[1] >= top - 800]
+            if len(band) >= 3:
+                hdr = band
+    if not hdr:
         tab.notes.append("室名の列見出しが見つかりません")
         return tab
     cols = sorted((x, re.sub(r"\s+", "", s)) for x, y, s in hdr)
-    col_y = hdr[0][1]
+    col_y = min(t[1] for t in hdr)
     xmin = min(x for x, _ in cols)
     pitch = min((b[0] - a[0] for a, b in zip(cols, cols[1:])), default=800)
     # 器具名の行: 表の左端の列（最も左の x 付近）の文字

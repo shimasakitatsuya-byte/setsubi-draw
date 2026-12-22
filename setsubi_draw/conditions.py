@@ -27,9 +27,12 @@ FIRE_USES = {
     "16イ": "複合用途（特定用途を含む）",
     "16ロ": "複合用途（特定用途を含まない）",
 }
-# 建築基準法 別表第一 の特殊建築物に当たる項（令20条の2の N≦3 の判定用）
+# 建築基準法 別表第一 の特殊建築物に当たる項（排煙 令126条の2 の判定用。換気の N≦3 には使わない）
 SPECIAL_BUILDING_USES = {"1イ", "1ロ", "2イ", "3ロ", "4", "5イ", "5ロ", "6イ", "6ロ", "6ハ", "7", "8",
                          "9イ", "13イ", "14", "16イ"}
+# 建築基準法28条3項の「特殊建築物の居室」＝別表第一(い)欄(一)項（劇場・映画館・演芸場・観覧場・公会堂・集会場）だけ。
+# 令20条の2 の N の上限が 3m2/人 になるのはここだけで、物販店舗・飲食店などは「その他の居室」（上限 10m2/人）
+VENT_N3_USES = {"1イ", "1ロ"}
 # 消防法上の特定防火対象物
 SPECIFIC_USES = {"1イ", "1ロ", "2イ", "3ロ", "4", "5イ", "6イ", "6ロ", "6ハ", "9イ", "16イ"}
 
@@ -46,6 +49,9 @@ class FloorInfo:
     label_hints: list = field(default_factory=list)
     # 防火区画線の補足 [[(x, y), ...], ...]（図面座標 mm）: 区画線が専用レイヤにない図面用（防煙区画と同じ層など）
     fire_polylines: list = field(default_factory=list)
+    # 壁線の補足 [[(x, y), ...], ...]（図面座標 mm）: 間仕切りが一部しか壁レイヤにない図面用
+    #   宮若宮田 A-12: 寿司作業室と鮮魚作業室の間仕切りの上半分が壁芯(1-1)の点線だけ
+    wall_polylines: list = field(default_factory=list)
     # ゴンドラ（陳列棚）レイアウトのレイヤ（JWW "G-L"）: 売場のSPを通路に沿って並べる
     gondola_layers: list = field(default_factory=list)
     # 防火区画線のレイヤ（JWW "G-L"）: レイヤ名のない図面で「防火区画」の文字が載る層（草津矢橋 A-10: 1-7）
@@ -68,7 +74,11 @@ class BuildingConditions:
     structure: str = "fireproof"         # fireproof(耐火) / quasi(準耐火) / other
     interior_finish: bool = True         # 内装を難燃材料以上で仕上げ（令11条2項の倍読み）
     hs_sprinkler: bool = False           # 高感度型ヘッド（r=2.6m）
+    sp_radius: float = 0.0               # 消火設備の機器表のヘッドの有効散水半径 [m]（宮若宮田: 超高感度1種 2.8）。0=上の区分の値
     ceiling_h: float = 2.7               # 天井高 [m]
+    shop_area_per_person: float = 5.0    # 物販の売場の1人あたり面積 [m2/人]（省エネ計算のスーパーの売場 5。法の上限 10、換気計算の目安 3）
+    shop_window_vent: bool = False       # 売場に換気上有効な開口（法28条2項、床面積の1/20以上）がある。True なら売場は令20条の2 を求めず 24時間換気だけ
+    sushi_hood_m3h: float = 0.0          # 寿司作業室のフード排気 [m3/h]（厨房図・機器表にフードがある店だけ。郡山八山田 FEK-7 2,560）
     slab_t: float = 0.15                 # スラブ厚 [m]
     beam_depth: float = 0.7              # 大梁せい [m]（スラブ上端から）
     evac_verified: bool = False          # 全館避難安全検証法（令129条の2）で安全性を確かめた建築物
@@ -93,8 +103,13 @@ class BuildingConditions:
     detail_plans: list = field(default_factory=list)
     gt_indoor: bool = False            # GTを作業室ごとの室内型にする（平面詳細図に室内の「ＧＴ」の記載がある等。草津矢橋 A-11,12）
     kitchen_fuel: str = "gas"          # 厨房の熱源 gas / electric（電気厨房は令20条の3の火気使用室に当たらない。グロッサリア館 機械-08「ガスの使用はない」）
-    koji_abc: bool = True              # A/B/C工事区分表を出す（テナント出店）。施主の一括発注（市の改修等）は False＝全て本工事
+    # A/B/C工事区分表を出す（テナント出店）。施主の一括発注（市の改修等）は False＝全て本工事。
+    # None（未指定）: TRIAL標準の新築は施主（TRIAL）自らの発注なので、TRIAL の関連工事区分表の「本工事／別途」で書く（宮田 A-02〜04）。それ以外は A/B/C
+    koji_abc: bool | None = None
     raised_floor: bool = False         # 上げ床（床下点検口・床下配管ができる。グロッサリア館 FL=GL+800）: 改修でも GT を屋外に置ける（機械-10 GT 屋外2台）
+    gt_points: list = field(default_factory=list)   # 図面の GT の位置 [(x, y)]（平面図座標 mm）。作業室の中ならそこに置く
+    hoods: list = field(default_factory=list)   # 厨房図のフード寸法 [{"room": "惣菜作業室", "w": 1200, "d": 850}]: 面速0.3m/sで排気量を出す
+    existing_ac: bool = False          # 既存の空調（天井カセット・屋外機）を再利用する改修（GR大野城 1F「天カセの×はフサギ」）: 屋外機・冷媒配管を新設しない
     renovation: bool = False           # 既存建物の改修（伊勢崎 2026-12-17: 屋外排水を新設しにくいので GT は作業室ごとの室内型。機器表 GT-1〜3 室内）
     cold_region: bool = False          # 寒冷地（給水の地下型水抜栓・凍結深度・SP不凍液の注記）
     roof_plan: str = ""                # 屋根伏図（JWW）: 竪樋の位置（雨水）
@@ -106,14 +121,21 @@ class BuildingConditions:
     # 放流先・引込みの位置を図面座標(mm)で直接指定（PDFの開発図など配置図JWWで読めない資料から）:
     #   {"sewer": (x, y), "meter": (x, y), "rain": (x, y)}。配置図の読取り結果より優先
     site_points: dict = field(default_factory=dict)
+    outdoor_yard: list = field(default_factory=list)   # 空調屋外機置場の線 [[x, y], ...]（平面図座標 mm）。TRIAL・物販の室ごとのパッケージで使う
+    outdoor_yard_note: str = ""        # その根拠（図面名・記載）
+    site_offset: list | None = None    # 配置図→平面図の平行移動 [dx, dy]（配置図座標 − 平面図座標, mm）。文字で重ならない図面用
     downspouts: list = field(default_factory=list)  # 竪樋・樋桝の位置 [(x, y)] を直接指定（配置図の「樋桝」を平面図座標へ変換したもの等）
     sp_loading: bool = True            # 荷受けステージ・トラックヤードにSPヘッド（屋内的用途で床面積に算入）。開放の庇下なら False
     # 基礎梁の貫通孔（構造図の地中梁貫通補強材一覧・床伏図）の位置 [(x, y)]（平面図座標 mm）。床下の排水はこの孔から外へ出す
     beam_sleeves: list = field(default_factory=list)
+    beam_sleeves_proposed: bool = False   # True: beam_sleeves は構造図の指定ではなく設備側の提案（構造図に「設備図による」とある）
     # 同じ敷地で設備を共用する他の建物（ドリームホープ館: 浄化槽・井戸・受水槽をグロッサリア館と共用、578人槽）。
     # 各要素 {"name": 名前, "area": 延床m2, "use": "物販"|"飲食"|"事務所"|… または "n_per_m2": 人員算定の係数,
     #         "dfu": 合流する排水負荷（省略時は延床×0.15）, "join": [x, y]（平面図座標の合流点。省略時は浄化槽の人槽だけに足す）}
     site_buildings: list = field(default_factory=list)
+    groundwater_gl: float = 0.0        # 地下水位 [m]（GLからの深さ。地盤調査報告書。0=不明）: これより深い槽の浮力・止水を注記
+    soft_ground: bool = False          # 軟弱地盤（地盤改良・杭）: 建物と屋外の境の配管に可とう継手を注記
+    septic_use: str = ""               # 浄化槽の人員算定の用途 "店舗"|"飲食"|"事務所"|…（JIS A 3302。空なら消防法の項から。rules.SEPTIC_N_PER_M2）
     septic: bool = False               # 下水道処理区域外 → 汚水・雑排水の放流先は敷地内の合併浄化槽（site_points["sewer"] に位置）
     site_plan: str = ""                # 設備の配置図・外構図（JWW）: 公設汚水桝・量水器の位置
     fixture_table: str = ""            # 衛生器具表（機械設備図の器具表 JWW）: 室ごとの器具の種類と台数（推定より優先）
@@ -136,6 +158,16 @@ class BuildingConditions:
     @property
     def special_building(self) -> bool:
         return self.fire_use in SPECIAL_BUILDING_USES
+
+    @property
+    def vent_n3(self) -> bool:
+        """令20条の2 の N の上限が 3m2/人 になる建物か（法28条3項）。"""
+        return self.fire_use in VENT_N3_USES
+
+    @property
+    def septic_kind(self) -> str:
+        """浄化槽の人員算定（JIS A 3302）の用途。フードコート等の複合用途は septic_use で指定する。"""
+        return self.septic_use or {"3ロ": "飲食", "15": "事務所", "1ロ": "集会"}.get(self.fire_use, "店舗")
 
     @property
     def total_floors(self) -> int:

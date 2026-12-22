@@ -6,6 +6,7 @@
 from __future__ import annotations
 from dataclasses import dataclass
 
+from . import rules
 from .conditions import BuildingConditions, FloorInfo, SPECIFIC_USES
 
 
@@ -124,6 +125,11 @@ def smoke_exhaust(c: BuildingConditions, f: FloorInfo, floor_area: float) -> Jud
                      (" / ".join(r) + " → " + method) if r else "令126条の2の設置基準に該当しない")
 
 
+def hygiene_building(c: BuildingConditions) -> bool:
+    """ビル管理法（建築物衛生法）の特定建築物に当たるか（店舗・事務所等で延べ 3,000m2 以上）。"""
+    return c.fire_use in rules.BLDG_HYGIENE_USES and c.total_area >= rules.BLDG_HYGIENE_AREA
+
+
 def judge(c: BuildingConditions, f: FloorInfo, floor_area: float, has_hot_fixtures: bool) -> dict:
     sp = sprinkler(c, f, floor_area)
     out = {
@@ -133,8 +139,8 @@ def judge(c: BuildingConditions, f: FloorInfo, floor_area: float, has_hot_fixtur
         "SE": smoke_exhaust(c, f, floor_area),
         "VENT": Judgement("VENT", "機械換気（居室・便所等）", True,
                           "建基法28条2項・3項, 令20条の2, 令20条の8（シックハウス: 全居室に24時間換気）"),
-        "AC": Judgement("AC", "空気調和設備", True, "居室の温熱環境確保（設計方針）。建築物衛生法 令1条: 店舗で延べ3000m2以上は特定建築物 → 空気環境の管理基準（温度18〜28℃・相対湿度40〜70%等（令2条、2022年改正後））を満たす計画とする"
-                        if c.total_area >= 3000 else "居室の温熱環境確保（設計方針）"),
+        "AC": Judgement("AC", "空気調和設備", True, "居室の温熱環境確保（設計方針）。ビル管理法の特定建築物（店舗等で延べ3000m2以上）→ 空気環境の基準（「2-2」の表）を満たす計画とする"
+                        if hygiene_building(c) else "居室の温熱環境確保（設計方針）"),
         "HW": Judgement("HW", "給湯設備",
                         c.hot_water != "none" and (c.hot_water != "auto" or has_hot_fixtures),
                         "洗面器・流し等の湯栓のある器具を検出" if has_hot_fixtures else "湯栓のある器具なし"),

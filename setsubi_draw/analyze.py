@@ -14,6 +14,9 @@ from . import rules
 def classify_use(name: str) -> str:
     import unicodedata
     name = unicodedata.normalize("NFKC", name or "")      # 半角カナ（ﾄｲﾚ・ﾀﾞﾝﾎﾞｰﾙ）をそろえる
+    # 「トイレ前通路」「便所前廊下」等: 末尾が通路・廊下なら通路（便所として器具を置かない。宮田）
+    if re.search(r"(通路|廊下)\d*$", name.strip()):
+        return "corridor"
     for use in rules.USE_ORDER:
         for kw in rules.ROOM_USES[use]:
             if kw in name:
@@ -450,7 +453,7 @@ def detect_rooms(plan: Plan, wall_half: float = 60.0, gap_close: float = 150.0,
         cpt = r.poly.representative_point()
         inside_xy = sorted([tx for tx in plan.texts if r.poly.contains(Point(tx.x, tx.y))
                             and _norm_label(tx.text) not in signs],
-                           key=lambda tx: (tx.x - cpt.x) ** 2 + (tx.y - cpt.y) ** 2)
+                           key=lambda tx: (not getattr(tx, "hint", False), (tx.x - cpt.x) ** 2 + (tx.y - cpt.y) ** 2))
         known = [(tx.text, classify_use(tx.text)) for tx in inside_xy
                  if classify_use(tx.text) != "unknown" and not _is_panel_label(tx.text) and not _is_note(tx.text)]
         # 「PS仮配置」等の注記: シャフト類の名前は小さい室（≦20m2）にだけ付ける
@@ -468,6 +471,17 @@ def detect_rooms(plan: Plan, wall_half: float = 60.0, gap_close: float = 150.0,
             continue
         if known:
             r.name, r.use = known[0]
+            # 「男子」「女子」が室名と別の文字で書かれた便所（宮田 A-12: 男子／トイレ）: 男女を室名に付ける
+            #   室名の文字から 1.5m 以内の「男子」「女子」だけを使う（隣の便房の境に書かれた「女子」を拾わない）
+            if r.use == "toilet" and not re.search(r"[男女]", r.name):
+                t0 = next((tx for tx in inside_xy if tx.text == r.name), None)
+                sx = None
+                if t0 is not None:
+                    sx = next((_norm_label(tx.text) for tx in plan.texts
+                               if re.fullmatch(r"(男|女)(子|性)?(用)?", _norm_label(tx.text))
+                               and math.hypot(tx.x - t0.x, tx.y - t0.y) <= 1500), None)
+                if sx:
+                    r.name = sx + r.name
         else:
             names = [t for t in inside if _is_name(t)]
             r.name = names[0] if names else ""
@@ -525,6 +539,11 @@ def detect_rooms(plan: Plan, wall_half: float = 60.0, gap_close: float = 150.0,
             r.poly = max(polys, key=lambda g: g.area)
         keep.append(r)
     rooms = keep
+    # 室名の補足（建物条件 label_hints）は最後に必ず当てる: 壁の欠落で結合した室や什器名（例: 売場の「惣菜」）より優先（GR大野城）
+    for r in rooms:
+        hs = [tx for tx in plan.texts if getattr(tx, "hint", False) and r.poly.contains(Point(tx.x, tx.y))]
+        if hs and classify_use(hs[0].text) != "unknown":
+            r.name, r.use = hs[0].text, classify_use(hs[0].text)
     for i, r in enumerate(rooms):
         r.id = i
     # 器具
