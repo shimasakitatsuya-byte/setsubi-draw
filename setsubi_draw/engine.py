@@ -1513,7 +1513,9 @@ def _by_compartment(plan, ts):
 def _find_penetrations(R: Result, cond: BuildingConditions):
     """防火区画線（DXFの区画レイヤ）と、竪穴区画（PS/DS/EPS/階段の外周）の貫通箇所を求める。"""
     plan = R.plan
-    barriers = [(ls, "防火区画") for ls in plan.fire_lines]
+    # 外壁に沿う区画線（面を閉じるために外壁上へ延ばした線。郡山八山田の区画A南側）は区画の壁ではないので、貫通を数えない
+    skin = plan.outline.exterior.buffer(700)
+    barriers = [(ls, "防火区画") for ls in plan.fire_lines if not skin.contains(ls)]
     # 令112条11項: 地階または3階以上の階に居室がある建築物は竪穴区画（PS・階段等）
     if cond.floors_above >= 3 or cond.floors_below >= 1:
         for r in plan.rooms:
