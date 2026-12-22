@@ -59,8 +59,12 @@ def _vent(name, use, **kw):
     return ds[0]
 
 
-assert _vent("売場", "shop").vent_req_m3h == 600                   # 20×300/10
-assert _vent("売場", "shop", vent_n3=True).vent_req_m3h == 2000    # 20×300/3
+assert _vent("売場", "shop").vent_req_m3h == 1800                  # 30×300/5（厚労省の指標 1人毎時30m3）
+assert _vent("売場", "shop", vent_n3=True).vent_req_m3h == 3000    # 30×300/3
+assert _vent("売場", "shop", shop_n=3.0).vent_req_m3h == 3000
+assert requirements.hygiene_building(BuildingConditions(fire_use="4", total_area=3000))
+assert not requirements.hygiene_building(BuildingConditions(fire_use="4", total_area=2999))
+assert any("2-2. 1人毎時30m³" in x for x in output.report_lines(r, BuildingConditions()))
 assert _vent("寿司作業室", "workroom").exhaust_m3h < 2000
 assert _vent("寿司作業室", "workroom", sushi_hood_m3h=2560).exhaust_m3h > 2560
 
