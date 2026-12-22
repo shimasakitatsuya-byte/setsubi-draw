@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 import math
 import re
+from collections import Counter
 
 from . import rules, sizing
 from .engine import Result
@@ -19,7 +20,8 @@ DRAWING_GROUPS = {
 }
 
 
-_NOT_RISER = ("屋外", "桝", "外壁", "阻集器", "量水器", "引込み", "配置図", "ファン", "消火器", "ポンプ", "雨水", "竪樋", "水抜栓", "圧送")
+_NOT_RISER = ("パス", "屋外", "桝", "外壁", "阻集器", "量水器", "引込み", "配置図", "ファン", "消火器", "ポンプ", "雨水", "竪樋", "水抜栓", "圧送",
+              "換気扇", "壁付", "通気口", "ドレン放流", "EH ", "送水口", "消火装置", "バルブボックス", "下水道本管")
 
 
 def _off(p, s):
@@ -32,9 +34,9 @@ def _src_visible(syss, systems):
     if not systems:
         return True
     t = "/".join(syss)
-    tags = {"D": ("桝", "外壁貫通", "阻集器", "汚水ポンプ", "圧送"), "RD": ("雨水", "竪樋"), "CW": ("給水", "受水槽"), "HW": ("給湯",),
-            "V": ("通気",), "DR": ("DR", "ドレン"), "SP": ("SP", "消火", "スプリンクラー"),
-            "FH": ("FH", "消火"), "R": ("屋外機", "冷媒"), "EA": ("EA",), "OA": ("OA",), "SE": ("排煙",), "CW_": ()}
+    tags = {"D": ("桝", "外壁貫通", "阻集器", "汚水ポンプ", "圧送", "下水道"), "RD": ("雨水", "竪樋"), "CW": ("給水", "受水槽", "EH "), "HW": ("給湯",),
+            "V": ("通気",), "DR": ("DR", "ドレン"), "SP": ("SP", "消火", "スプリンクラー", "送水口", "逆止弁"),
+            "FH": ("FH", "消火"), "R": ("屋外機", "冷媒"), "EA": ("EA", "簡易自動消火"), "OA": ("OA", "パス", "エアー搬送"), "SE": ("排煙",), "CW_": ()}
     return any(any(k in t for k in tags.get(s, (s,))) for s in systems)
 
 
@@ -325,7 +327,8 @@ def _save(doc, out_path):
     doc.saveas(out_path)
 
 
-def write_png(res: Result, out_path: str, systems=None, title=""):
+def write_png(res: Result, out_path: str, systems=None, title="", view=None):
+    """view=(x0,y0,x1,y1) を渡すと、その範囲だけを拡大して描く。"""
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
@@ -415,6 +418,12 @@ def write_png(res: Result, out_path: str, systems=None, title=""):
     ax.set_aspect("equal")
     ax.set_title(title)
     ax.axis("off")
+    if view:
+        ax.set_xlim(view[0], view[2])
+        ax.set_ylim(view[1], view[3])
+        for t in ax.texts:            # 範囲の外の文字が図の外へはみ出さないように切る
+            t.set_clip_on(True)
+            t.set_clip_box(ax.bbox)
     fig.tight_layout()
     fig.savefig(out_path, dpi=160)
     plt.close(fig)
@@ -488,7 +497,7 @@ def report_lines(res: Result, cond) -> list:
     for d in res.designs:
         if d.indoor_units:
             L.append(f"| {d.room.name} | {d.room.area_m2:.1f} | {d.cooling_kw:.1f} | "
-                     f"{len(d.indoor_units)}台 × {d.indoor_units[0][2]}kW |")
+                     + " ＋ ".join(f"{n}台 × {k}kW" for k, n in Counter(u[2] for u in d.indoor_units).items()) + " |")
     L += ["", f"冷房負荷合計 {sum(d.cooling_kw for d in res.designs):.1f} kW", ""]
     L += ["### 4. 衛生器具と負荷単位（SHASE-S206）", "", "| 室名 | 器具 | 給水FU | 排水DFU |", "|---|---|---|---|"]
     for d in res.designs:
@@ -639,6 +648,28 @@ def write_riser_dxf(B, out_path: str):
     _save(doc, out_path)
 
 
+def _bview(r):
+    """外構の配管が建物から大きく離れるとき、平面図は建物まわりだけを描く（離れなければ None＝全体）。"""
+    if r.plan.outline is None or r.plan.outline.is_empty:
+        return None
+    x0, y0, x1, y1 = r.plan.outline.bounds
+    pts = [p for rs in r.routes.values() for rt in rs for a, b, _ in rt.segments for p in (a, b)]
+    m = 0.4 * max(x1 - x0, y1 - y0)
+    if not any(x < x0 - m or x > x1 + m or y < y0 - m or y > y1 + m for x, y in pts):
+        return None
+    k = 0.15 * max(x1 - x0, y1 - y0)
+    return (x0 - k, y0 - k, x1 + k, y1 + k)
+
+
+def _extra_views(r, cond, systems):
+    """追加で描く範囲: 建物条件 detail_views（拡大図）と、外構の配管があるときの敷地全体。"""
+    out = [(v["name"], tuple(v["box"])) for v in getattr(cond, "detail_views", None) or []
+           if not v.get("floor") or v["floor"] == r.floor.name]
+    if _bview(r) and "RD" in systems:
+        out.append(("敷地全体", None))
+    return out
+
+
 def export_all(B, out_dir: str) -> list:
     """建物全体の結果を出力し、出力ファイルのパス一覧を返す。"""
     import os
@@ -656,10 +687,14 @@ def export_all(B, out_dir: str) -> list:
                     if fn:
                         fn(r, path, systems)
                     else:
-                        write_png(r, path, systems, f"{base} {g}設備 平面図（自動作図）")
+                        write_png(r, path, systems, f"{base} {g}設備 平面図（自動作図）", _bview(r))
+                    files.append(path)
+                for nm, box in _extra_views(r, B.cond, systems):
+                    path = os.path.join(out_dir, f"{base}_{g}_{nm}.png")
+                    write_png(r, path, systems, f"{base} {g}設備 {nm}（自動作図）", box)
                     files.append(path)
         path = os.path.join(out_dir, f"{base}_設備全体.png")
-        write_png(r, path, None, f"{base} 設備全体（自動作図）")
+        write_png(r, path, None, f"{base} 設備全体（自動作図）", _bview(r))
         files.append(path)
     path = os.path.join(out_dir, "系統図.dxf")
     write_riser_dxf(B, path)

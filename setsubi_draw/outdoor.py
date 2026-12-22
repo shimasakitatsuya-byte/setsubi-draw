@@ -175,7 +175,7 @@ def gravity_net(R, rg, sink, outlets, label_prefix="D", trunk=False, obstacles=N
 
 
 def drain(R, plan, outlets, grease=None, label="汚水・雑排水", sewer_depth=None, frost_depth=0.0, septic=False, slope=0.0,
-          existing=False, trunk=False, extra=None, perim_min=None):
+          existing=False, trunk=False, extra=None, perim_min=None, start_depth=0.0, start_note=""):
     """平屋の屋外排水。outlets / grease = [((x, y) 外壁の出口, 負荷DFU)]。
     grease（油脂を含む作業室の雑排水）は作業室の近くの屋外GTに集め、GTの出口を汚水系に合流させる。"""
     S = slope or rules.OUT_SLOPE          # 屋外汚水管の勾配（配置図の注記があればその値。郡山八山田 1.7/100）
@@ -246,7 +246,9 @@ def drain(R, plan, outlets, grease=None, label="汚水・雑排水", sewer_depth
                "仮の最終桝（公設汚水桝の位置が資料にないため外周延長が最小の位置に仮置き。下水道台帳・配置図で位置と深さを確認するまで確定しない）")
     # ---- 深さの照合: 起点の管底 + 勾配×延長 が公設桝の管底より深くなる出口は、ポンプで圧送する
     # 起点の管底: 標準 0.6m。寒冷地は管の上端が凍結深度より深くなるよう 凍結深度＋0.15m（100A管＋余裕）
-    start = max(rules.PIT_START_DEPTH, (frost_depth or 0) + 0.15)
+    start = max(rules.PIT_START_DEPTH, (frost_depth or 0) + 0.15, start_depth or 0)
+    if start_depth and start_note:
+        notes.append(f"屋外排水の起点の管底は設計GL-{start:.2f}m としました（{start_note}）。")
     # 浄化槽（大型の合併浄化槽）は原水ポンプ槽を内蔵するので、流入の深さで建物側の汚水ポンプを決めない
     # （伊達保原 浄化槽設備図: ダイカン DTR-D2 480人槽 原水ポンプ槽付き、流入管底 GL-1.53）
     given = sewer_depth or site.get("sewer_depth")
@@ -301,7 +303,10 @@ def drain(R, plan, outlets, grease=None, label="汚水・雑排水", sewer_depth
     obst = [(t.x, t.y) for t in list(plan.texts) + list(getattr(plan, "other_texts", []))
             if any(k in t.text for k in ("隣地境界", "冷凍機置場", "室外機置場", "キュービクル"))]
     g0, p0, mlen = gravity_net(R, rg, sD, near, trunk=trunk, obstacles=obst, min_size=perim_min)
-    if perim_min and perim_min > rules.PERIM_MIN:
+    if perim_min and perim_min < rules.PERIM_MIN_STORE:
+        notes.append(f"屋外の汚水主管は {perim_min}A 以上・勾配1/100 としました（取付管・公共桝が 150A より細いため、負荷 "
+                     f"{sum(w for _, w in pos):.0f} DFU で足りる口径まで下げた。名古屋秋葉 機械-03 と同じ）。")
+    elif perim_min and perim_min > rules.PERIM_MIN:
         notes.append(f"屋外の汚水主管は {perim_min}A・勾配1/100 としました（物販店舗の大型の屋外主管。ドリームホープ館 機械-12 の桝1〜22 は全て150φ、"
                      "小口径塩ビ桝200φ。負荷単位では100Aに収まっても、冷ケース・作業室の連続した排水と他棟の合流を見込む）。")
     if trunk and len(near) > 1:
@@ -365,7 +370,9 @@ def drain(R, plan, outlets, grease=None, label="汚水・雑排水", sewer_depth
         tgt = "接続先の既設排水桝" if existing else "公設汚水桝"
         msg += (f" {tgt}の管底深さが資料にないため全て自然流下としました。起点 {start:.2f}m{fr}＋勾配"
                 f"{S * 100:g}/100×最長 {mlen:.0f}m で、最終桝の管底は GL-{need:.2f}m 程度になります。"
-                f"{tgt}がこれより浅い場合は汚水ポンプ槽で圧送が必要です（"
+                + (f"{tgt}までの接続管 約{math.dist(pD, site['sewer']) / 1000:.0f}m を加えると、{tgt}に入る管底は"
+                   f" GL-{need + S * math.dist(pD, site['sewer']) / 1000:.2f}m 程度です。" if site.get("sewer") else "")
+                + f"{tgt}がこれより浅い場合は汚水ポンプ槽で圧送が必要です（"
                 + ("既存図・現地で既設桝の深さを確認）。" if existing else "下水道課で既設桝の深さを確認）。"))
     if pumps and not drawn:
         msg += (f" それより遠い {sum(1 for _ in far)} 系統は屋外の汚水ポンプ槽 {len(pumps)} 箇所に集め、"

@@ -80,4 +80,61 @@ assert BuildingConditions(fire_use="16イ", septic_use="飲食").septic_kind == 
 sq = box(0, 0, 60000, 40000)
 L_ = [LineString([(1000, 20000), (30000, 20000)]), LineString([(30000, 20000), (30000, 3000)])]
 assert sorted(round(p.area / 1e6) for p in engine._compartments(NS(outline=sq, fire_lines=L_))) == [600, 1800]
+
+# 図面から写す条件（室の形・器具・換気扇・空調機・配管）と、吸い戻し・警戒区域・喫煙室の確認（名古屋秋葉）
+from shapely.geometry import Point
+import math
+from setsubi_draw import analyze
+assert analyze.classify_use("荷受けステージ") == "outdoor" and analyze.classify_use("ステージ") == "meeting"
+F_ = FloorInfo(name="1F", level=1, path="samples/sample_office.dxf",
+               room_polys=[{"name": "売場", "poly": [[0, 0], [60000, 0], [60000, 60000], [0, 60000]]},
+                           {"name": "惣菜作業室", "poly": [[60000, 0], [70000, 0], [70000, 60000], [60000, 60000]]}],
+               fixture_points=[[62000, 5000, "kitchen"], [65000, 30000, "floor_drain"], [66000, 50000, "hose"]])
+c_ = BuildingConditions(fire_use="4", total_area=4200, owner_standard="trial", floors_above=1, floors=[F_],
+                        vent_units=[{"room": "惣菜作業室", "x": 70000, "y": 30000, "m3h": 2100, "label": "F-1", "at": [65000, 20000]}],
+                        ac_units=[{"room": "売場", "x": 0, "y": 30000, "kw": 25.0, "label": "A-1"}],
+                        given_pipes=[{"sys": "D", "label": "D 取付管 φ40", "pts": [[-5000, 0], [-9000, 0]]}],
+                        given_points=[[62000, 6000, "EH 電気瞬間湯沸器"]])
+g_ = engine.run_building(c_).floors[0]
+assert [x.name for x in g_.plan.rooms] == ["売場", "惣菜作業室"]
+assert len(g_.routes["EA"]) == 1 and len(g_.routes["R"]) == 1
+for o_ in g_.routes["OA"]:
+    assert all(math.dist(o_.source, e_.source) >= rules.AIR_INTAKE_CLEAR - 1 for e_ in g_.routes["EA"])
+assert g_.local_heaters == [] and [n for n, _ in g_.local_instant] == ["惣菜作業室"]
+assert any("取付管 φ40" in w for w in g_.warnings)
+ds_, tm_ = design.design_rooms(NS(rooms=[Room(id=0, poly=box(0, 0, 2000, 2000), name="喫煙室", use="rest")]),
+                               design.Options(sprinkler=False, owner="trial", vent_units=[{"room": "喫煙室", "x": 0, "y": 0, "m3h": 800, "label": "F"}]))
+assert not tm_["OA"] and any("0.2m/s" in w and "足りません" in w for w in ds_[0].warnings)
+sq = box(0, 0, 60000, 40000)
+assert engine._clear_point(NS(outline=sq), Point(30000, 0), [(30000, 0)])[0].distance(Point(30000, 0)) >= rules.AIR_INTAKE_CLEAR
+try:
+    analyze.rooms_from_polys(NS(rooms=[], outline=None, texts=[]), [{"name": "a", "poly": [[0, 0], [5000, 0], [5000, 5000], [0, 5000]]},
+                                                                  {"name": "b", "poly": [[4000, 0], [9000, 0], [9000, 5000], [4000, 5000]]}])
+    raise SystemExit("室の重なりを見逃した")
+except ValueError:
+    pass
+# 名古屋秋葉の答え合わせ: フード寸法・開放風量・作業室のパス・売場の給気口・細い公共桝の主管・室ごとの排水出口
+from setsubi_draw import owner_std, store_air
+assert [store_air.hood_m3h(*q) for q in ((1200, 1150), (2100, 750), (1190, 1050), (650, 550))] == [1500, 1710, 1350, 390]
+h_ = store_air.hood_dims([(0, 0, "鮮魚作業室"), (500, 500, "換気フード"), (500, 300, "６５０ｘ５５００ｘＨ６００"), (9000, 0, "惣菜作業室"),
+                          (9000, 500, "換気フード"), (9000, 300, "1200x1150xH600")])
+assert (h_["鮮魚作業室"][0]["w"], h_["鮮魚作業室"][0]["d"], h_["鮮魚作業室"][0]["typo"]) == (650, 550, True)
+assert (h_["惣菜作業室"][0]["w"], h_["惣菜作業室"][0]["typo"]) == (1200, False)
+assert store_air.unit_m3h({"m3h": 3000, "open_air": True, "wall": True}) == 2400 and store_air.unit_m3h({"m3h": 800}) == 800
+F2_ = FloorInfo(name="1F", level=1, path="samples/sample_office.dxf",
+                room_polys=[{"name": "売場", "poly": [[0, 0], [60000, 0], [60000, 60000], [0, 60000]]},
+                            {"name": "惣菜作業室", "poly": [[60000, 0], [70000, 0], [70000, 30000], [60000, 30000]]},
+                            {"name": "青果作業室", "poly": [[60000, 30000], [70000, 30000], [70000, 60000], [60000, 60000]]}],
+                fixture_points=[[62000, 5000, "kitchen"], [66000, 50000, "hose"], [66000, 45000, "floor_drain"]])
+k_ = dict(fire_use="4", total_area=4200, owner_standard="trial", floors_above=1, floors=[F2_],
+          vent_units=[{"room": "売場", "x": 0, "y": 5000, "m3h": 3000, "label": "FE-1", "wall": True, "open_air": True}])
+g2_ = engine.run_building(BuildingConditions(**k_, given_pipes=[{"sys": "D", "label": "D 取付管 φ100", "pts": [[-5000, 0], [-9000, 0]]}])).floors[0]
+src_ = [(k, n) for k, v in g2_.sources.items() for n in v]
+assert any(n.startswith("パス") and abs(k[0] - 60000) < 500 for k, n in src_)
+assert not any(t.room_id == 2 for rt in g2_.routes["OA"] for t in rt.terminals)      # 青果は外気取入口なし
+oa_ = [rt for rt in g2_.routes["OA"] if rt.terminals and rt.terminals[0].room_id == 0]
+assert oa_ and abs(sum(t.load for rt in oa_ for t in rt.terminals) - g2_.shop_oa_m3h) < 1
+assert all(math.dist(rt.source, (0, 5000)) >= rules.AIR_INTAKE_CLEAR for rt in oa_)
+assert all(t.room_id not in (1, 2) for rt in g2_.routes.get("V", []) for t in rt.terminals)   # 作業室に通気を付けない
+assert engine._perim_min(BuildingConditions(**k_, given_pipes=[{"sys": "D", "label": "D 取付管 φ100", "pts": [[0, 0], [1, 0]]}])) == owner_std.SEWER_MAIN_MIN
 print("OK")
