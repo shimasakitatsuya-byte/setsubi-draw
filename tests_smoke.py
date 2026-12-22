@@ -65,6 +65,7 @@ assert _vent("売場", "shop", shop_n=3.0).vent_req_m3h == 3000
 assert requirements.hygiene_building(BuildingConditions(fire_use="4", total_area=3000))
 assert not requirements.hygiene_building(BuildingConditions(fire_use="4", total_area=2999))
 assert any("2-2. 1人毎時30m³" in x for x in output.report_lines(r, BuildingConditions()))
+assert "#### 換気の根拠" in output.report_lines(r, BuildingConditions())
 assert _vent("寿司作業室", "workroom").exhaust_m3h < 2000
 assert _vent("寿司作業室", "workroom", sushi_hood_m3h=2560).exhaust_m3h > 2560
 

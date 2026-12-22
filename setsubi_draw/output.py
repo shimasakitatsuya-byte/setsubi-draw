@@ -463,6 +463,13 @@ def _hygiene_lines(res: Result, cond) -> list:
         n0 = A / sum(d.persons for d in sales)
         L += [f"| {'**' if abs(n - n0) < 0.01 else ''}{n:g}{'（採用）**' if abs(n - n0) < 0.01 else ''} | {t} | {A / n:.0f} | {Q * A / n:.0f} | "
               f"{rules.VENT_LAW_PER_PERSON * A / n:.0f} |" for n, t in rules.SHOP_N_TABLE]
+    L += ["", "#### 換気の根拠", ""]
+    if sales:
+        L += [f"売場の人数は {n0:g} m²/人で計算しています。"
+              + (f"{rules.SHOP_N_DECISION}しました。確認申請先が 3 m²/人を求める場合は、風量を見直します。" if abs(n0 - rules.SHOP_N_DEFAULT) < 0.01
+                 else "建物条件（shop_area_per_person・vent_n3）で指定した値です。"), ""]
+    L += ["| 決めたこと | 値 | 理由 | 出典 |", "|---|---|---|---|"]
+    L += ["| " + " | ".join(row) + " |" for row in rules.VENT_SOURCES if sales or not row[0].startswith("売場")]
     return L
 
 
