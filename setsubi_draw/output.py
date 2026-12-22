@@ -20,7 +20,7 @@ DRAWING_GROUPS = {
 }
 
 
-_NOT_RISER = ("パス", "屋外", "桝", "外壁", "阻集器", "量水器", "引込み", "配置図", "ファン", "消火器", "ポンプ", "雨水", "竪樋", "水抜栓", "圧送",
+_NOT_RISER = ("EA EF", "DT-1", "パス", "屋外", "桝", "外壁", "阻集器", "量水器", "引込み", "配置図", "ファン", "消火器", "ポンプ", "雨水", "竪樋", "水抜栓", "圧送",
               "換気扇", "壁付", "通気口", "ドレン放流", "EH ", "送水口", "消火装置", "バルブボックス", "下水道本管")
 
 
@@ -34,7 +34,7 @@ def _src_visible(syss, systems):
     if not systems:
         return True
     t = "/".join(syss)
-    tags = {"D": ("桝", "外壁貫通", "阻集器", "汚水ポンプ", "圧送", "下水道"), "RD": ("雨水", "竪樋"), "CW": ("給水", "受水槽", "EH "), "HW": ("給湯",),
+    tags = {"D": ("桝", "DT-1", "外壁貫通", "阻集器", "汚水ポンプ", "圧送", "下水道"), "RD": ("雨水", "竪樋"), "CW": ("給水", "受水槽", "EH "), "HW": ("給湯",),
             "V": ("通気",), "DR": ("DR", "ドレン"), "SP": ("SP", "消火", "スプリンクラー", "送水口", "逆止弁"),
             "FH": ("FH", "消火"), "R": ("屋外機", "冷媒"), "EA": ("EA", "簡易自動消火"), "OA": ("OA", "パス", "エアー搬送"), "SE": ("排煙",), "CW_": ()}
     return any(any(k in t for k in tags.get(s, (s,))) for s in systems)
@@ -452,7 +452,8 @@ def _hygiene_lines(res: Result, cond) -> list:
         need = sum(Q * d.persons for d in shops)
         ex = sum(d.exhaust_m3h for d in res.designs)
         L += ["", f"売場の合計: {sum(d.persons for d in shops):.0f} 人 × {Q:.0f} = {need:.0f} m³/h。図の排気は建物全体で {ex:.0f} m³/h。"
-              + (f"売場へ入れる外気が排気より {need - ex:.0f} m³/h 多くなるため、その分の排気口（全熱交換器・排気ファン）も要ります。"
+              + (f"売場には給気ファン・給気口で {res.shop_oa_m3h:.0f} m³/h を入れています（建物全体の釣り合いは「11」）。" if getattr(res, "shop_oa_m3h", 0) else
+                 f"売場へ入れる外気が排気より {need - ex:.0f} m³/h 多くなるため、その分の排気口（全熱交換器・排気ファン）も要ります。"
                  if need > ex else "外気は売場へ入れてバックヤードから出す流れにすれば、排気の量は足ります。")
               + "外気の量が足りないときは、在館人数の上限を下げて1人毎時30m³を守る方法もあります。"]
     sales = [d for d in shops if not any(k in (d.room.name or "") for k in rules.SHOP_SEAT_NAMES)]
@@ -538,6 +539,8 @@ def report_lines(res: Result, cond) -> list:
     else:
         L += ["納まり上の問題は検出されませんでした。"]
     L += ["", "### 10. 確認事項・警告", ""] + [f"- {w}" for w in res.warnings] + [""]
+    from . import selfcheck
+    L += selfcheck.table(res)
     return L
 
 

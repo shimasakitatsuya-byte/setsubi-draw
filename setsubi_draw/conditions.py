@@ -118,7 +118,14 @@ class BuildingConditions:
     hoods: list = field(default_factory=list)   # 厨房図のフード寸法 [{"room": "惣菜作業室", "w": 1200, "d": 850}]: 面速0.3m/sで排気量を出す
     # 図面に機種と位置が書かれた換気扇 [{"room": 室名, "x", "y": 外壁の吐出口, "m3h": 風量, "label": 機種, "at": 吸込口 [x, y] または [[x, y], ...], "wall": 壁付（ダクトなし）}]
     #   名古屋秋葉 A-10 の層 E-8/E-9（売場の有圧換気扇・惣菜のフード系統）。ある室は計算値・標準値より優先
+    #   図面になく設計側で足した換気扇は "assumed": true（計算書に「仮定」と書く）
     vent_units: list = field(default_factory=list)
+    # 売場の給気ファン [{"room": 室名, "x", "y": 外壁の取入口, "to": [x, y] 吹出口, "m3h": 風量, "label": "FS-1", "via": [[x, y], ...]}]
+    #   図面に売場の外気の記載がない店で、1人毎時30m3 の外気を機械で入れる（上熊本 2026-12-22 ユーザー指示）
+    supply_fans: list = field(default_factory=list)
+    # 点検に使う、面積表の値 {"店舗(1)": 1557.82} と、別の図面との数の比べ [["冷ケース排水の立上り", 46, 45, "A-33"]]
+    area_check: dict = field(default_factory=dict)
+    count_check: list = field(default_factory=list)
     # 図面に機種と位置が書かれた空調 [{"room": 室名, "x", "y": 屋外機, "kw": 冷房能力, "label": 機種}]
     ac_units: list = field(default_factory=list)
     # 図面・開発図に書かれた機器と配管をそのまま写す: given_points [[x, y, 記号の文字]]、given_pipes [{"sys": "RD", "label": "RD 250A", "pts": [[x, y], ...]}]

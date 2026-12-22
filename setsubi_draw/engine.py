@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 from shapely.ops import unary_union
 from shapely.geometry import Point, LineString
 
-from . import owner_std, store_air
+from . import owner_std, selfcheck, store_air
 from . import io_input, analyze, design, router, sizing, rules, requirements
 from .conditions import BuildingConditions, FloorInfo
 from .model import Plan, Route, Terminal
@@ -326,9 +326,12 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
         R.warnings.append(f"外気の取入口は排気口から水平に{rules.AIR_INTAKE_CLEAR / 1000:.0f}m以上、屋外機から{rules.OUTDOOR_UNIT_CLEAR / 1000:.1f}m以上離れた外壁へ移しました（排気の吸い戻しと熱風を防ぐ）: "
                           + "・".join(dict.fromkeys(moved)) + "。")
     for d in designs:
-        for v in getattr(d, "vent_units", None) or []:
-            if v.get("wall"):
-                R.sources.setdefault((round(v["x"]), round(v["y"])), []).append(f"EA {v['label']}（壁付 {v['m3h']:.0f}m3/h）")
+        wall = [v for v in getattr(d, "vent_units", None) or [] if v.get("wall")]
+        for i, v in enumerate(wall):
+            # 設計側で並べた同じ換気扇は、文字が重ならないように最後の1台だけに風量を書く
+            same = v.get("assumed") and i < len(wall) - 1 and v["m3h"] == wall[-1]["m3h"]
+            R.sources.setdefault((round(v["x"]), round(v["y"])), []).append(
+                f"EA {v['label']}" if same else f"EA {v['label']}（壁付 {'各 ' if v.get('assumed') and i else ''}{v['m3h']:.0f}m3/h）")
 
     # ---------------- 売場の壁付給気ファン（ダクトなし）: 室の外壁部分に等間隔
     for d in designs:
@@ -862,7 +865,7 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
         R.warnings.append("施主標準: 指定なし（一般の物販店舗として設計）。TRIALの店舗なら建物条件に owner_standard=\"trial\" を入れてください。")
     _given_items(R, cond)
     if owner_std.is_trial(cond) and opt.ventilation:
-        store_air.place(R, plan, designs)
+        store_air.place(R, plan, designs, getattr(cond, "supply_fans", None))
     _place_extinguishers(R, plan)
     if owner_std.is_trial(cond):
         _trial_kitchen_extinguishers(R, plan)
@@ -875,6 +878,7 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
     for d in designs:
         for w in d.warnings:
             R.warnings.append(f"[{d.room.name or '室' + str(d.room.id)}] {w}")
+    selfcheck.run(R, cond)
     return R
 
 

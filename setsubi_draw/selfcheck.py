@@ -1,0 +1,137 @@
+"""作図のたびに自動で行う点検。
+
+人の図面にもソフトの図にも間違いはあるので、思い出して確かめるのではなく、毎回同じ項目を数字で比べて表にする
+（上熊本 2026-12-22 ユーザー指示「間違いが少なくなるよう学習をお願いします」）。
+結果は R.checks に (分類, 項目, 結果, 判定) で入れる。判定は ○（問題なし）/ 要確認 / ×（合わない）。
+ここで ○ でも、点検していない項目が正しいという意味ではない。
+"""
+from __future__ import annotations
+
+import math
+
+from shapely.geometry import LineString, Point
+from shapely.ops import unary_union
+
+from . import rules
+
+OK, ASK, NG = "○", "要確認", "×"
+
+
+def _air_balance(R):
+    """建物に入る外気と出る空気 [m3/h]。パス・エアー搬送は室内の移動なので数えない。"""
+    oa = sum(t.load for rt in R.routes.get("OA", []) for t in rt.terminals)
+    ea = sum(d.exhaust_m3h for d in R.designs)
+    hot = 0.0          # 作業室の天井内の有圧換気扇（暑いときだけ動く）
+    for names in R.sources.values():
+        for n in names:
+            if n.startswith("EA 作業室天井内"):
+                hot += float(n.split("有圧換気扇 ")[1].split("m3/h")[0])
+    return oa, ea, hot
+
+
+def _intake_exhaust(R):
+    """外気の取入口と、排気口・通気口・屋外機の最小距離 [m]。"""
+    oa = [rt.source for rt in R.routes.get("OA", [])]
+    out = [rt.source for rt in R.routes.get("EA", []) if rt.source]
+    out += [k for k, v in R.sources.items() if any(n.startswith("EA ") or "通気口" in n for n in v)]
+    unit = [k for k, v in R.sources.items() if "屋外機" in v]
+    near = lambda A, B: min(((math.dist(a, b) / 1000, a, b) for a in A for b in B), default=None)
+    return near(oa, out), near(oa, unit)
+
+
+def run(R, cond):
+    C = []
+    add = lambda *a: C.append(a)
+    plan, designs = R.plan, R.designs
+    # ---- 図面どうし
+    for nm, a0 in (getattr(cond, "area_check", None) or {}).items():
+        a = sum(r.area_m2 for r in plan.rooms if r.name == nm)
+        e = abs(a - a0) / a0 if a0 else 1
+        add("図面の食い違い", f"{nm} の面積", f"図の範囲 {a:,.1f}m² / 面積表 {a0:,.1f}m²（差 {e:.1%}）", OK if e <= 0.03 else NG)
+    for nm, n, n0, src in getattr(cond, "count_check", None) or []:
+        add("図面の食い違い", nm, f"この図 {n} / {src} {n0}", OK if n == n0 else NG)
+    # ---- 空気
+    if R.routes.get("OA") or R.routes.get("EA"):
+        oa, ea, hot = _air_balance(R)
+        gap = oa - ea
+        txt = f"入る {oa:,.0f} − 出る {ea:,.0f} ＝ {gap:+,.0f} m³/h"
+        if hot:
+            txt += f"。作業室の天井内の換気扇（{hot:,.0f}）が動くと {gap - hot:+,.0f} m³/h"
+        add("自然法則", "給気と排気の釣り合い", txt, OK if abs(gap) <= 0.1 * max(oa, ea) and abs(gap - hot) <= 0.1 * max(oa, ea) else NG)
+        shops = [d for d in designs if d.room.use == "shop"]
+        need = sum(d.vent_req_m3h for d in shops)
+        if need:
+            q = getattr(R, "shop_oa_m3h", 0) or 0
+            add("法規", "売場の外気（1人毎時30m³の指標）", f"図 {q:,.0f} / 必要 {need:,.0f} m³/h", OK if q >= need - 1 else NG)
+        a, b = _intake_exhaust(R)
+        if a:
+            add("自然法則", "外気取入口と排気口・通気口の距離", f"最小 {a[0]:.1f}m（({a[1][0]:.0f}, {a[1][1]:.0f}) と ({a[2][0]:.0f}, {a[2][1]:.0f})）",
+                OK if a[0] >= rules.AIR_INTAKE_CLEAR / 1000 - 0.05 else NG)
+        if b:
+            add("自然法則", "外気取入口と空調の屋外機の距離", f"最小 {b[0]:.1f}m", OK if b[0] >= rules.OUTDOOR_UNIT_CLEAR / 1000 - 0.05 else NG)
+        if shops and getattr(R, "shop_oa_m3h", 0):
+            kw = R.shop_oa_m3h / 3600 * 1.2 * rules.OA_ENTHALPY_DIFF
+            cap = sum(u[2] for d in shops for u in d.indoor_units)
+            load = sum(d.cooling_kw for d in shops)
+            if cap:
+                add("理論", "売場の冷房能力と外気の負荷", f"能力 {cap:,.0f}kW / 面積からの概算 {load:,.0f}kW ＋ 外気 約{kw:,.0f}kW（全量を夏の最も暑い時に入れた場合、目安）",
+                    OK if cap >= load + kw else ASK)
+    # ---- スプリンクラー
+    sp = [t for rt in R.routes.get("SP", []) for t in rt.terminals]
+    heads = {}
+    for t in sp:
+        if t.label == "SPヘッド":
+            heads.setdefault(t.room_id, []).append(t)
+    if heads:
+        cover = unary_union([Point(t.x, t.y).buffer(t.radius, 32) for h in heads.values() for t in h])
+        bad = []
+        for r in plan.rooms:
+            if r.id in heads:
+                a = r.poly.difference(cover).area / 1e6
+                if a >= 0.3:
+                    bad.append(f"{r.name} {a:.1f}m²")
+        add("法規", "ヘッドの散水が届かない所（0.3m²以上）", "・".join(bad) or "なし", ASK if bad else OK)
+        aux = [t for t in sp if t.label == "補助散水栓"]
+        if aux:
+            c2 = unary_union([Point(t.x, t.y).buffer(t.radius, 32) for t in aux])
+            bad = [r.name for r in plan.rooms if r.id not in heads and r.use not in rules.SP_AUX_NOT_NEEDED
+                   and r.poly.difference(c2).difference(cover).area > 3e5]
+            add("法規", "ヘッドのない室に補助散水栓が届くか（水平距離15m）", "届かない室: " + "・".join(map(str, bad)) if bad else "全部届く", NG if bad else OK)
+    # ---- 防火区画を通るダクト・管
+    if plan.fire_lines:
+        k = {}
+        for p in R.penetrations:
+            k[p.system] = k.get(p.system, 0) + 1
+        add("法規", "防火区画の貫通", "・".join(f"{rules.SYSTEMS[s][0]} {n}" for s, n in k.items()) + " か所（全部に処理・FDの印）" if k else "なし", OK)
+    # ---- 汚水と雨水の交差（平面の交点。高さは管底で確かめる）
+    D = [LineString([a, b]) for rt in R.routes.get("D", []) for a, b, lab in rt.segments]
+    RD = [LineString([a, b]) for rt in R.routes.get("RD", []) for a, b, lab in rt.segments]
+    if D and RD:
+        x = [p for d in D for r in RD for p in [d.intersection(r)] if not p.is_empty]
+        c = {(round(p.centroid.x / 1000), round(p.centroid.y / 1000)) for p in x}
+        add("自然法則", "汚水管と雨水管の平面での交差", f"{len(c)} か所。重力で流す管どうしなので管底の高さで上下を決める", ASK if c else OK)
+    # ---- 冷媒管の長さ
+    L = [(sum(math.dist(a, b) for a, b, _ in rt.segments) / 1000, rt) for rt in R.routes.get("R", [])]
+    if L:
+        m = max(L, key=lambda q: q[0])[0]
+        add("理論", "冷媒管の最長（分岐を含む平面の長さ）", f"{m:.0f}m", OK if m <= rules.REFRIGERANT_LEN_CHECK else ASK)
+    # ---- 論理: 室と機器の対応
+    miss = [d.room.name for d in designs if d.room.use in rules.HABITABLE and not d.indoor_units and d.cooling_kw]
+    if miss and R.routes.get("R"):
+        add("論理", "人がいる室で空調機のない室", "・".join(map(str, miss)), ASK)
+    miss = [r.name for r in plan.rooms if r.use == "toilet" and not any(f.kind in ("wc_tank", "wc_fv") for f in r.fixtures)]
+    if miss:
+        add("論理", "便器のない便所", "・".join(map(str, miss)), ASK)
+    noname = sum(1 for r in plan.rooms if not r.name)
+    add("論理", "室名の読めない室", f"{noname} 室" if noname else "なし", ASK if noname else OK)
+    R.checks = C
+    return C
+
+
+def table(R):
+    C = getattr(R, "checks", None)
+    if not C:
+        return []
+    return ["### 11. 自動の点検", "",
+            "作図のたびに同じ項目を数字で比べた結果です。ここにない項目は点検していません。", "",
+            "| 分類 | 項目 | 結果 | 判定 |", "|---|---|---|---|"] + [f"| {a} | {b} | {c} | {d} |" for a, b, c, d in C] + [""]

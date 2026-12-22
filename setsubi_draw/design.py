@@ -6,7 +6,7 @@ import re
 from dataclasses import dataclass, field
 
 from shapely.geometry import Point
-from shapely.ops import unary_union
+from shapely.ops import nearest_points, unary_union
 
 from .model import Plan, Room, Terminal
 from . import rules
@@ -144,6 +144,18 @@ def _fill_sp(room, r_mm, pts):
         g = max(rest.geoms, key=lambda g: g.area) if hasattr(rest, "geoms") else rest
         c = g.representative_point()
         pts.append((c.x, c.y))
+    # 壁際に残る細い帯も、0.3m2 以上なら警戒する（ヘッドは壁から 0.5m 離す。上熊本 倉庫の外壁際）
+    inner = room.poly.buffer(-500)
+    for _ in range(20):
+        rest = room.poly.difference(unary_union([Point(p).buffer(r_mm, 32) for p in pts]))
+        g = max(getattr(rest, "geoms", [rest]), key=lambda g: g.area)
+        if g.area < 3e5 or inner.is_empty:
+            break
+        c = g.centroid
+        q = c if inner.contains(c) else nearest_points(inner, c)[0]
+        if any(math.dist((q.x, q.y), p) < 500 for p in pts):
+            break
+        pts.append((q.x, q.y))
     return pts
 
 
@@ -229,7 +241,7 @@ def _sp_rect(room: Room, r_mm: float, pitch: float):
 def _snap_inside(room, pts, margin=300.0):
     """格子の外周で室の外（斜めの外壁の外など）に出たヘッドを、室内の壁から margin の位置へ寄せる
     （宮田 試行1: 斜めの外壁の外 0.2m にヘッドが出て、配管がつながらなかった）。"""
-    from shapely.ops import nearest_points
+
     inner = room.poly.buffer(-margin)
     if inner.is_empty:
         return pts
@@ -468,11 +480,11 @@ def design_rooms(plan: Plan, opt: Options):
         if vu and opt.ventilation:
             q = sum(v["m3h"] for v in vu)
             d.exhaust_m3h = q
-            d.exhaust_basis = "平面図に記載の機種: " + "・".join(f"{v['label']} {v['m3h']:.0f} m3/h" for v in vu)
+            d.exhaust_basis = ("設計側で足した換気扇（仮定）: " if all(v.get("assumed") for v in vu) else "平面図に記載の機種: ") + "・".join(f"{v['label']} {v['m3h']:.0f} m3/h" for v in vu)
             d.vent_units = vu
             if u == "shop":
                 d.warnings = [w for w in d.warnings if not w.startswith("売場に")]
-                d.warnings.append(f"売場は平面図の記載どおり壁付の有圧換気扇 {len(vu)} 台（計 {q:.0f} m3/h）で排気します"
+                d.warnings.append(("売場の給気と釣り合わせるため、壁付の" if all(v.get("assumed") for v in vu) else "売場は平面図の記載どおり壁付の") + f"有圧換気扇 {len(vu)} 台（計 {q:.0f} m3/h）で排気します"
                                   f"（この室の必要換気量 {d.vent_req_m3h:.0f} m3/h: {d.vent_basis}）。"
                                   + ("" if opt.owner == owner_std.TRIAL else "給気の取入口は図面に記載がないため作図していません。排気と同じ量の給気口・給気ファンが要ります。"))
             elif sa and u == "workroom" and "惣菜" in (room.name or ""):

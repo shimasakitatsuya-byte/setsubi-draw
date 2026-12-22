@@ -170,4 +170,19 @@ try:
 finally:
     jr_.read, jr_.entities_mm = _read, _ents
 assert n_ == [1, 0], n_
+# 売場の給気ファンと自動の点検: 釣り合わない・区画を通る・面積が合わないときに分かること（上熊本 試行2）
+F4_ = FloorInfo(name="1F", level=1, path="samples/sample_office.dxf",
+                room_polys=[{"name": "売場", "poly": [[0, 0], [60000, 0], [60000, 60000], [0, 60000]]},
+                            {"name": "倉庫", "poly": [[60000, 0], [70000, 0], [70000, 60000], [60000, 60000]]}],
+                fire_polylines=[[[60000, 0], [60000, 60000]]])
+k4_ = dict(fire_use="4", total_area=4200, owner_standard="trial", floors_above=1, floors=[F4_], area_check={"売場": 3600, "倉庫": 700},
+           supply_fans=[{"room": "売場", "x": 70000, "y": 30000, "to": [58000, 30000], "m3h": 22000, "label": "FS-1"}])
+def _chk(**k):
+    r_ = engine.run_building(BuildingConditions(**k4_, **k)).floors[0]
+    return r_, {b: d for a, b, c, d in r_.checks}
+r4_, c4_ = _chk()
+assert r4_.shop_oa_m3h == 22000 and any(p.system == "OA" for p in r4_.penetrations)
+assert c4_["給気と排気の釣り合い"] == "×" and c4_["売場 の面積"] == "○" and c4_["倉庫 の面積"] == "×"
+_, c5_ = _chk(vent_units=[{"room": "売場", "x": 0, "y": 5000 + 3000 * i, "m3h": 2700, "label": f"EF-{i}", "wall": True, "assumed": True} for i in range(9)])
+assert c5_["給気と排気の釣り合い"] == "○" and c5_["売場の外気（1人毎時30m³の指標）"] == "○"
 print("OK")
