@@ -414,6 +414,11 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
             if not inner.is_empty and not inner.contains(p):
                 p = nearest_points(inner, p)[0]
             gx, gy = p.x, p.y
+            # 図面の GT の位置（建物条件 gt_points。厨房図・配灯図の「GT」の位置）があればそこに置く（GR大野城: 惣菜作業室の西側）
+            _gp = [q for q in getattr(cond, "gt_points", None) or []
+                   if any(plan.rooms[x].poly.buffer(1500).contains(Point(q[0], q[1])) for x in grp)]
+            if _gp:
+                gx, gy = float(_gp[0][0]), float(_gp[0][1])
             dist = math.hypot(gx - last.x, gy - last.y)
             gname = "＋".join(dict.fromkeys(plan.rooms[x].name for x in grp))
             name = f"GT グリース阻集器（{gname}）"
@@ -659,6 +664,7 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
         R.warnings.append(f"冷媒: 既存の空調（天井カセット・屋外機）を再利用する改修のため、屋外機・冷媒配管は新設しません"
                           f"（室内機 {len(terms['R'])} 台は位置の目安。既存機の能力・台数・撤去（フサギ）は現地調査で確認）。")
         R.routes["R"] = []
+        R.existing_ac = True
         for d in R.designs:
             d.warnings = [("参考（既存空調を再利用するため新設しない）: " + w) if "空調は空冷パッケージ" in w else w
                           for w in d.warnings]

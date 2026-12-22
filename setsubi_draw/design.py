@@ -290,7 +290,8 @@ def design_rooms(plan: Plan, opt: Options):
             d.exhaust_basis = (f"フード {len(hs)} 台（" + "・".join(f"W{h['w']:.0f}×D{h['d']:.0f}" for h in hs)
                                + f"、計 {area:.2f}m2）× 面速 {rules.HOOD_FACE_V} m/s → {d.exhaust_m3h:.0f} m3/h（厨房図のフード寸法）")
             d.warnings.append(f"{room.name}は厨房図のフード {len(hs)} 台の寸法から排気 {d.exhaust_m3h:.0f} m3/h とし、"
-                              "給気は外気取入口（OAG・防虫網付）から自然給気としました。")
+                              f"給気は排気の{rules.KITCHEN_MAKEUP_RATIO:.0%}を給気ファンで機械給気し、室を負圧に保ちます"
+                              "（自然給気だけでは大風量を取り込めず扉が開きにくくなる。グロッサリア館の点検で決めた厨房の負圧）。")
         elif u == "kitchen":
             if opt.kitchen_fuel == "electric":
                 # 電気厨房: 燃焼器具がないので令20条の3（火気使用室）の対象外。居室の換気（令20条の2）とフードの捕集で決める
