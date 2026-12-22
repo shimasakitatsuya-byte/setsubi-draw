@@ -107,7 +107,8 @@ def compute(B) -> Takeoff:
                     sz, v = _size(lab)
                     bur = s == "D" and buried_floor
                     T.add(fl, s, "1 直管" if not is_duct else "1 ダクト", name + ("（埋設）" if bur else ""),
-                          _material(s, bur), sz, "m", L, v)
+                          "自由勾配側溝（開発図）" if "側溝" in lab else "コルゲート管（開発図）" if "コルゲート" in lab else _material(s, bur),
+                          sz, "m", L, v)
                     T.detail.append((fl, s, sz, round(a[0]), round(a[1]), round(b[0]), round(b[1]), round(L, 2),
                                      "埋設" if bur else ""))
                 for fname, sz, v in _fittings(rt.segments):
@@ -145,7 +146,8 @@ def compute(B) -> Takeoff:
                     # TRIAL標準: 作業室の流し台は建築工事（器具表に載らない）。接続だけを計上
                     T.add(fl, "CW", "3 器具・機器", "流し台接続（流し台は建築工事）", "", rm.name or "", "箇所", 1)
                     continue
-                T.add(fl, "CW" if f.kind != "sump" else "D", "3 器具・機器", nm, "", "", "組" if f.kind != "sump" else "箇所", 1)
+                pit = f.kind in ("sump", "floor_drain")
+                T.add(fl, "D" if pit else "CW", "3 器具・機器", nm, "", "", "箇所" if pit else "組", 1)
         # 局所給湯の電気温水器（各室1台で計上。台数・容量は平面詳細図の補強記載・厨房機器表で確認）
         for nm in getattr(r, "local_heaters", None) or []:
             T.add(fl, "CW", "3 器具・機器", "電気温水器（貯湯式 14L・局所給湯）接続" if trial else "電気温水器（貯湯式・局所給湯）接続",

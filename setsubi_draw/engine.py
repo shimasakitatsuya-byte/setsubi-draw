@@ -292,6 +292,7 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
             return f"SE {math.ceil(a * 1e6 / rules.DUCT_MAX_H / 50) * 50}x{rules.DUCT_MAX_H}"
         R.routes["SE"] = [Route("SE", src, terms["SE"], router.segments(grid, parent, se_label))]
 
+    moved = []
     for sysk in ("EA", "OA"):
         by_room = defaultdict(list)
         for t in terms[sysk]:
@@ -303,6 +304,13 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
             jobs += [(rid, [t for t in own if t.outlet == o], Point(o)) for o in dict.fromkeys(t.outlet for t in own)] + ([(rid, rest, plan.rooms[rid].poly.centroid)] if rest else [])
         for rid, ts, to in jobs:
             p = plan.outline.exterior.interpolate(plan.outline.exterior.project(to))
+            if sysk == "OA":
+                q, ok = _clear_point(plan, p, _outlets(R, designs))
+                if not ok:
+                    R.warnings.append(f"[{plan.rooms[rid].name}] 外気の取入口を排気口から{rules.AIR_INTAKE_CLEAR / 1000:.0f}m以上離せません。高さか向きを変えてください。")
+                elif q.distance(p) > 200:
+                    moved.append(plan.rooms[rid].name)
+                p = q
             parent, cells = tree(sysk, (p.x, p.y), ts, root_is_outside=True)
             load = router.accumulate(parent, cells, ts)
             total = sum(t.load for t in ts)
@@ -310,6 +318,9 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
                                  f"{s} {sizing.duct_size(load.get(c, 0), load.get(c, 0) >= total * 0.99)}")
             R.routes.setdefault(sysk, []).append(Route(sysk, (p.x, p.y), ts, rt))
 
+    if moved:
+        R.warnings.append(f"外気の取入口は排気口から水平に{rules.AIR_INTAKE_CLEAR / 1000:.0f}m以上離れた外壁へ移しました（排気の吸い戻しを防ぐ）: "
+                          + "・".join(dict.fromkeys(moved)) + "。")
     for d in designs:
         for v in getattr(d, "vent_units", None) or []:
             if v.get("wall"):
@@ -695,7 +706,17 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
         elif sysk in ("SP", "FH") and pump_room is not None:
             # 消火ポンプ室（消火水槽・加圧送水装置）がある場合はそこを起点にする
             c = pump_room.poly.representative_point()
-            _route_pipe(sysk, (c.x, c.y), ts, False, "消火ポンプ（" + pump_room.name + "）")
+            # 流水検知装置1個の警戒区域は3,000m2以下。超えるときは防火区画ごとに系統を分ける
+            sp_a = sum(plan.rooms[i].area_m2 for i in {t.room_id for t in ts} if i >= 0)
+            parts = _by_compartment(plan, ts) if sysk == "SP" and sp_a > rules.SP_ZONE_MAX else [ts]
+            for k, g in enumerate(parts):
+                _route_pipe(sysk, (c.x, c.y), g, False, "消火ポンプ（" + pump_room.name + "）" if k == 0 else f"SP 流水検知装置（{len(parts)}系統）")
+            if len(parts) > 1:
+                za = [sum(plan.rooms[i].area_m2 for i in {t.room_id for t in g} if i >= 0) for g in parts]
+                R.warnings.append(f"SP は流水検知装置を {len(parts)} 個とし、防火区画ごとに系統を分けました（"
+                                  + "・".join(f"{a:,.0f}m2" for a in za) + f"。1個の警戒区域は {rules.SP_ZONE_MAX:,}m2 以下）。各系統の最も遠い枝管の先に末端試験弁を設けます。")
+            elif sysk == "SP" and sp_a > rules.SP_ZONE_MAX:
+                R.warnings.append(f"SP の警戒区域が {sp_a:,.0f}m2 で {rules.SP_ZONE_MAX:,}m2 を超えます。流水検知装置を増やして系統を分けてください。")
             R.warnings.append(f"{sysk} は{pump_room.name}（消火水槽・加圧送水装置）を起点としました。")
             continue
         elif (sysk in ("V", "DR") and cond.floors_above == 1 and cond.floors_below == 0
@@ -703,7 +724,11 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
             # 平屋でPSがない: 1本の立管へ集めず、防火区画・外壁の面ごとに最寄りの外壁から外へ出す
             gs = _by_wall(plan, ts, 8000 if sysk == "V" else 16000)
             for g in gs:
-                _route_pipe(sysk, _outfall(plan, g), g, False,
+                src = _outfall(plan, g)
+                if sysk == "V":       # 通気口（下水のにおい）は外気の取入口から離す
+                    q, _ = _clear_point(plan, Point(src), [rt.source for rt in R.routes.get("OA", [])])
+                    src = (q.x, q.y)
+                _route_pipe(sysk, src, g, False,
                             "V 通気口（外壁・ベントキャップ）" if sysk == "V" else "DR ドレン放流（外壁・雨水桝へ）")
             R.warnings.append(f"通気は {len(gs)} 系統に分け、最寄りの外壁の通気口で外へ出しました（窓・給気口の上端から600mm以上高くするか、"
                               "水平に3m以上離す）。" if sysk == "V" else
@@ -853,6 +878,17 @@ def _given_items(R, cond):
         R.routes.setdefault(g["sys"], []).append(Route(g["sys"], q[0], [], [(a, b, g["label"]) for a, b in zip(q[:-1], q[1:])]))
     for x, y, lab in pts:
         R.sources.setdefault((round(x), round(y)), []).append(lab)
+    eh = [(x, y, l) for x, y, l in pts if l.startswith("EH ")]
+    if eh:        # 図面に湯沸器の位置があれば、台数は図面に合わせる（室ごとの推定を使わない）
+        room = lambda x, y: next((r.name for r in R.plan.rooms if r.poly.buffer(200).contains(Point(x, y))), "")
+        R.local_heaters = [room(x, y) for x, y, l in eh if "瞬間" not in l]
+        old = dict(getattr(R, "local_instant", None) or [])
+        R.local_instant = [(room(x, y), old.get(room(x, y), "電気瞬間湯沸器（容量は機器表で確認）")) for x, y, l in eh if "瞬間" in l]
+    trunk = max([int(m) for rt in R.routes.get("D", []) for _, _, l in rt.segments for m in re.findall(r"D (\d+)A", l)] or [0])
+    thin = [int(m) for g in pipes if g["sys"] == "D" and "取付管" in g["label"] for m in re.findall(r"φ(\d+)", g["label"])]
+    if thin and min(thin) < trunk:
+        R.warnings.append(f"図面の取付管 φ{min(thin)} が、上流の屋外汚水主管 {trunk}A より細くなっています。排水管は下流へ向かって細くできないため、"
+                          f"取付管を {trunk}A 以上にするか、負荷を確かめて主管を細くするか、下水道の管理者と決めてください。")
     if pipes or pts:
         R.warnings.append(f"図面に書かれた配管 {len(pipes)} 本・機器 {len(pts)} か所は、位置と管径を図面から写しました"
                           + (f"（{cond.given_note}）" if getattr(cond, "given_note", "") else "") + "。管径の計算はしていません。")
@@ -1473,6 +1509,27 @@ def _downspouts(cond, plan):
         return pts if len(pts) >= 4 else None
     except Exception:
         return None
+
+
+def _outlets(R, designs):
+    """外へ空気を出す位置（排気ダクトの吐出口・壁付換気扇・図面の指定の EA）。"""
+    return ([rt.source for rt in R.routes.get("EA", [])]
+            + [(v["x"], v["y"]) for d in designs for v in getattr(d, "vent_units", None) or [] if v.get("wall")])
+
+
+def _clear_point(plan, p, avoid):
+    """外壁上で、avoid のどの点からも AIR_INTAKE_CLEAR 以上離れた、p に最も近い点。15m以内になければ (p, False)。"""
+    ok = lambda q: all(math.dist((q.x, q.y), a) >= rules.AIR_INTAKE_CLEAR for a in avoid)
+    if ok(p):
+        return p, True
+    ext = plan.outline.exterior
+    s0 = ext.project(p)
+    for k in range(1, 61):
+        for s in (s0 + k * 250, s0 - k * 250):
+            q = ext.interpolate(s % ext.length)
+            if ok(q):
+                return q, True
+    return p, False
 
 
 def _by_wall(plan, ts, gap):

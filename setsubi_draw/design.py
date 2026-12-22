@@ -482,6 +482,13 @@ def design_rooms(plan: Plan, opt: Options):
                 d.warnings.append(f"平面図の換気扇の合計 {q:.0f} m3/h が必要換気量 {d.vent_req_m3h:.0f} m3/h より少ない（{d.vent_basis}）。")
         if not opt.ventilation:
             d.vent_req_m3h = d.exhaust_m3h = sa = 0
+        if "喫煙" in (room.name or "") and opt.ventilation and d.exhaust_m3h:
+            # 喫煙室は出入口から室内へ 0.2m/s 以上の気流が要る（健康増進法）。給気口は設けず、出入口から吸い込む
+            sa = 0
+            need = rules.SMOKING_DOOR_M2 * rules.SMOKING_DOOR_V * 3600
+            d.warnings.append(f"喫煙室は出入口で室内へ向かう気流 0.2m/s 以上が要ります。開口を {rules.SMOKING_DOOR_M2:.1f}m2（幅0.8×高さ2.0m、仮定）とすると "
+                              f"{need:.0f} m3/h で、排気 {d.exhaust_m3h:.0f} m3/h は" + ("足りません（開口を "
+                              f"{d.exhaust_m3h / 3600 / rules.SMOKING_DOOR_V:.1f}m2 以下に絞るか、風量を上げる）。" if d.exhaust_m3h < need else "足ります。"))
         if sa:
             n_g = max(1, math.ceil(sa / (rules.MAKEUP_TERMINAL_MAX_M3H if sa > 3000 and u == "workroom" else rules.TERMINAL_MAX_M3H)))
             for (x, y) in _grid_points(room, n_g, 300):
