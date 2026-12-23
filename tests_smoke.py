@@ -547,7 +547,7 @@ assert len(u15_) == 12 and all(a_["x"] > 0 for a_ in u15_) and "12 組" in w15_
 assert len(os_.shop_ac_count(un15_(16), sh15_(2912.17), False, True)[0]) == 16 and len(os_.shop_ac_count(un15_(9), sh15_(4923), True, True)[0]) == 9
 assert os_.shop_ac_count(un15_(17), sh15_(3775), True, False) == (un15_(17), "")          # 寒冷地は触らない
 assert [os_.ac_kw(n_, a_, warm=True) for n_, a_ in (("精肉作業室", 51.45), ("惣菜作業室", 56.38), ("事務室", 34.8), ("事務室", 24.7), ("鮮魚作業室", 50.95), ("精肉作業室", 66.4), ("テナント事務室", 7.8))] \
-    == [12.5, 12.5, 14.0, 7.1, 12.5, 14.0, 3.6]
+    == [12.5, 14.0, 7.1, 7.1, 12.5, 14.0, 3.6]
 assert os_.ac_kw("惣菜作業室", 56.38) == 14.0 and math.ceil(os_.SEPTIC_N_HIGH * 5430.58) >= 565 and os_.work_ceiling_ea(True) == 2080 and os_.work_ceiling_ea(False) == 1920
 assert os_.ach_m3h("客用トイレ(女)", 17.1, 2.5, warm=True) == (430, 10)
 warm_ = BuildingConditions(fire_use="4", total_area=5598, owner_standard="trial")
@@ -647,4 +647,38 @@ try:
     raise SystemExit("grid_lines の検査が効いていない")
 except ValueError:
     pass
+# 関片倉の答え合わせ: 便房160、補助散水栓は売場以外の全体を包む、パスは通路を先に選び休憩室に喫煙室の分を足す
+rs15_ = [Room(id=0, poly=box(0, 0, 40000, 60000), name="店舗(1)", use="shop"), Room(id=1, poly=box(-4000, 0, 0, 40000), name="通路", use="corridor"),
+         Room(id=2, poly=box(-14000, 0, -4000, 20000), name="惣菜作業室", use="workroom"), Room(id=3, poly=box(-14000, 20000, -4000, 45000), name="精肉冷蔵庫", use="storage"),
+         Room(id=4, poly=box(-30000, 45000, 0, 60000), name="倉庫", use="storage"), Room(id=5, poly=box(0, -3000, 2500, -504), name="福祉型便房", use="toilet"),
+         Room(id=6, poly=box(-14000, -8000, -4000, 0), name="段ボール置場", use="storage"), Room(id=7, poly=box(-4000, -6000, 0, 0), name="休憩室", use="rest"),
+         Room(id=8, poly=box(-4000, -8000, 0, -6000), name="喫煙室", use="rest")]
+pl15_ = Plan(rooms=rs15_, walls=[], texts=[], fixtures=[], outline=uu_([r_.poly for r_ in rs15_]))
+kw15_ = dict(sprinkler=True, sp_aux=True, owner="trial", store_inlets=True, hydrant=False, smoke=False, air_conditioning=False)
+n15_ = {}
+for wm_, pts_ in ((True, []), (False, []), (True, [[-3700, 2000]]), (True, [[-3700, 2000], [-3700, 30000], [-15000, 45300]])):
+    ds15_, tm15_ = design.design_rooms(pl15_, design.Options(warm=wm_, aux_points=pts_, **kw15_))
+    n15_[wm_, len(pts_)] = [t_ for t_ in tm15_["SP"] if t_.label == "補助散水栓"]
+ax15_ = n15_[True, 0]
+back15_ = uu_([r_.poly for r_ in rs15_ if r_.use != "shop"])
+assert back15_.difference(uu_([Point(t_.x, t_.y).buffer(15000, 64) for t_ in ax15_])).area < 1e7 and all(rs15_[t_.room_id].name not in ("精肉冷蔵庫", "福祉型便房") for t_ in ax15_)
+assert len(ax15_) > len(n15_[False, 0]) and len(n15_[True, 1]) > 1 and len(n15_[True, 3]) == 3, {k: len(v) for k, v in n15_.items()}
+ds15_, _ = design.design_rooms(pl15_, design.Options(warm=True, **kw15_))
+assert ds15_[5].exhaust_m3h == 160 and ds15_[8].exhaust_m3h == 800, (ds15_[5].exhaust_m3h, ds15_[8].exhaust_m3h)
+q15_ = ds15_[7].pass_m3h
+R15_ = Ns_(routes={}, warnings=[], sources={})
+sa12_.place(R15_, pl15_, ds15_, store_inlets=[[-20000, 60000, 4000]], warm=True, cond=c13_)
+ps15_ = [n_ for v_ in R15_.sources.values() for n_ in v_ if n_.startswith("パス")]
+assert any(f" {q15_ + 800:.0f}m3/h" in n_ for n_ in ps15_) and all("段ボール" not in n_ for n_ in ps15_), ps15_
+#   汚水の中継ポンプ槽: 公共桝が浅くて届かない TRIAL の店は、1台に集めて圧送する。深さが十分なら自然流下のまま
+for dep_, rel_, trial_, want_ in ((0.9, None, True, 1), (0.9, None, False, 0), (3.5, None, True, 0), (0.0, (-10000, 20000), True, 1)):
+    pl15_.site = dict({"sewer": (45000, -12000)}, **({"sewer_relay": rel_} if rel_ else {}))
+    pl15_.single_relay = trial_
+    R15_ = Ns_(warnings=[], sources={}, routes={})
+    od14_.drain(R15_, pl15_, [((-14000, 10000), 60), ((-30000, 50000), 40), ((20000, 60000), 30)], sewer_depth=dep_ or None, start_depth=0.5)
+    pu15_ = [k for k, v in R15_.sources.items() if any("中継ポンプ槽（屋外" in n_ for n_ in v)]
+    assert len(pu15_) == want_, (dep_, rel_, trial_, pu15_)
+    if want_:
+        sg15_ = [s_ for rt_ in R15_.routes["D"] for s_ in rt_.segments]
+        assert any("圧送" in s_[2] and math.dist(s_[1], (45000, -12000)) < 1 for s_ in sg15_) and not any("接続" in s_[2] for s_ in sg15_) and not hasattr(R15_, "sewer_arrival")
 print("OK")

@@ -235,11 +235,12 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
             if k != "meter_via":                 # 引込み管の経路の点の列は位置ではない
                 plan.site[k] = tuple(v)
         finish_notes.append("放流先・引込み位置を建物条件の指定で設定: " + "・".join(
-            {"sewer": "浄化槽" if getattr(cond, "septic", False) else "公設汚水桝", "meter": "量水器", "rain": "雨水の放流先", "main": "給水本管", "meter_via": "給水引込みの経路", "sewer_via": "公共桝までの汚水管の経路"}.get(k, k) for k in sp_))
+            {"sewer": "浄化槽" if getattr(cond, "septic", False) else "公設汚水桝", "meter": "量水器", "rain": "雨水の放流先", "main": "給水本管", "meter_via": "給水引込みの経路", "sewer_via": "公共桝までの汚水管の経路", "sewer_relay": "汚水の中継ポンプ槽"}.get(k, k) for k in sp_))
     plan.site_boundary = getattr(cond, "site_boundary", None) or []
     plan.sewer_offset, plan.rain_offset = getattr(cond, "sewer_offset", 0), getattr(cond, "rain_offset", 0)
     plan.shop_ceiling_h = getattr(cond, "shop_ceiling_h", 0)
     plan.septic = bool(getattr(cond, "septic", False))
+    plan.single_relay = owner_std.is_trial(cond)
     floor_area = sum(r.area_m2 for r in plan.rooms)
     if not cond.total_area:
         cond.total_area = floor_area * max(1, cond.total_floors)

@@ -438,9 +438,12 @@ def design_rooms(plan: Plan, opt: Options):
                                    f"1人30m3 なら同時に {rate[0] // 30} 人まで。これより多く使う室は増やす）")
                 sa = rate[0]
             elif ach:
-                d.exhaust_m3h = max(ach[0], d.exhaust_m3h if u in rules.HABITABLE else 0)
+                low = owner_std.BARRIER_FREE_MIN_WARM if opt.warm and any(k in nm_ for k in ("便房", "福祉")) else 0
+                d.exhaust_m3h = max(ach[0], low, d.exhaust_m3h if u in rules.HABITABLE else 0)
                 d.exhaust_basis = (f"TRIAL標準: 天井換気扇 {ach[1]}回/h × {A:.1f}m2 × {room.ceiling_h or owner_std.VENT_CH}m = {ach[0]} m3/h"
                                    "（" + ("小型店の今宿" if opt.small and "客用" in nm_ else "名古屋秋葉・天理嘉幡" if opt.warm and "客用" in nm_ else "名古屋秋葉・上熊本・おいらせ・花巻") + "の機器表から逆算した回数）")
+                if low > ach[0]:
+                    d.exhaust_basis += f" → 便房の下限 {low} m3/h（天理嘉幡・関片倉の機器表）"
             elif u == "workroom" and not any(k in nm_ for k in ("惣菜", "検収")) and not (nm_ and "寿司" in nm_ and opt.sushi_hood_m3h) \
                     and math.ceil(owner_std.VENT_ACH_WORK * A * h / 10) * 10 > d.exhaust_m3h:
                 d.exhaust_m3h = math.ceil(owner_std.VENT_ACH_WORK * A * h / 10) * 10
@@ -633,7 +636,8 @@ def design_rooms(plan: Plan, opt: Options):
             t_kw = owner_std.ac_kw(room.name, A, opt.small, opt.warm) if opt.owner == owner_std.TRIAL and not is_store else None
             if t_kw:
                 n, unit = 1, t_kw
-                d.warnings.append(f"空調の能力 {t_kw:g}kW は、TRIALの過去の機器表の能力÷面積から決めた目安です（負荷計算ではありません）。")
+                d.warnings.append(f"空調の能力 {t_kw:g}kW は、TRIALの過去の機器表の能力÷面積から決めた目安です（負荷計算ではありません）。"
+                                  + (f"事務室に氷蓄熱マルチを使う店は {owner_std.AC_OFFICE_ICE:g}kW でした（富田林・天理嘉幡）。" if opt.warm and t_kw == owner_std.AC_OFFICE_WARM and "事務" in (room.name or "") else ""))
             au = [a for a in opt.ac_units if a["room"] == room.name]
             if opt.ac_units and not au:
                 d.warnings = [w for w in d.warnings if not w.startswith("売場の空調は空冷パッケージ")]
@@ -839,8 +843,16 @@ def design_rooms(plan: Plan, opt: Options):
     if opt.sprinkler and opt.sp_aux:
         covered = {t.room_id for t in terms["SP"]}
         area = [rm for rm in plan.rooms if rm.id not in covered and rm.use not in rules.SP_AUX_NOT_NEEDED]
+        spots = None
+        if opt.warm and len(opt.aux_points) < AUX_DRAWN_ALL:
+            # TRIAL の温暖地の大きい店: 答えの円は、ヘッドの有無に関係なく売場以外（倉庫・通路・作業室・便所・風除室）の全体を包む。
+            #   関片倉 答え6・この決め方6（ヘッドのない室だけだと3）、富田林 6・7、天理嘉幡 5・6
+            back = [rm for rm in plan.rooms if rm.use != "shop" and rm.use not in rules.SP_AUX_NOT_NEEDED]
+            area = area + [rm for rm in back if rm not in area]
+            # 箱は壁に付くので、便所・冷蔵庫・冷凍庫・物入れの中は避ける
+            spots = [rm for rm in back if rm.use in ("corridor", "storage", "workroom") and not any(k in (rm.name or "") for k in AUX_NOT_IN)]
         if area:
-            aux = [(t.x, t.y, t.room_id) for t in _place_hydrants(plan, rules.SP_AUX_RADIUS * 1000, area=area, fixed=opt.aux_points)]
+            aux = [(t.x, t.y, t.room_id) for t in _place_hydrants(plan, rules.SP_AUX_RADIUS * 1000, area=area, fixed=opt.aux_points, spots=spots)]
         else:                              # 全室にヘッドがあっても、図面に描かれた補助散水栓は残す（苫小牧錦岡 A-10）
             aux = [(x, y, min(plan.rooms, key=lambda r: r.poly.distance(Point(x, y))).id) for x, y in opt.aux_points]
         for x, y, rid in aux:
@@ -936,8 +948,15 @@ def _fill_sp_gaps(plan, designs, terms, drawn=False):
             d.warnings.append(f"法令順守版: {'意匠図のヘッド' if drawn else '柱の通り芯に合わせた並べ方'}では散水が届かない所があるため、ヘッドを {n} 個足しました（消防法施行令12条2項2号・施行規則13条の2の水平距離）。")
 
 
-def _place_hydrants(plan: Plan, r_mm: float, area=None, fixed=()):
-    """廊下等の共用部の壁際に、階の全域（area指定時はその室群）を半径rで包含するよう貪欲法で配置する。"""
+# 補助散水栓: 意匠図にこの数以上描かれていれば、全部描かれている図と見て増やさない（富田林・天理嘉幡は6か所、関片倉は1か所だけ描かれていた）
+AUX_DRAWN_ALL = 3
+AUX_NOT_IN = ("冷蔵", "冷凍", "掃除", "金庫", "保管庫", "ポンプ室", "生ごみ", "生ゴミ", "ゴミ")
+
+
+def _place_hydrants(plan: Plan, r_mm: float, area=None, fixed=(), spots=None):
+    """廊下等の共用部の壁際に、階の全域（area指定時はその室群）を半径rで包含するよう貪欲法で配置する。
+
+    spots を渡すと、まずその室の壁際だけから選び、届かない所が残ったときに全部の候補から足す。"""
     floor = unary_union([rm.poly for rm in (area or plan.rooms)])
     cands = []
     for rm in plan.rooms:
@@ -969,6 +988,7 @@ def _place_hydrants(plan: Plan, r_mm: float, area=None, fixed=()):
     cen = floor.centroid   # 被覆数が同じなら階の中心に近い（共用部中央の）位置を優先
     dc = np.hypot(C[:, 0] - cen.x, C[:, 1] - cen.y)
     chosen = []
+    ok = None if spots is None else np.isin([rid for _, rid in cands], [rm.id for rm in spots])
     for x, y in fixed or ():       # 図面に位置のあるものを先に置く
         p = Point(x, y)
         chosen.append((p, min(plan.rooms, key=lambda r: r.poly.distance(p)).id))
@@ -979,6 +999,8 @@ def _place_hydrants(plan: Plan, r_mm: float, area=None, fixed=()):
         cnt = D.sum(axis=1)
         if cnt.max() == 0:
             break
+        if ok is not None and (cnt * ok).max() > 0:
+            cnt = cnt * ok
         i = int(np.lexsort((dc, -cnt))[0])
         chosen.append(cands[i])
         S = S[~D[i]]
