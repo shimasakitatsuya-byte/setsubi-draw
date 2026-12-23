@@ -59,7 +59,8 @@ class Options:
                    kitchen_fuel=(getattr(c, "kitchen_fuel", "gas") or "gas").lower(),
                    vent_units=list(getattr(c, "vent_units", None) or []), ac_units=list(getattr(c, "ac_units", None) or []),
                    aux_points=list(getattr(c, "aux_points", None) or []),
-                   store_transfer=getattr(c, "store_transfer", True),
+                   store_transfer=c.store_transfer if getattr(c, "store_transfer", None) is not None else
+                   not (getattr(c, "cold_region", False) and any(v.get("wall") for v in getattr(c, "vent_units", None) or [])),
                    store_rules=(getattr(c, "owner_standard", "") or "").lower() == "trial" or c.fire_use == "4")
 
 
@@ -398,14 +399,29 @@ def design_rooms(plan: Plan, opt: Options):
             nm_ = room.name or ""
             hit = next((v for v in owner_std.VENT if v[0] in nm_), None)
             ach = owner_std.ach_m3h(nm_, A, room.ceiling_h)
-            if ach:
+            rate = owner_std.rate_m3h(nm_, A) if u in rules.HABITABLE else None
+            if any(k in nm_ for k in owner_std.VENT_NONE):
+                d.exhaust_m3h, trial_sa, d.vent_req_m3h = 0, 0, 0
+                d.persons = 0
+                d.exhaust_basis = "TRIAL標準: 専用の換気扇を置かない（おいらせ・花巻の機器表になし。通路・倉庫との開口か扉のガラリ〔建築工事〕による）"
+            elif rate:
+                # 休憩室・事務室: 計算の人数の目安（3〜5m2/人）ではなく、2店の機器表に共通の床面積あたりの風量で決める
+                N_ = owner_std.VENT_RATE_N
+                d.exhaust_m3h, d.persons = rate[0], A / N_
+                d.vent_req_m3h = math.ceil(rules.VENT_PER_PERSON * A / N_ / 10) * 10
+                d.vent_basis = (f"厚労省の指標 1人毎時30m3: 30×{A:.1f}/{N_:g} → {d.vent_req_m3h:.0f} m3/h（令20条の2 は 20×{A:.1f}/{N_:g}"
+                                f"={20 * A / N_:.0f}。{N_:g}m2/人は同条の人数の下限）")
+                d.exhaust_basis = (f"TRIAL標準: 天井換気扇（24時間換気） {rate[1]:g}m3/h・m2 × {A:.1f}m2 = {rate[0]} m3/h（おいらせ・花巻の機器表。"
+                                   f"1人30m3 なら同時に {rate[0] // 30} 人まで。これより多く使う室は増やす）")
+                sa = rate[0]
+            elif ach:
                 d.exhaust_m3h = max(ach[0], d.exhaust_m3h if u in rules.HABITABLE else 0)
                 d.exhaust_basis = (f"TRIAL標準: 天井換気扇 {ach[1]}回/h × {A:.1f}m2 × {room.ceiling_h or owner_std.VENT_CH}m = {ach[0]} m3/h"
-                                   "（名古屋秋葉・上熊本・おいらせの機器表から逆算した回数）")
+                                   "（名古屋秋葉・上熊本・おいらせ・花巻の機器表から逆算した回数）")
             elif u == "workroom" and not any(k in nm_ for k in ("惣菜", "検収")) and not (nm_ and "寿司" in nm_ and opt.sushi_hood_m3h) \
                     and math.ceil(owner_std.VENT_ACH_WORK * A * h / 10) * 10 > d.exhaust_m3h:
                 d.exhaust_m3h = math.ceil(owner_std.VENT_ACH_WORK * A * h / 10) * 10
-                d.exhaust_basis = f"TRIAL標準: 作業室の一般換気 {owner_std.VENT_ACH_WORK}回/h × {A:.1f}m2 × {h}m = {d.exhaust_m3h:.0f} m3/h（おいらせ 機械-12）"
+                d.exhaust_basis = f"TRIAL標準: 作業室の一般換気 {owner_std.VENT_ACH_WORK}回/h × {A:.1f}m2 × {h}m = {d.exhaust_m3h:.0f} m3/h（おいらせ 機械-12・花巻 機械-13）"
             elif hit:
                 d.exhaust_m3h = max(hit[1], d.exhaust_m3h if u in rules.HABITABLE else 0)
                 if d.exhaust_m3h > hit[1]:
@@ -423,7 +439,7 @@ def design_rooms(plan: Plan, opt: Options):
                 trial_sa = math.ceil(hood * owner_std.SOZAI_MAKEUP_RATIO / 10) * 10
             elif u == "storage" and A >= 100 and not opt.store_transfer:
                 d.exhaust_m3h, trial_sa = 0, 0
-                d.exhaust_basis = "倉庫に専用の換気扇を設けない（建物条件 store_transfer=false。おいらせ 機械-13）"
+                d.exhaust_basis = "倉庫に専用の換気扇を設けない（建物条件 store_transfer。寒冷地で売場に排気扇がある店の標準。おいらせ 機械-13・花巻 機械-15）"
             elif u == "storage" and A >= 100 and any(v.get("wall") and rooms_use.get(v["room"]) == "shop" for v in opt.vent_units):
                 n_t = max(1, round(A / owner_std.STORE_TRANSFER_AREA))
                 d.exhaust_m3h = owner_std.STORE_TRANSFER_EA

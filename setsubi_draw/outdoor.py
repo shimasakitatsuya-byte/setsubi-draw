@@ -391,6 +391,65 @@ def drain(R, plan, outlets, grease=None, label="汚水・雑排水", sewer_depth
     R.pumps = getattr(R, "pumps", []) + pumps
 
 
+def drain_pits(R, pits, sewer, outlets, main=0, sewer_depth=None, frost_depth=0.0):
+    """配置図・屋外排水図の汚水桝のつながり（建物条件 sewer_pits）のとおりに屋外の汚水管を引く（花巻 A-09 の桝1〜27）。
+
+    出口はいちばん近い桝へつなぐ。上流から負荷と管底の深さを積み上げ、公設桝の管底と比べる。地面は水平とみなす。"""
+    P = {p["no"]: tuple(map(float, p["xy"])) for p in pits}
+    to = {p["no"]: p["to"] for p in pits}
+    for n, t in to.items():
+        seen, k = set(), n
+        while k != "sewer":
+            if k in seen or k not in to:
+                raise ValueError(f"sewer_pits の桝{n} が公設桝までつながっていません（桝{k}）")
+            seen.add(k)
+            k = to[k]
+    S = rules.OUT_SLOPE
+    start = max(rules.PIT_START_DEPTH, (frost_depth or 0) + 0.15)
+    load, dep, segs, far = dict.fromkeys(P, 0.0), dict.fromkeys(P, start), [], 0.0
+    for xy, w in outlets:
+        n = min(P, key=lambda k: math.dist(P[k], xy))
+        size, slope = sizing.drain_size(w, 75)
+        segs.append((tuple(xy), P[n], f"D {size}A {slope}"))
+        load[n] += w
+        dep[n] = max(dep[n], start + S * math.dist(P[n], xy) / 1000)
+        far = max(far, math.dist(P[n], xy) / 1000)
+    order, left = [], set(P)
+    while left:                       # 上流に残りの桝がないものから順に流す
+        up = {to[k] for k in left}
+        now = sorted(left - up)
+        order += now
+        left -= set(now)
+    need, over = 0.0, []
+    for n in order:
+        t = to[n]
+        q = tuple(map(float, sewer)) if t == "sewer" else P[t]
+        size, _ = sizing.drain_size(load[n], main or rules.PERIM_MIN)
+        if main and size > main:
+            over.append((n, size))
+        d = dep[n] + S * math.dist(P[n], q) / 1000
+        segs.append((P[n], q, f"D {size}A 1/{round(1 / S)}"))
+        if t == "sewer":
+            need = max(need, d)
+        else:
+            load[t] += load[n]
+            dep[t] = max(dep[t], d)
+        R.sources.setdefault((round(P[n][0]), round(P[n][1])), []).append("屋外桝")
+    R.sources.setdefault(tuple(round(v) for v in sewer), []).append("公設汚水桝（配置図）")
+    R.routes.setdefault("D", []).append(Route("D", tuple(sewer), [], segs))
+    R.pit_table = [(n, to[n], round(load[n], 1), round(dep[n], 2)) for n in sorted(P)]
+    gap = max((math.dist(P[n], sewer if to[n] == "sewer" else P[to[n]]) / 1000 for n in P), default=0.0)
+    R.warnings.append(f"屋外の汚水管は、図面の汚水桝 {len(P)} か所のつながりのとおりに引きました（合計 {sum(w for _, w in outlets):.0f} DFU、"
+                      f"建物の出口 {len(outlets)} か所は最寄りの桝へ、最長 {far:.1f}m。桝の間隔は最大 {gap:.1f}m）。")
+    if sewer_depth:
+        R.warnings.append(f"管底の深さの照合: 起点 {start:.2f}m＋勾配 {S * 100:g}/100 で、公設汚水桝に入る管底は GL-{need:.2f}m です。"
+                          + (f"公設桝の管底 GL-{sewer_depth:.2f}m より浅いので、自然流下で届きます。" if need <= sewer_depth else
+                             f"公設桝の管底 GL-{sewer_depth:.2f}m より {need - sewer_depth:.2f}m 深く、このままでは自然流下で届きません（要確認）。"))
+    if over:
+        R.warnings.append(f"図面の汚水主管 {main}A では、桝" + "・".join(str(n) for n, _ in over) + f" の下流で計算上の口径（最大 {max(s for _, s in over)}A）より"
+                          "細くなります。作図は計算した口径としました。設計者に確認してください（要確認）。")
+
+
 def rain_size(area):
     """雨水横管の管径 [A]: 受け持つ屋根面積 [m2] から（勾配 rules.RAIN_SLOPE、降雨強度 rules.RAIN_INTENSITY）。"""
     kk = (rules.RAIN_SLOPE / 0.01) ** 0.5      # 表は勾配 1/100 の値。満流流量は √勾配 に比例（マニング式）
@@ -522,7 +581,7 @@ def rain(R, plan, downspouts=None, roof_area=None, outfall=None, septic=False, h
                       "（放流先・降雨強度は所管の下水道・道路管理者で確認）。")
 
 
-def water_entry(R, plan, meter_xy, entry_xy, cold=False, frost_depth=0.0, label="量水器（配置図）", via=()):
+def water_entry(R, plan, meter_xy, entry_xy, cold=False, frost_depth=0.0, label="量水器（配置図）", via=(), depth=0.0):
     """給水引込み: 量水器から建物外周を地中で回し、器具群に近い引込み位置（entry_xy, 外壁上）まで。
 
     via は量水器から建物の近くまでの経路の点（建物条件 site_points.meter_via）。桝・浸透施設を避けて通すときに使う。"""
@@ -531,7 +590,7 @@ def water_entry(R, plan, meter_xy, entry_xy, cold=False, frost_depth=0.0, label=
     sm, se = rg.proj(head[-1]), rg.proj(entry_xy)
     fwd, d = rg.fwd(sm, se)
     pts = head + rg.arc_pts(sm, se, fwd) + [tuple(entry_xy)]
-    lab = f"CW 50A 埋設 GL-{frost_depth + 0.1:.1f}m以深" if frost_depth else "CW 50A 埋設"
+    lab = f"CW 50A 埋設 GL-{depth:g}m" if depth else f"CW 50A 埋設 GL-{frost_depth + 0.1:.1f}m以深" if frost_depth else "CW 50A 埋設"
     segs = [(p, q, lab) for p, q in zip(pts[:-1], pts[1:]) if math.dist(p, q) > 1]
     R.routes.setdefault("CW", []).append(Route("CW", tuple(meter_xy), [], segs))
     R.sources.setdefault((round(meter_xy[0]), round(meter_xy[1])), []).append(label)

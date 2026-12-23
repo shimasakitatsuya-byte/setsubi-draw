@@ -66,7 +66,7 @@ assert requirements.hygiene_building(BuildingConditions(fire_use="4", total_area
 assert not requirements.hygiene_building(BuildingConditions(fire_use="4", total_area=2999))
 assert any("2-2. 1人毎時30m³" in x for x in output.report_lines(r, BuildingConditions()))
 assert "#### 換気の根拠" in output.report_lines(r, BuildingConditions())
-assert _vent("寿司作業室", "workroom").exhaust_m3h == 2430           # 一般換気 3回/h×300m2×2.7m だけ（フードは付けない）
+assert _vent("寿司作業室", "workroom").exhaust_m3h == 2520           # 一般換気 3.1回/h×300m2×2.7m だけ（フードは付けない）
 assert [t[2] for t in _vent("生ごみ庫", "storage", ac_units=[{"room": "生ごみ庫", "x": 0, "y": 0, "kw": 5.6, "label": "RAC-1"}]).indoor_units] == [5.6]
 assert _vent("寿司作業室", "workroom", sushi_hood_m3h=2560).exhaust_m3h > 2560
 
@@ -150,7 +150,7 @@ src_ = [(k, n) for k, v in g2_.sources.items() for n in v]
 assert any(n.startswith("パス") and abs(k[0] - 60000) < 500 for k, n in src_)
 assert not any(t.room_id == 2 for rt in g2_.routes["OA"] for t in rt.terminals)      # 青果は外気取入口なし
 oa_ = [rt for rt in g2_.routes["OA"] if rt.terminals and rt.terminals[0].room_id == 0]
-assert oa_ and abs(sum(t.load for rt in oa_ for t in rt.terminals) - g2_.shop_oa_m3h) < 1
+assert oa_ and abs(sum(t.load for rt in oa_ for t in rt.terminals) - g2_.shop_oa_max) < 1
 assert all(math.dist(rt.source, (0, 5000)) >= rules.AIR_INTAKE_CLEAR for rt in oa_)
 assert all(t.room_id not in (1, 2) for rt in g2_.routes.get("V", []) for t in rt.terminals)   # 作業室に通気を付けない
 assert engine._perim_min(BuildingConditions(**k_, given_pipes=[{"sys": "D", "label": "D 取付管 φ100", "pts": [[0, 0], [1, 0]]}])) == owner_std.SEWER_MAIN_MIN
@@ -206,8 +206,8 @@ assert sum(n.startswith("FE 送風機") for v in c5r_.sources.values() for n in 
 assert c5_["給気と排気の釣り合い"] == "○" and c5_["売場の外気（1人毎時30m³の指標）"] == "○"
 # 上熊本の答えで決めた値: 作業室の空調の能力とグリース阻集器の容量
 from setsubi_draw import owner_std as os_
-assert os_.gt_liter("精肉作業室") == 65 and os_.gt_liter("寿司作業室＋鮮魚作業室") == 80 and os_.gt_liter("惣菜作業室") == 100
-assert os_.ac_kw("精肉作業室", 66.4) == 14.0 and os_.ac_kw("鮮魚作業室", 47.1) == 12.5 and os_.ac_kw("寿司作業室", 23.6) == 5.6
+assert os_.gt_liter("精肉作業室") == 65 and os_.gt_liter("寿司作業室＋鮮魚作業室") == 84 and os_.gt_liter("惣菜作業室") == 104
+assert os_.ac_kw("精肉作業室", 66.4) == 14.0 and os_.ac_kw("鮮魚作業室", 47.1) == 12.5 and os_.ac_kw("寿司作業室", 23.6) == 4.5
 # ヘッドの水平距離（施行令12条2項2号イ・施行規則13条の2第3項）: 標準型は表の値、高感度型は X・r
 from setsubi_draw import rules as ru_
 assert [ru_.sp_distance(*a_) for a_ in (("fireproof", False), ("other", False), ("fireproof", True), ("other", True), ("fireproof", True, 2.8), ("other", True, 2.8))] \
@@ -236,8 +236,33 @@ r6_ = engine.run_building(c6_).floors[0]
 assert c6_.frost_depth == 1.2 and engine._frost_drain(c6_) == 0.3
 assert any(n.startswith("電気ヒーター 2.5kW") for v in r6_.sources.values() for n in v)
 q6_ = {d.room.name: d.exhaust_m3h for d in r6_.designs}
-assert q6_["鮮魚作業室"] == 390 + math.ceil(3 * 270 * 2.7 / 10) * 10, q6_
+assert q6_["鮮魚作業室"] == 390 + math.ceil(os_.VENT_ACH_WORK * 270 * 2.7 / 10) * 10, q6_
 assert [d_ for a_, b_, _, d_ in r6_.checks if b_ == "給気と排気の釣り合い"] == ["○"]
-assert abs(r6_.shop_oa_m3h - sum(q6_.values()) - os_.WORK_CEILING_EA) < 1
+n6_ = sum(n.startswith("EA 作業室天井内") for v in r6_.sources.values() for n in v)
+assert n6_ and abs(r6_.shop_oa_m3h - sum(q6_.values())) < 1 and abs(r6_.shop_oa_max - r6_.shop_oa_m3h - n6_ * os_.WORK_CEILING_EA) < 1
 assert len({p for p, v in r6_.sources.items() if "外壁貫通" in v}) == 3
+# 花巻 A-09: 図面の汚水桝のつながりのとおりに引く。給水の深さは図面と寒冷地の標準の深い方。吐出口が荷捌きの外側の外壁ならそこまで引く
+F7_ = FloorInfo(name="1F", level=1, path="samples/sample_office.dxf",
+                room_polys=[{"name": "売場", "poly": [[0, 0], [60000, 0], [60000, 30000], [0, 30000]]},
+                            {"name": "惣菜作業室", "poly": [[60000, 0], [70000, 0], [70000, 15000], [60000, 15000]]},
+                            {"name": "倉庫", "poly": [[60000, 15000], [70000, 15000], [70000, 30000], [60000, 30000]]},
+                            {"name": "荷捌き(トラックヤード)", "poly": [[70000, 0], [82000, 0], [82000, 15000], [70000, 15000]]}],
+                fixture_points=[[62000, 3000, "sump"]])
+c7_ = BuildingConditions(fire_use="4", total_area=2280, owner_standard="trial", floors_above=1, floors=[F7_], cold_region=True, frost_depth=0.6,
+                         water_depth=0.6, sewer_main=100, sewer_depth=1.0, site_points={"sewer": [85000, -2000], "meter": [-5000, -3000]},
+                         beam_sleeves=[[65000, 0]],
+                         sewer_pits=[{"no": 1, "xy": [65000, -2000], "to": 2}, {"no": 2, "xy": [76000, -2000], "to": "sewer"}],
+                         vent_units=[{"room": "惣菜作業室", "x": 82000, "y": 5000, "m3h": 0, "label": "FEK-1", "at": [65000, 9000], "hood": [2100, 750]},
+                                     {"room": "売場", "x": 0, "y": 5000, "m3h": 2400, "label": "EF-1", "wall": True}])
+r7_ = engine.run_building(c7_).floors[0]
+assert c7_.frost_depth == c7_.water_depth == 1.2 and [(n, t_) for n, t_, _, _ in r7_.pit_table] == [(1, 2), (2, "sewer")]
+assert any(abs(rt.source[0] - 82000) < 300 and abs(rt.source[1] - 5000) < 1 for rt in r7_.routes["EA"])
+assert all(-1 <= t_.x <= 60000 for rt in r7_.routes["OA"] for t_ in rt.terminals if t_.label == "給気口")
+# 花巻の答えで決めた値（おいらせの機器表とも同じ）: 客用便所・居室の換気、換気扇のない室、排水桝、流水検知装置のまとめ方
+assert (os_.ach_m3h("客用トイレ(女)", 17.1, 2.4)[0], os_.ach_m3h("客用トイレ(男)", 17.0, 2.4)[0]) == (650, 650)
+assert [os_.rate_m3h(n_, a_)[0] for n_, a_ in (("休憩室", 54.2), ("休憩室", 53.9), ("事務室", 37.0), ("事務室", 35.5), ("テナント事務室", 7.6))] == [220, 220, 190, 190, 70]
+assert [d.exhaust_m3h for d in r7_.designs if d.room.name == "倉庫"] == [0] and any(n.startswith("DT-2") for v in r7_.sources.values() for n in v)
+room_ = lambda i_, a_: NS_(id=i_, area_m2=a_, poly=box(i_ * 10000, 0, i_ * 10000 + 10000, 10000))
+zone_ = lambda *a_: sorted(sum(a_[i_] for i_ in {t_.room_id for t_ in b_}) for b_ in engine._pack_zones(NS_(rooms=[room_(i_, v_) for i_, v_ in enumerate(a_)]), [[NS_(room_id=i_)] for i_ in range(len(a_))]))
+assert zone_(1937, 1827, 1140) == [1937, 2967] and len(zone_(1040, 2562, 1586)) == 3 and len(zone_(2090, 1774, 1350)) == 3
 print("OK")
