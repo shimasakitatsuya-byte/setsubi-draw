@@ -490,6 +490,12 @@ for law_, q12_ in ((True, 1160), (False, 800)):
     ds12_, tm12_ = design.design_rooms(Ns_(rooms=[Room(id=0, poly=box(0, 0, 2000, 2000), name="喫煙室", use="rest")]),
                                        design.Options(sprinkler=False, owner="trial", law=law_, vent_units=[{"room": "喫煙室", "x": 0, "y": 0, "m3h": 800, "label": "F"}]))
     assert round(ds12_[0].exhaust_m3h) == q12_ == round(sum(t_.load for t_ in tm12_["EA"])), (law_, ds12_[0].exhaust_m3h)
+# 須恵旅石: 冷ケースの床下の横主管の長さ（枝分かれがあっても、最も遠い点まで）、給気・還気ダクトの系統の登録
+from setsubi_draw import selfcheck as sc14_, rules as ru14_, symbols as sy14_
+from setsubi_draw.model import Route as Rt14_
+assert sc14_._case_run(Rt14_("D", (0, 0), [], [((0, 0), (0, 30000), "D 冷ケース"), ((0, 30000), (40000, 30000), "D 冷ケース"), ((0, 30000), (-5000, 30000), "D 冷ケース")])) == 70000
+assert {"SA", "RA"} <= set(ru14_.SYSTEMS) and {"SA", "RA"} <= set(sy14_.LINE_STYLE) and {"SA", "RA"} <= set(ru14_.MATERIALS)
+
 # 天理嘉幡の答え合わせ: 温暖地の大きい店の換気・空調の値（答えの機器表と同じになるか）
 assert [mo_.warm_shop_air(a_) for a_ in (4261.2, 4208.8, 5992.8, 1487.0)] == [2850, 2810, None, None]
 assert [os_.ac_kw(n_, a_, warm=True) for n_, a_ in (("精肉作業室", 51.45), ("惣菜作業室", 56.38), ("事務室", 34.8), ("事務室", 24.7), ("鮮魚作業室", 50.95), ("精肉作業室", 66.4), ("テナント事務室", 7.8))] \

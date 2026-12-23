@@ -39,6 +39,27 @@ def _intake_exhaust(R):
     return near(oa, out), near(oa, unit)
 
 
+CASE_FL = 0.15        # 1階の床の高さ [m]（設計GLから。TRIAL の新築の標準）
+CASE_PIPE = 0.114     # 横主管 100A の外径 [m]
+
+
+def _case_run(rt):
+    """冷ケースの横主管1系統の、外壁の出口（rt.source）から最も遠い点までの管の長さ [mm]。"""
+    k = lambda p: (round(p[0]), round(p[1]))
+    adj = {}
+    for a, b, _ in rt.segments:
+        adj.setdefault(k(a), []).append((k(b), math.dist(a, b)))
+        adj.setdefault(k(b), []).append((k(a), math.dist(a, b)))
+    dist, todo = {k(rt.source): 0.0}, [k(rt.source)]
+    while todo:
+        p = todo.pop()
+        for q, d in adj.get(p, []):
+            if dist[p] + d < dist.get(q, 1e12):
+                dist[q] = dist[p] + d
+                todo.append(q)
+    return max(dist.values())
+
+
 def run(R, cond):
     C = []
     add = lambda *a: C.append(a)
@@ -63,7 +84,7 @@ def run(R, cond):
         mx = getattr(R, "shop_oa_max", 0)
         if mx:
             # 売場の給気口は送風機のない開口なので、出る量に合わせて入る。口の大きさは天井内の換気扇が動く時の最大で決め、ここは止まっている時で比べる
-            oa, hot = oa - (mx - R.shop_oa_m3h), 0
+            oa, hot = oa - (mx - R.shop_oa_m3h) - getattr(R, "store_inlet_hot", 0), 0      # 倉庫の給気口の、天井内の換気扇の分も同じ
         gap = oa - ea
         txt = f"入る {oa:,.0f} − 出る {ea:,.0f} ＝ {gap:+,.0f} m³/h"
         if mx:
@@ -135,6 +156,16 @@ def run(R, cond):
         x = [p for d in D for r in RD for p in [d.intersection(r)] if not p.is_empty]
         c = {(round(p.centroid.x / 1000), round(p.centroid.y / 1000)) for p in x}
         add("自然法則", "汚水管と雨水管の平面での交差", f"{len(c)} か所。重力で流す管どうしなので管底の高さで上下を決める", ASK if c else OK)
+    # ---- 冷ケースの床下の横主管: 1/100 で上っていくと、遠い冷ケースでは床スラブに当たる（須恵旅石は北の売場から西の孔まで約70m）
+    if getattr(cond, "beam_sleeves", None):
+        rise = (cond.drain_start_depth or 0.45) + CASE_FL - cond.slab_t - CASE_PIPE
+        far = sorted((round(_case_run(rt) / 1000) for rt in R.routes.get("D", []) if any("冷ケース" in l for _, _, l in rt.segments)), reverse=True)
+        over = [m for m in far if m / 100 > rise + 0.005]
+        if far:
+            add("自然法則", "冷ケースの床下の横主管が、床スラブの下に収まるか",
+                f"孔の管底から床スラブの下まで使える高さ 約{rise:.2f}m（1階の床を設計GL+{CASE_FL}m と見て）。1/100 で入る長さは約{rise * 100:.0f}mまで。"
+                + (f"超える系統: 孔まで {'・'.join(f'{m}m' for m in over)}。梁の下を通す、孔を深くする・近くに足す（構造設計者の承認が要る）などが要る" if over else f"最も長い系統 {far[0]}m"),
+                ASK if over else OK)
     # ---- 図面の桝リストの管底（建物条件 sewer_pits の inv）から出した勾配
     pi = {p["no"]: p for p in getattr(cond, "sewer_pits", None) or []}
     bad, n_seg = [], 0

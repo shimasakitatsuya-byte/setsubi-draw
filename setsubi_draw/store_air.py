@@ -515,8 +515,17 @@ def place(R, plan, designs, supply_fans=None, small=False, practice=False, inlet
             by_fan = n == modes.SHOP_INLET_N and warm and modes.warm_shop_air(A_)
             if by_fan:                         # 給気口は売場側の排気（FE-1〜4: 排気扇＋客用トイレ・便房）と釣り合う
                 unit = round((sum(f[2] for f in fans) + wc) / n / 10) * 10
+            side = sum(f[2] for f in fans) + wc
+            guided = bool(store_inlets) and not by_fan and n * unit > 1.5 * side
+            if guided:                         # 作業室の外気を倉庫から入れ、排気扇が少ない店: 売場の給気口は売場側の排気の分しか入らない（須恵旅石 A-09 は排気扇1台＋デシカント空調）
+                n = max(1, math.ceil(side / unit))
+                unit = math.ceil(side / n / 10) * 10
+                R.warnings.append(f"落としどころ版: 売場の排気扇が {len(fans)} 台と少なく、作業室の外気は倉庫の給気口から入るため、売場の給気口は売場側の排気"
+                                  f"（排気扇＋客用トイレ・便房 {side:.0f} m3/h）と釣り合う {unit} m3/h × {n} か所としました。1人毎時20m3 の量は入りません。"
+                                  "外気を取り入れる空調（デシカント空調など）がある店は、その外気の風量を機器表で確かめてください。")
             Q = n * unit
-            R.warnings.append(f"落としどころ版: 売場の給気口は、排気の合計ではなく1人毎時20m3（{modes.SHOP_OA_PER_PERSON * A_ / modes.SHOP_PEOPLE_M2:.0f} m3/h）から決め、{unit:.0f} m3/h × {n} か所としました"
+            if not guided:
+                R.warnings.append(f"落としどころ版: 売場の給気口は、排気の合計ではなく1人毎時20m3（{modes.SHOP_OA_PER_PERSON * A_ / modes.SHOP_PEOPLE_M2:.0f} m3/h）から決め、{unit:.0f} m3/h × {n} か所としました"
                               + (f"（数は秋葉・上熊本・おいらせ・花巻・今宿・苫小牧錦岡と同じ決め方。1か所の風量は、売場の排気扇と客用トイレ・便房 {wc:.0f} m3/h の合計÷{n}。富田林 3,580・天理嘉幡 3,620 と合う）。" if by_fan else
                                  "（秋葉・上熊本・おいらせ・花巻・今宿・苫小牧錦岡の6店の数と同じ決め方）。")
                               + (f"いつもの排気 {base:.0f} m3/h との差は、扉やすき間から入ります。" if base > Q else ""))
@@ -568,9 +577,13 @@ def place(R, plan, designs, supply_fans=None, small=False, practice=False, inlet
                 rid = min(shops, key=lambda r: r.poly.distance(p)).id
                 t = Terminal("OA", q.x, q.y, rid, Q / n, "給気口")
                 R.routes.setdefault("OA", []).append(Route("OA", (p.x, p.y), [t], [((p.x, p.y), (q.x, q.y), f"OA {a}x{a}")]))
+            if practice and store_inlets:      # 作業室の分と天井内の換気扇の分は倉庫の給気口から入るので、売場に入るのは売場側の排気の分
+                base = min(base + q_hot, sum(f[2] for f in fans) + wc)
+                R.store_inlet_hot = q_hot
             R.shop_oa_m3h, R.shop_oa_max = (min(base, Q), Q) if practice else (base, Q)
             R.warnings.append(f"売場の排気扇から3m以上離れた外壁に、給気口 {len(sel)} か所（各 {Q / n:.0f} m3/h、{a}×{a}・フィルター付き・外部はウェザーカバー、{owner_std.shop_oa_height(getattr(plan, 'shop_ceiling_h', 0))}）を並べました。"
-                              f"量は、建物全体の排気 {q_out:.0f}−給気ファン {q_in:.0f} ＝ {base:.0f} m3/h、作業室の天井内の換気扇 {q_hot:.0f} m3/h が動く暑い時は {base + q_hot - n_stop * (extra[0]['m3h'] if extra else 0):.0f} m3/h です"
+                              + (f"量は、売場側の排気（排気扇＋客用トイレ・便房）{base:.0f} m3/h です。作業室の排気と天井内の換気扇の分は、倉庫の給気口から入ります" if practice and store_inlets else
+                                 f"量は、建物全体の排気 {q_out:.0f}−給気ファン {q_in:.0f} ＝ {base:.0f} m3/h、作業室の天井内の換気扇 {q_hot:.0f} m3/h が動く暑い時は {base + q_hot - n_stop * (extra[0]['m3h'] if extra else 0):.0f} m3/h です")
                               + (f"（その間は、仮定で足した売場の排気扇を {n_stop} 台止める連動とします）" if n_stop else "")
                               + "（給気ファンは使わず、排気で吸い込む。名古屋秋葉 2,810×6、上熊本 3,010×8、おいらせ・花巻 3,200×5）。")
             need = sum(d.vent_req_m3h for d in designs if d.room.use == "shop")
