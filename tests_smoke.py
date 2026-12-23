@@ -313,6 +313,23 @@ assert any("TRIAL の標準で作業室ごとの室内型" in w for w in r8_.war
 gt8_ = next(p for p, v in r8_.sources.items() if any(n.startswith("GT ") for n in v))
 assert all(int(re.search(r"D (\d+)A", s_[2]).group(1)) >= 100 for rt in r8_.routes["D"] for s_ in rt.segments if any(t.label == "GT出口" for t in rt.terminals) and math.dist(s_[1], gt8_) < 1500)
 assert r8_.local_instant == [("鮮魚作業室", "電気湯沸器（瞬間式 40kW）")], r8_.local_instant
+# 梁下通し: 管の上端は基礎梁の下端＋離れより深い。100A なら 0.35+0.10+0.114。孔の指定があれば孔を優先。図面の桝が浅ければ × を出す
+assert round(od_.under_beam_depth(100, 0.35, 0.10), 3) == 0.564
+try:
+    BuildingConditions(fire_use="4", drain_under_beam=350); raise SystemExit("mm の入力を止めていない")
+except ValueError:
+    pass
+kb_ = dict(fire_use="4", total_area=2280, owner_standard="trial", floors_above=1, floors=[F7_], drain_under_beam=0.35, site_points={"sewer": [85000, -2000], "meter": [-5000, -3000]})
+ub_ = lambda r_: [d_ for _, b_, _, d_ in r_.checks if b_.startswith("排水が基礎梁の下")]
+b1_ = engine.run_building(BuildingConditions(**kb_)).floors[0]
+assert any("梁下通し 100A 管底 GL-0.56m以深" in n for v in b1_.sources.values() for n in v) and ub_(b1_) == ["○"]
+assert any("起点の管底は設計GL-0.56m" in w for w in b1_.warnings), [w for w in b1_.warnings if "起点" in w]
+b2_ = engine.run_building(BuildingConditions(**kb_, drain_start_depth=0.89, drain_start_note="構内道路の土かぶり")).floors[0]
+assert any("設計GL-0.89m としました（構内道路の土かぶり）" in w for w in b2_.warnings)
+b3_ = engine.run_building(BuildingConditions(**kb_, beam_sleeves=[[65000, 0]])).floors[0]
+assert ub_(b3_) == [] and any("両方が指定" in w for w in b3_.warnings)
+pp_ = lambda i_: [{"no": 1, "xy": [65000, -2000], "to": 2, "inv": i_}, {"no": 2, "xy": [76000, -2000], "to": "sewer", "inv": i_ - 0.2}]
+assert [ub_(engine.run_building(BuildingConditions(**kb_, sewer_pits=pp_(i_), drawing_mode="practice")).floors[0]) for i_ in (-0.45, -0.7)] == [["×"], ["○"]]
 # 今宿の答えで決めた値: 小型店（延べ3,000m2未満）だけ別の値、阻集器の容量の決め方、正面を避ける排気口、屋根の冷凍機、図面の桝の勾配の点検
 assert (os_.ach_m3h("客用トイレ(女)", 12.7, 2.5, True)[0], os_.ach_m3h("客用トイレ(男)", 10.04, 2.5, True)[0]) == (320, 260)
 assert [os_.ac_kw(n_, a_, True) for n_, a_ in (("倉庫①", 132.2), ("倉庫②", 61.4), ("鮮魚作業室", 28.9), ("精肉作業室", 22.7), ("惣菜作業室", 35.1), ("休憩室", 16.8),

@@ -156,6 +156,16 @@ def run(R, cond):
             f"公共桝に着く深さ GL-{last:.2f}m" + (f" / 公共桝の管底 GL-{cond.sewer_depth:.2f}m" if cond.sewer_depth else ""), OK if fit else NG)
     elif n_seg:
         add("自然法則", "図面の桝リストの管底の勾配（1/100以上。下水道法施行令8条5号）", f"{n_seg} 区間のうち足りない所: " + ("・".join(bad) or "なし"), NG if bad else OK)
+    # ---- 梁下通し: 図面の桝の管底が、建物の出口の管底より浅いと水が流れない
+    ub = getattr(R, "under_beam", None)
+    if ub:
+        lim = f"管の上端 GL-{ub['bottom'] + ub['gap']:.2f}m 以深"
+        if pi and pt:
+            v = {n: x for n, _, _, x in pt}
+            bad = sorted({no for d, _, a in ub["need"] for no in [min(pi, key=lambda n: math.dist(pi[n]["xy"], a))] if v[no] < d - 0.005})
+            add("自然法則", "排水が基礎梁の下を通って桝へ流れるか", f"{lim}。桝の管底が浅くて届かない: " + ("・".join(f"桝{n}" for n in bad) or "なし"), NG if bad else OK)
+        else:
+            add("自然法則", "排水が基礎梁の下を通って桝へ流れるか", f"{lim}。屋外の管の起点をこの深さに合わせた", OK)
     # ---- 給水の埋設管と汚水管の交差: 給水が汚水より下だと、汚水が漏れたときに給水が汚れるおそれがある（図面の桝の管底が分かる店だけ）
     dep = {n: v for n, _, _, v in getattr(R, "pit_table", None) or []}
     pits = {p["no"]: p for p in getattr(cond, "sewer_pits", None) or []}
