@@ -217,7 +217,7 @@ def run(R, cond):
     for nm, v, need, rest in _low_yard_sewers(R, getattr(cond, "low_yards", None)):
         ok = v >= need - 0.005
         add("自然法則", f"{nm}の床下を通る汚水管の深さ", f"管底 GL-{v:.2f}m / 必要 GL-{need:.2f}m 以下（床から管の上端まで {rules.YARD_COVER:g}m とする場合）"
-            + ("" if ok else f"。この枝を下げると、最終桝の管底は GL-{need + R.sewer_profile[1] * rest:.2f}m 以下になる"), OK if ok else NG)
+            + ("" if ok else f"。この枝を下げると、最終桝の管底は GL-{need + R.sewer_profile[1] * rest:.2f}m 以下になる。下げる前に、管の真上の床が本当に低いか平面図の FL の文字で確かめる"), OK if ok else NG)
     # ---- 図面の桝リストの管底（建物条件 sewer_pits の inv）から出した勾配
     pi = {p["no"]: p for p in getattr(cond, "sewer_pits", None) or []}
     bad, n_seg = [], 0

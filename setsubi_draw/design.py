@@ -44,7 +44,7 @@ class Options:
     vent_units: list = field(default_factory=list)   # 図面の換気扇（建物条件 vent_units）
     ac_units: list = field(default_factory=list)     # 図面の空調機（建物条件 ac_units）
     aux_points: list = field(default_factory=list)   # 図面の補助散水栓
-    sp_points: list = field(default_factory=list)    # 図面のスプリンクラーのヘッド（建物条件 sp_points）
+    sp_points: list = field(default_factory=list)    # 図面のスプリンクラーのヘッド（建物条件 sp_points。sp_points_fixed のときだけ）
     store_inlets: bool = False        # 作業室・惣菜の外気を倉庫の給気口から取る（建物条件 store_inlets）
     store_transfer: bool = True       # 倉庫（100m2以上）の換気扇・送風機を置く（TRIAL標準。おいらせの答えにはない）
     law: bool = False                 # 法令順守版（建物条件 drawing_mode。modes.py）
@@ -67,7 +67,7 @@ class Options:
                    kitchen_fuel=(getattr(c, "kitchen_fuel", "gas") or "gas").lower(),
                    vent_units=list(getattr(c, "vent_units", None) or []), ac_units=list(getattr(c, "ac_units", None) or []), ac_assumed=bool(getattr(c, "ac_units_note", "")),
                    aux_points=list(getattr(c, "aux_points", None) or []),
-                   sp_points=[tuple(p[:2]) for p in getattr(c, "sp_points", None) or []],
+                   sp_points=[tuple(p[:2]) for p in getattr(c, "sp_points", None) or []] if getattr(c, "sp_points_fixed", False) else [],
                    law=getattr(c, "drawing_mode", "") == "law",
                    warm=owner_std.is_warm_large(c),
                    small=owner_std.is_trial(c) and owner_std.is_small(c.total_area),

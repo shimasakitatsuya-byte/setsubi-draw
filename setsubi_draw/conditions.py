@@ -155,10 +155,12 @@ class BuildingConditions:
     detail_views: list = field(default_factory=list)   # 拡大図の範囲 [{name, box:[x0,y0,x1,y1], floor?}]。系統ごとにPNGを追加で描く
     store_transfer: bool | None = None  # TRIAL の倉庫（100m2以上）に送風機・換気扇を置く。False=倉庫の専用の換気を設けない。None=自動（寒冷地で売場に排気扇がある店は設けない。おいらせ・花巻）
     elec_points: list = field(default_factory=list)   # 屋外のキュービクル・発電機のそばの消火器の位置 [[x, y, 名前]]（花巻 機械-10）
-    # 意匠図に描かれたスプリンクラーのヘッドの位置 [[x, y], ...]（平面図座標 mm）。円の半径は sp_plan_radius に入れる。
-    #   描かれた位置は設備図と合った（富田林 A-10 は425個、機械図は426個）ので、柱割りの計算より優先する。
-    #   落としどころ版は描かれた所だけ、法令順守版は描かれていない室と届かない所に足す（桂川土居 A-10 は412個）
+    # 意匠図に描かれたスプリンクラーのヘッドの位置 [[x, y], ...]（平面図座標 mm）。円の半径は sp_plan_radius に入れ、sp_radius には写さない。
+    #   ふつうは参考（数と半径の食い違いを知らせる）だけに使い、ヘッドは柱割りの計算で置く。意匠図の位置が設備図と合ったのは富田林（425個と426個）、
+    #   合わなかったのは桂川土居（意匠図 412個・2.8m、設備図 510個・2.6m）で、図面だけでは見分けられない。
+    #   消防の同意図など、設備の位置と確かめた図のときだけ sp_points_fixed=True にする。描かれた位置に置き、法令順守版は届かない所に足す
     sp_points: list = field(default_factory=list)
+    sp_points_fixed: bool = False
     aux_points: list = field(default_factory=list)   # 図面の補助散水栓の位置 [[x, y]]。先に置き、足りない範囲だけ追加する
     drain_start_depth: float = 0.0     # 屋外排水の起点の管底深さ [m]（設計GLから。基礎梁の下を通す・構内の地盤が設計GLより低い等。0=標準）
     drain_start_note: str = ""         # その理由
@@ -174,7 +176,8 @@ class BuildingConditions:
     sewer_offset: float = 0.0
     rain_offset: float = 0.0
     # 設計GLより低い荷受場・トラックヤード [{"name": "荷受場", "box": [x0, y0, x1, y1], "gl": -0.85}]（平面図座標 mm、gl は床の高さ m）。
-    #   屋外の汚水管がその床下を通るとき、管底の深さが足りるかを点検する（下関長府 A-09 GL-850）
+    #   屋外の汚水管がその床下を通るとき、管底の深さが足りるかを点検する（下関長府 A-09 GL-850）。
+    #   box は床が実際に低い所だけにする。建物の外壁沿いの通路・荷受ステージ（FL-50 など）を含めると、そこを通る管を誤って浅いと数える（桂川土居）
     low_yards: list = field(default_factory=list)
     site_assumed: str = ""             # site_points の位置が仮定のときの根拠（図には「仮」と書く）
     # 図面の指定のグリース阻集器の容量 [L]（関連工事区分表・特記。今宿 A-02 は 50L）。0=TRIALの実績の表
@@ -216,7 +219,8 @@ class BuildingConditions:
     sewer_depth: float = 0.0           # 公設汚水桝の管底深さ [m]（0=配置図の桝リストから、なければ rules.SEWER_DEPTH）
     # 放流先・引込みの位置を図面座標(mm)で直接指定（PDFの開発図など配置図JWWで読めない資料から）:
     #   {"sewer": (x, y), "meter": (x, y), "rain": (x, y)}。配置図の読取り結果より優先
-    #   "trackyard_pump": (x, y) は排水ポンプ槽、"meter_via": [(x, y), ...] は量水器から建物までの引込み管の経路の点、
+    #   "trackyard_pump": (x, y) は排水ポンプ槽、"meter_via": [(x, y), ...] は量水器から建物までの引込み管の経路の点
+    #   （図面に経路があるときだけ。なければ最寄りの外壁から入り天井内を通す。桂川土居は屋外の回り道を推定で入れて外れた）、
     #   "sewer_via": [(x, y), ...] は建物の最終桝から公共桝までの経路の点（まっすぐ引くと隣地を通る店。天理嘉幡）
     site_points: dict = field(default_factory=dict)
     # 配置図・屋外排水図に描かれた汚水桝 [{"no": 番号, "xy": [x, y], "to": 次の桝の番号 または "sewer"（公設桝）}]。

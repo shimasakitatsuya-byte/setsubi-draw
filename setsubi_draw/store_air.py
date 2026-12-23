@@ -318,7 +318,7 @@ def warm_layout(plan, cond, opt, mode):
 
 
 def _store_spots(plan, cond, avoid=()):
-    """倉庫の外壁の給気口4か所の仮の位置。売場と同じ面の壁を優先し、発電機・排気口（avoid）・冷凍機の置場から離す。"""
+    """倉庫の外壁の給気口4か所の仮の位置。売場と同じ面の壁を優先し、発電機と排気口（avoid）から離す。"""
     st = max((r for r in plan.rooms if r.use == "storage"), key=lambda r: r.area_m2, default=None)
     if st is None or st.area_m2 < 100:
         return []
@@ -344,10 +344,7 @@ def _store_spots(plan, cond, avoid=()):
     rows = [[at(s + i * STORE_INLET_PITCH) for i in range(modes.STORE_INLET_N)] for s in range(int(STORE_INLET_START), int(ln.length - need + STORE_INLET_START) + 1, 500)]
     clear = lambda r: all(g.distance(Point(p)) >= rules.AIR_INTAKE_CLEAR for g in gen for p in r)
     away = lambda r: clear(r) and all(math.dist(p, a) >= rules.AIR_INTAKE_CLEAR for a in avoid for p in r)
-    # 冷凍機の置場などの範囲（shop_inlet_avoid）は、熱い空気を吸うので避ける（桂川土居: 倉庫の外壁の前の一部が冷凍機の置場）
-    boxes = getattr(cond, "shop_inlet_avoid", None) or []
-    cool = lambda r: not any(x0 <= x <= x1 and y0 <= y <= y1 for x0, y0, x1, y1 in boxes for x, y in r)
-    return next((r for r in rows if away(r) and cool(r)), next((r for r in rows if away(r)), next((r for r in rows if clear(r)), rows[0])))
+    return next((r for r in rows if away(r)), next((r for r in rows if clear(r)), rows[0]))
 
 
 def store_inlet_list(plan, designs, cond):
@@ -439,6 +436,11 @@ def place(R, plan, designs, supply_fans=None, small=False, practice=False, inlet
     if getattr(plan, "store_auto", False) and store_inlets:      # 排気の経路が決まった後で、排気口から離れた所に選び直す
         outs = [rt.source for rt in R.routes.get("EA", [])] + [k for k, v in R.sources.items() if any(n.startswith("EA ") or "通気口" in n for n in v)]
         store_inlets = [[x, y, store_inlets[0][2]] for x, y in _store_spots(plan, cond, outs)]
+        # 桂川土居の答えは、冷凍機の置場の前の壁に FL+4,000 以上で並ぶ。位置は動かさず、熱い空気を吸うおそれを知らせる
+        hot = sum(any(x0 <= x <= x1 and y0 <= y <= y1 for x0, y0, x1, y1 in inlet_avoid or []) for x, y, _ in store_inlets)
+        if hot:
+            R.warnings.append(f"倉庫の給気口 {hot} か所が、冷凍機の置場など（建物条件 shop_inlet_avoid）の前にあります。過去の店（桂川土居）も同じ並びですが、"
+                              "屋外機の温かい空気を吸うと倉庫と作業室の温度が上がるので、FL+4,000以上とし、屋外機の吹出しの向きを確かめてください。")
     _store_inlets(R, plan, designs, store_inlets)
     # ---- パス
     n_pass, q_pass, alone = 0, 0.0, []
