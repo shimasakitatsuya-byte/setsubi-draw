@@ -544,6 +544,22 @@ R13_ = Ns_(routes={}, warnings=[], sources={(round(pl13_.warm_inlets[2][0]) + 90
 sa12_.place(R13_, pl13_, ds13_, practice=True, store_inlets=st13_, warm=True, cond=c13_)
 in13_ = [rt_.source for rt_ in R13_.routes["OA"] if rt_.terminals[0].label == "給気口"]
 assert len(in13_) == 5 and all(abs(x_ - 56000) < 5 for x_, _ in in13_) and any("屋外機のすぐ上" in w_ for w_ in R13_.warnings), in13_
+#   配置図に給気口と天井内の換気扇の印がある店は、その位置に置く（関片倉 A-10）。数が違えば知らせて自動の位置に戻す
+mk13_ = [[56000, -25000 + 3500 * i_] for i_ in range(5)]
+for in_, ok_ in ((mk13_, True), (mk13_[:4], False)):
+    cm13_ = dataclasses.replace(c13_, shop_inlets=in_, work_ceiling_fans=[[-29500, 0], [-29500, 6000]])
+    om13_ = design.Options(sprinkler=False, owner="trial", warm=True)
+    sa12_.warm_layout(pl13_, cm13_, om13_, "practice")
+    Rm13_ = Ns_(routes={}, warnings=[], sources={})
+    sa12_.place(Rm13_, pl13_, ds13_, practice=True, store_inlets=st13_, warm=True, cond=cm13_)
+    ys13_ = sorted(rt_.source[1] for rt_ in Rm13_.routes["OA"] if rt_.terminals[0].label == "給気口")
+    assert len(ys13_) == 5 and (max(abs(a_ - b_[1]) for a_, b_ in zip(ys13_, mk13_)) < 5) is ok_, ys13_
+    assert any("印は 4 か所" in w_ for w_ in Rm13_.warnings) is not ok_
+    assert sum("天井内 有圧換気扇" in v_ for vs_ in Rm13_.sources.values() for v_ in vs_) == 2
+#   施工区分表が A/B/C で書かれた店は、その区分を既定より優先する（関片倉 A-02）
+from setsubi_draw import koji_kubun as kk13_
+B13_ = Ns_(cond=Ns_(kubun=[["C", "公設", "区分表"]], septic=False), floors=[Ns_(plan=Ns_(site={"sewer": (0, 0), "meter": (0, 0)}), routes={}, penetrations=[], warnings=[])])
+assert [k_ for _, k_, _ in kk13_.items(B13_)] == ["C", "A"]
 #   付けないと決めた店（[]）、法令順守版、寒冷地には付けない
 for cc_, md_, wm_ in ((dataclasses.replace(c13_, store_inlets=[]), "practice", True), (c13_, "law", True), (c13_, "practice", False)):
     oo_ = design.Options(sprinkler=False, owner="trial", warm=wm_)
