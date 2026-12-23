@@ -174,6 +174,10 @@ class BuildingConditions:
     oa_inlets: dict = field(default_factory=dict)
     # 売場の給気口を付けない範囲 [[x0, y0, x1, y1], ...]（平面図座標 mm）: 正面のポーチ・看板の壁・ガラス面など（立面図で確かめる）
     shop_inlet_avoid: list = field(default_factory=list)
+    # 意匠図の配置図・立面図に印がある、売場の給気口の位置 [[x, y], ...] と、作業室の天井内の有圧換気扇の位置 [[x, y], ...]（平面図座標 mm）。
+    #   指定があれば過去の店の並びの代わりにこの位置を使う。給気口の数が計算の数と違うときは警告して自動の位置に戻す（関片倉 A-10 配置図）
+    shop_inlets: list = field(default_factory=list)
+    work_ceiling_fans: list = field(default_factory=list)
     # 倉庫の外壁の給気口 [[x, y, 風量 m3/h], ...]。指定すると、作業室と惣菜のフードの外気を倉庫・通路から入れ、売場からの送風機と惣菜の給気ファンを置かない
     #   （富田林 4,120×4、天理嘉幡 4,070×4）。None=自動（落としどころ版の温暖地の大きい店に付ける）、[]=付けない（名古屋秋葉・上熊本は売場から送風機）
     store_inlets: list | None = None

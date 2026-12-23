@@ -245,7 +245,7 @@ def _from(corner, g, m):
 def warm_layout(plan, cond, opt, mode):
     """温暖地の大きい店で、意匠図に売場の換気扇の印がないとき、過去の2店（富田林・天理嘉幡）と同じ並びで排気扇を置く。
     落としどころ版では、倉庫の外壁の給気口も自動で付ける。戻り値は警告の一覧。"""
-    plan.warm_inlets = None
+    plan.warm_inlets = [tuple(p[:2]) for p in getattr(cond, "shop_inlets", None) or []] or None
     if not mode or not opt.warm or not opt.ventilation or getattr(cond, "supply_fans", None):
         return []
     out = []
@@ -265,7 +265,7 @@ def warm_layout(plan, cond, opt, mode):
                        "位置は立面図の看板・ガラリと合わせて確かめてください。")
         inl = [_from(corner, end, m) for m in WARM_INLETS]
         fans = [(v["x"], v["y"]) for v in opt.vent_units if v.get("wall") and v["room"] in names]
-        if all(math.dist(p, f) >= rules.AIR_INTAKE_CLEAR for p in inl for f in fans):
+        if not plan.warm_inlets and all(math.dist(p, f) >= rules.AIR_INTAKE_CLEAR for p in inl for f in fans):
             plan.warm_inlets = inl
     elif q and not marked:
         out.append("意匠図に売場の換気扇の印がなく、売場の端の壁の形が過去の店と違うため、仮の位置を決められません。建物条件 vent_units に入れてください。")
@@ -463,7 +463,9 @@ def place(R, plan, designs, supply_fans=None, small=False, practice=False, inlet
                 p = max(cand, key=lambda c: min(gap(c, busy + hot), 12000))
                 hot.append((p.x, p.y))
                 ea[hot[-1]] = q
-    for r in [] if small else works:
+    given = [] if small else [ext.interpolate(ext.project(Point(p[0], p[1]))) for p in getattr(cond, "work_ceiling_fans", None) or []]
+    hot += [(p.x, p.y) for p in given]          # 図面に印がある位置（関片倉 A-10）
+    for r in [] if small or given else works:
         cand = wall_points(r)
         if cand and len(hot) < owner_std.WORK_CEILING_N:
             p = max(cand, key=lambda c: gap(c, busy + hot))
@@ -471,7 +473,7 @@ def place(R, plan, designs, supply_fans=None, small=False, practice=False, inlet
     if hot and not small:
         near = [p for d in designs if (d.room.use == "corridor" and "風除" not in (d.room.name or "")) or "段ボール" in (d.room.name or "") for p in wall_points(d.room)
                 if min(w.poly.distance(p) for w in works) < 4000]
-        while len(hot) < owner_std.WORK_CEILING_N:
+        while not given and len(hot) < owner_std.WORK_CEILING_N:
             near = [p for p in near if gap(p, hot) >= 5000]
             if not near:
                 break
@@ -538,7 +540,12 @@ def place(R, plan, designs, supply_fans=None, small=False, practice=False, inlet
             cand = [p for p in cand if ok(p) and any(r.poly.buffer(-400).contains(Point(p.x + s * ux, p.y + s * uy)) for r in shops for s in (1, -1))]
             if cand and (best is None or len(cand) > len(best)):
                 best, (nx, ny) = cand, ((b[1] - a[1]) / ln.length, (a[0] - b[0]) / ln.length)
-        pref = [Point(p) for p in getattr(plan, "warm_inlets", None) or []] if practice else []
+        mark = [Point(p[0], p[1]) for p in getattr(cond, "shop_inlets", None) or []]
+        if mark and len(mark) != n:
+            R.warnings.append(f"図面の売場の給気口の印は {len(mark)} か所ですが、計算では {n} か所です。位置は自動で決めました。数を確かめてください。")
+        elif mark and any(ext.distance(p) > 900 for p in mark):
+            raise ValueError("shop_inlets の点が外壁の近くにありません")
+        pref = [Point(p) for p in getattr(plan, "warm_inlets", None) or []] if practice or mark else []
         pref = [ext.interpolate(ext.project(p)) for p in pref]
         if len(pref) == n and best and all(ok(p, over=True) for p in pref):
             over = sum(near_unit(p) for p in pref)

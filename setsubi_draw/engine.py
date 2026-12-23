@@ -1194,15 +1194,16 @@ def _add_kitchen(R, plan, ksh, terms, opt):
                     R.warnings.append(f"厨房図 {path.split('/')[-1]}: 別の室の機器（「＜○○設置＞」の注記の近く）の接続点 "
                                       f"{len(ks.connections) - len(keep)} 個は {lab0} に入れませんでした。")
                     ks.connections = keep
+        # 接続点の注記がない厨房図（機器表に口径だけがある。関片倉）でも、建物条件の points があればその点で描く
         cxs = [c.x * k for c in ks.connections]
         cys = [-c.y * k for c in ks.connections]
-        bx = (min(cxs) - 2500, min(cys) - 2500, max(cxs) + 2500, max(cys) + 2500)
+        bx = (min(cxs) - 2500, min(cys) - 2500, max(cxs) + 2500, max(cys) + 2500) if cxs else None
         inb = lambda P: bx[0] <= P[0] <= bx[2] and bx[1] <= P[1] <= bx[3]
-        for a, b in segs:
+        for a, b in segs if bx else []:
             A, B = (a[0] * k, -a[1] * k), (b[0] * k, -b[1] * k)
             if math.dist(A, B) > 2000 and (abs(A[0] - B[0]) < 1 or abs(A[1] - B[1]) < 1) and inb(A) and inb(B):
                 part.append((A, B))
-        if not ks.connections:
+        if not ks.connections and not ksh.get("points"):
             R.warnings.append(f"厨房図 {path.split('/')[-1]}: 給水・給湯・排水の接続注記が見つかりません。")
             return
     else:

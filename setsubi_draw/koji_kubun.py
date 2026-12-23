@@ -55,7 +55,8 @@ def items(B) -> list[tuple[str, str, str]]:
         if name in seen:
             return
         seen.add(name)
-        k, why = classify(name)
+        own = [tuple(q) for q in getattr(B.cond, "kubun", None) or [] if q[0] in ("A", "B", "C")]      # 図面の施工区分表（関片倉 A-02）
+        k, why = next(((k, w) for k, pat, w in own if re.search(pat, name)), None) or classify(name)
         out.append((name, k, why))
 
     for r in B.floors:
