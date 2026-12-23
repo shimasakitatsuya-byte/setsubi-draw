@@ -267,6 +267,12 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
     air_notes = store_air.warm_layout(plan, cond, opt, mode) if owner_std.is_trial(cond) else []
     designs, terms = design.design_rooms(plan, opt)
     R = Result(plan, designs, floor, judg)
+    n_sp = sum(t.label == "SPヘッド" for t in terms["SP"])
+    if n_sp and cond.sp_points and not cond.sp_points_fixed:
+        R.warnings.append(f"意匠図にスプリンクラーのヘッドが {len(cond.sp_points)} 個"
+                          + (f"（散水の円 {cond.sp_plan_radius:g}m）" if cond.sp_plan_radius else "") + f"描かれていますが、参考とし、柱割りで {n_sp} 個を置きました。"
+                          "意匠図の位置は、設備図と合った店（富田林）と、数も半径も違った店（桂川土居 412個・2.8m と 510個・2.6m）があります。"
+                          "消火設備の設計者か所轄消防の同意図で確かめ、正しければ sp_points_fixed を指定してください。")
     R.mode = mode
     R.warnings += air_notes
     store_in = plan.store_inlets = store_air.store_inlet_list(plan, designs, cond)
@@ -630,7 +636,7 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
                     hi = math.ceil(owner_std.SEPTIC_N_HIGH * A_s / 10) * 10
                     R.warnings.append((f"浄化槽の処理対象人員は、浄化槽の図のとおり {given_n} 人としました（{given_n / A_s:.4f}人/m2）。" if given_n else
                                        f"浄化槽の処理対象人員は、物販の {kn:g}人/m2 で見込みました。作業室の分を足した店もあるので、最大 約{hi} 人まで見てください"
-                                       "（答えの図は 苫小牧錦岡 435人＝0.076人/m2、おいらせ 490人・宮田 450人＝0.093人/m2）。"
+                                       "（答えの図は 苫小牧錦岡 435人＝0.076人/m2、おいらせ 490人・宮田 450人＝0.093人/m2、桂川土居 565人＝0.104人/m2）。"
                                        + ("501人をまたぐので、水質汚濁防止法の届出が要るかは人員の決め方で変わります（要確認）。" if hi >= 501 > kn * A_s else ""))
                                       + f"処理水は放流ポンプ（吐出 {owner_std.SEPTIC_PUMP_A}A・2台交互、屋外の圧送管は65A）で放流先へ圧送します。"
                                       "人員の算定根拠は浄化槽の届出書で確認してください。")

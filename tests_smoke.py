@@ -513,7 +513,12 @@ from setsubi_draw import selfcheck as sc14_, rules as ru14_, symbols as sy14_
 from setsubi_draw.model import Route as Rt14_
 assert sc14_._case_run(Rt14_("D", (0, 0), [], [((0, 0), (0, 30000), "D 冷ケース"), ((0, 30000), (40000, 30000), "D 冷ケース"), ((0, 30000), (-5000, 30000), "D 冷ケース")])) == 70000
 assert {"SA", "RA"} <= set(ru14_.SYSTEMS) and {"SA", "RA"} <= set(sy14_.LINE_STYLE) and {"SA", "RA"} <= set(ru14_.MATERIALS)
-# 意匠図に描かれたヘッド（桂川土居 A-10）: 落としどころ版は描かれた所だけ、法令順守版は描かれていない室と届かない所に足す
+# 意匠図に描かれたヘッド: 設備の位置と確かめた図（sp_points_fixed）のときだけ使い、ふつうは参考にとどめる（桂川土居は意匠図 412個・設備図 510個で合わなかった）
+sp14_ = BuildingConditions(fire_use="4", total_area=5431, owner_standard="trial", sp_points=[[1500, 1500], [-400, 1500]])
+jd14_ = requirements.judge(sp14_, FloorInfo("1F", 1, "", 6.0), 5431, False)
+assert design.Options.from_conditions(sp14_, jd14_).sp_points == []
+assert design.Options.from_conditions(dataclasses.replace(sp14_, sp_points_fixed=True), jd14_).sp_points == [(1500, 1500), (-400, 1500)]
+#   使うとき: 落としどころ版は描かれた所だけ、法令順守版は描かれていない室と届かない所に足す
 rs14_ = [Room(id=0, poly=box(0, 0, 9000, 3000), name="休憩室", use="rest"), Room(id=1, poly=box(9000, 0, 12000, 3000), name="事務室", use="office")]
 for law_ in (True, False):
     ds14_, tm14_ = design.design_rooms(Ns_(rooms=rs14_), design.Options(owner="trial", law=law_, sp_radius=2.8, sp_points=[(1500, 1500), (-400, 1500)],
@@ -525,7 +530,7 @@ for law_ in (True, False):
 assert [mo_.warm_shop_air(a_) for a_ in (4261.2, 4208.8, 5992.8, 1487.0)] == [2850, 2810, None, None]
 assert [os_.ac_kw(n_, a_, warm=True) for n_, a_ in (("精肉作業室", 51.45), ("惣菜作業室", 56.38), ("事務室", 34.8), ("事務室", 24.7), ("鮮魚作業室", 50.95), ("精肉作業室", 66.4), ("テナント事務室", 7.8))] \
     == [12.5, 12.5, 14.0, 7.1, 12.5, 14.0, 3.6]
-assert os_.ac_kw("惣菜作業室", 56.38) == 14.0 and os_.work_ceiling_ea(True) == 2080 and os_.work_ceiling_ea(False) == 1920
+assert os_.ac_kw("惣菜作業室", 56.38) == 14.0 and math.ceil(os_.SEPTIC_N_HIGH * 5430.58) >= 565 and os_.work_ceiling_ea(True) == 2080 and os_.work_ceiling_ea(False) == 1920
 assert os_.ach_m3h("客用トイレ(女)", 17.1, 2.5, warm=True) == (430, 10)
 warm_ = BuildingConditions(fire_use="4", total_area=5598, owner_standard="trial")
 assert os_.is_warm_large(warm_) and not os_.is_warm_large(dataclasses.replace(warm_, cold_region=True)) and not os_.is_warm_large(dataclasses.replace(warm_, total_area=2000))
@@ -543,9 +548,8 @@ assert len(f13_) == 6 and sum(abs(x_ - 56000) < 5 for x_, _ in f13_) == 4 and su
 assert len(pl13_.warm_inlets) == 5 and min(math.dist(a_, b_) for a_ in pl13_.warm_inlets for b_ in f13_) >= 3000
 st13_ = sa12_.store_inlet_list(pl13_, [Ns_(room=rm13_[3], exhaust_m3h=10040), Ns_(room=rm13_[0], exhaust_m3h=17100)], c13_)
 assert [q_ for *_, q_ in st13_] == [4070] * 4 and all(abs(y_ - 30000) < 5 and math.dist((x_, y_), (-43000, 33000)) >= 3000 for x_, y_, _ in st13_), st13_
-#   倉庫の給気口は、建物条件で避ける範囲（冷凍機の置場など。桂川土居）にも置かない
-sv13_ = sa12_._store_spots(pl13_, dataclasses.replace(c13_, shop_inlet_avoid=[[-45000, 29500, -32000, 36000]]))
-assert len(sv13_) == 4 and all(x_ > -32000 and abs(y_ - 30000) < 5 for x_, y_ in sv13_), sv13_
+#   倉庫の給気口は、冷凍機の置場の前でも動かさない（桂川土居の答えと同じ。知らせるだけ）
+assert sa12_._store_spots(pl13_, dataclasses.replace(c13_, shop_inlet_avoid=[[-45000, 29500, -32000, 36000]])) == sa12_._store_spots(pl13_, c13_)
 #   給気口の並びの下に屋外機があっても、別の壁へ移さずに知らせる（答えも地上の屋外機の上に並ぶ）
 ds13_ = [Ns_(room=r_, exhaust_m3h=0, vent_req_m3h=0, warnings=[], exhaust_basis="", vent_units=[]) for r_ in rm13_]
 ds13_[1].vent_units = [v_ for v_ in op13_.vent_units]
