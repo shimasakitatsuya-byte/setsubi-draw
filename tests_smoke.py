@@ -334,10 +334,30 @@ assert [abs(v_) for *_, v_ in m9_["practice"].pit_table] == [0.3, 0.25] and "申
 assert "落としどころ版" in "".join(output.report_lines(m9_["practice"], BuildingConditions(**k9_, drawing_mode="practice"))) and mo_.title(BuildingConditions(), "図") == "図"
 sp9_ = {m_: {d.room.name: d.sp_heads for d in engine.run_building(BuildingConditions(**k9_, drawing_mode=m_, force={"SP": True})).floors[0].designs} for m_ in ("law", "practice")}
 assert sp9_["law"]["青果冷蔵庫"] > 0 and sp9_["practice"]["青果冷蔵庫"] == 0, sp9_
+# 法令順守版は、散水が届かない所にヘッドを足し、図面に描かれた補助散水栓を残す（苫小牧錦岡）
+from setsubi_draw import design as de_
+from setsubi_draw.model import Terminal as Te_
+from shapely.geometry import Point as Pt_, box as bx_
+from types import SimpleNamespace as Ns_
+rm_ = Ns_(id=1, name="売場", poly=bx_(0, 0, 9000, 3000))
+tm_ = {"SP": [Te_("SP", 1500, 1500, 1, 1, "SPヘッド", radius=2600)]}
+dg_ = [Ns_(room=rm_, sp_heads=1, warnings=[])]
+de_._fill_sp_gaps(None, dg_, tm_)
+left_ = rm_.poly
+for t_ in tm_["SP"]:
+    left_ = left_.difference(Pt_(t_.x, t_.y).buffer(t_.radius, 32))
+assert left_.area < 0.3e6 and dg_[0].sp_heads == len(tm_["SP"]) > 1 and dg_[0].warnings
+au9_ = engine.run_building(BuildingConditions(**{**k9_, "aux_points": [[15000, 15000]]}, drawing_mode="law", force={"SP": True},
+                                              local_rules=[{"key": "SP", "required": True, "basis": "試験", "scope_uses": "shop,corridor,workroom,kitchen,rest,office,storage,cold,machine,unknown", "aux_hydrant": True}])).floors[0]
+assert any(t_.label == "補助散水栓" and (t_.x, t_.y) == (15000, 15000) for rt_ in au9_.routes["SP"] for t_ in rt_.terminals)
 try:
     mo_.check(BuildingConditions(drawing_mode="x"))
     raise AssertionError("drawing_mode の誤りを見逃した")
 except ValueError:
     pass
 output.write_dxf(m9_["practice"], f"{tempfile.mkdtemp()}/p.dxf", ["D"])
+# 給水の引込みは、室内が防火区画で分かれていても屋外の管を1本だけ描く（二重に拾わない）
+wa9_ = engine.run_building(BuildingConditions(**{**k9_, "site_points": {**(k9_.get("site_points") or {}), "meter": [15000, -20000]}})).floors[0]
+sg9_ = [tuple(map(tuple, sorted((s_[0], s_[1])))) for rt_ in wa9_.routes["CW"] for s_ in rt_.segments if "埋設" in str(s_[2])]
+assert sg9_ and len(sg9_) == len(set(sg9_)), sg9_
 print("OK")

@@ -786,14 +786,18 @@ def design_rooms(plan: Plan, opt: Options):
     # ---- 屋内消火栓（令11条3項: ホース接続口まで水平距離25m/15m）
     if opt.hydrant:
         terms["FH"] = _place_hydrants(plan, rules.FH_RADIUS[opt.hydrant_type] * 1000)
+    if opt.sprinkler and opt.law:
+        _fill_sp_gaps(plan, designs, terms)
     # ---- 補助散水栓（規則13条の6第4項）: SPヘッドを設けない部分をSP配管から包含
     if opt.sprinkler and opt.sp_aux:
         covered = {t.room_id for t in terms["SP"]}
         area = [rm for rm in plan.rooms if rm.id not in covered and rm.use not in rules.SP_AUX_NOT_NEEDED]
         if area:
-            for t in _place_hydrants(plan, rules.SP_AUX_RADIUS * 1000, area=area, fixed=opt.aux_points):
-                terms["SP"].append(Terminal("SP", t.x, t.y, t.room_id, 1, "補助散水栓", rules.SP_AUX_BRANCH,
-                                            radius=rules.SP_AUX_RADIUS * 1000))
+            aux = [(t.x, t.y, t.room_id) for t in _place_hydrants(plan, rules.SP_AUX_RADIUS * 1000, area=area, fixed=opt.aux_points)]
+        else:                              # 全室にヘッドがあっても、図面に描かれた補助散水栓は残す（苫小牧錦岡 A-10）
+            aux = [(x, y, min(plan.rooms, key=lambda r: r.poly.distance(Point(x, y))).id) for x, y in opt.aux_points]
+        for x, y, rid in aux:
+            terms["SP"].append(Terminal("SP", x, y, rid, 1, "補助散水栓", rules.SP_AUX_BRANCH, radius=rules.SP_AUX_RADIUS * 1000))
     return designs, terms
 
 
@@ -841,6 +845,37 @@ def _estimate_fixtures(room):
         kinds = ["wc_tank"] * n + ["lav"] * max(1, n // 2)
     return [FixtureInsert(k, *(lambda p: (p.x, p.y))(ring.interpolate((i + 0.5) / len(kinds) * 0.5, normalized=True)),
                           "推定") for i, k in enumerate(kinds)]
+
+
+def _fill_sp_gaps(plan, designs, terms):
+    """法令順守版: 柱の通り芯に合わせた並べ方で散水が届かない所（0.3m2以上。selfcheck と同じ基準）に、ヘッドを足す。"""
+    heads = [t for t in terms["SP"] if t.label != "補助散水栓"]
+    if not heads:
+        return
+    cover = unary_union([Point(t.x, t.y).buffer(t.radius, 32) for t in heads])
+    by_id = {}
+    for t in heads:
+        by_id.setdefault(t.room_id, t)
+    for d in designs:
+        room = d.room
+        if room.id not in by_id:
+            continue
+        gap, n = room.poly.difference(cover), 0
+        # 小さな三角の残りも合わせて 0.3m2 以上になるので、大きい所から、残りが基準を下回るまで足す
+        while gap.area >= 0.3e6 and n < 20:
+            g = max(getattr(gap, "geoms", [gap]), key=lambda q: q.area)
+            p = g.representative_point()
+            inner = room.poly.buffer(-300)
+            if not inner.is_empty and not inner.contains(p):       # 壁から0.3m離す
+                q = inner.exterior if inner.geom_type == "Polygon" else inner
+                p = q.interpolate(q.project(p)) if hasattr(q, "interpolate") and q.geom_type == "LinearRing" else p
+            r = by_id[room.id].radius
+            terms["SP"].append(Terminal("SP", p.x, p.y, room.id, 1, "SPヘッド", radius=r))
+            c = Point(p.x, p.y).buffer(r, 32)
+            cover, gap, n = cover.union(c), gap.difference(c), n + 1
+        if n:
+            d.sp_heads += n
+            d.warnings.append(f"法令順守版: 柱の通り芯に合わせた並べ方では散水が届かない所があるため、ヘッドを {n} 個足しました（消防法施行令12条2項2号・施行規則13条の2の水平距離）。")
 
 
 def _place_hydrants(plan: Plan, r_mm: float, area=None, fixed=()):
