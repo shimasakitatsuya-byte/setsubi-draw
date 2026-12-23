@@ -104,6 +104,7 @@ class RoomDesign:
     exhaust_basis: str = ""
     cooling_kw: float = 0.0
     indoor_units: list = field(default_factory=list)
+    ac_kind: str = ""                 # 室内機の形（壁掛・スポット。空なら天井カセット）
     sp_heads: int = 0
     shop_fans: int = 0                # 売場の壁付給気ファンの台数（ダクトなし）
     shop_fan_m3h: float = 0.0
@@ -546,7 +547,8 @@ def design_rooms(plan: Plan, opt: Options):
         gen_m3h = 0
         # 設計側で足す売場の有圧換気扇（assumed）に風量がなければ、店の大きさに合った TRIAL の値を入れる
         vu = [dict(v, m3h=store_air.unit_m3h(v) or ((owner_std.SHOP_EA_SMALL_M3H if opt.small else owner_std.SHOP_EA_MAX_M3H) if u == "shop" and v.get("assumed") else 0.0))
-              for v in opt.vent_units if v["room"] == room.name]
+              for v in (store_air.split_hoods([v for v in opt.vent_units if v["room"] == room.name], getattr(getattr(plan, "outline", None), "exterior", None))
+                        if opt.owner == owner_std.TRIAL else [v for v in opt.vent_units if v["room"] == room.name])]
         if vu and opt.ventilation:
             q = sum(v["m3h"] for v in vu)
             d.exhaust_m3h = q
@@ -605,6 +607,7 @@ def design_rooms(plan: Plan, opt: Options):
                 for q_ in at:
                     t = Terminal("EA", q_[0], q_[1], room.id, v["m3h"] / len(at), "EA " + v["label"])
                     t.outlet = (v["x"], v["y"])
+                    t.hood = bool(v.get("hood")) and opt.owner == owner_std.TRIAL
                     terms["EA"].append(t)
             for (x, y) in _grid_points(room, 1, 300) if gen_m3h else []:
                 terms["EA"].append(Terminal("EA", x - 400, y, room.id, gen_m3h, "EA"))
@@ -650,6 +653,7 @@ def design_rooms(plan: Plan, opt: Options):
                 d.warnings.append(f"空調は{'仮の配置の' if opt.ac_assumed else '平面図に記載の'}機種 {n} 組（計 {tot:.1f}kW: " + "・".join(dict.fromkeys(a["label"] for a in au))
                                   + f"）。概算の冷房負荷 {kw:.1f}kW" + ("より小さいので、空調の設計者に負荷計算の確認が要ります。" if tot < kw * 0.95 else "を満たします。"))
             seika = [r for r in plan.rooms if "青果作業室" in (r.name or "")] if is_store and opt.owner == owner_std.TRIAL and not opt.ac_units else []
+            d.ac_kind = next((a["kind"] for a in au if a.get("kind")), owner_std.ac_kind(room.name) if opt.owner == owner_std.TRIAL else "")
             units_ = [au[i]["kw"] if au else unit for i in range(n)]
             pts_ = list(_grid_points(room, n, 600))
             if seika and room is min((r for r in plan.rooms if r.use == "shop"), key=lambda r: r.poly.distance(seika[0].poly)):

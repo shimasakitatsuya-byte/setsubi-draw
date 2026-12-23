@@ -590,12 +590,58 @@ def load_jww(path: str, wall_layers: list[str] | None = None, name_layers: list[
         body = _uu([w.buffer(1500) for w in walls]) if walls else None
         plan.outline_lines = [d for d in dashed if body is None or body.intersects(d)]
     plan.grid_lines = _grid_lines(doc, lid, plan)
+    plan.column_marks = _column_marks(doc, lid)
     try:
         plan.grid = jr.grid_labels(doc)
     except Exception:
         plan.grid = {"x": {}, "y": {}}
     plan.jww_layers = {f"{g:X}-{l:X}": n for (g, l), n in doc.layer_names.items() if n}
     return plan
+
+
+def _column_marks(doc, lid):
+    """平面図の柱の四角（一辺 400〜750mm の線が、同じ位置に何本もそろう）の中心 (xs, ys)。同じ値が3つ以上ある所だけ返す。"""
+    from . import jww_reader as jr
+    from collections import Counter, defaultdict
+    by = defaultdict(lambda: (defaultdict(set), defaultdict(set)))
+    for e in jr.entities_mm(doc):
+        if e.kind != "line":
+            continue
+        x1, y1, x2, y2 = e.data[:4]
+        dx, dy = abs(x1 - x2), abs(y1 - y2)
+        k = lid(e)
+        if dx < 1 and 400 <= dy <= 750:
+            by[k][0][round((y1 + y2) / 2)].add((round(x1), round(dy)))
+        elif dy < 1 and 400 <= dx <= 750:
+            by[k][1][round((x1 + x2) / 2)].add((round(y1), round(dx)))
+    best = ([], [])
+    for vs, hs in by.values():
+        # 左右の辺の中点が、上下の辺の中点と重なる正方形だけを柱とみる
+        cx, cy = Counter(), Counter()
+        for y, s in vs.items():
+            s = sorted(s)
+            for i, (xa, h) in enumerate(s):
+                for xb, h2 in s[i + 1:]:
+                    if h2 == h and abs(xb - xa - h) <= 30 and any(abs(c - (xa + xb) / 2) <= 2 for c in hs):
+                        cx[round((xa + xb) / 2)] += 1
+                        cy[y] += 1
+        got = ([x for x, n in cx.items() if n >= 3], [y for y, n in cy.items() if n >= 3])
+        if len(got[0]) + len(got[1]) > len(best[0]) + len(best[1]):
+            best = got
+    return best
+
+
+def column_shift(plan, grid):
+    """建物条件 grid_lines と、図面の柱の中心のずれ {"x": mm, "y": mm}。半分以上の通りが同じ向きに 100〜1000mm ずれているときだけ返す。"""
+    out = {}
+    for k, cs in zip("xy", getattr(plan, "column_marks", None) or ([], [])):
+        d = sorted(g - min(cs, key=lambda c: abs(c - g)) for g in grid[k]) if len(cs) >= 3 else []
+        d = [v for v in d if abs(v) <= 1000]
+        if len(d) >= 3:
+            m = d[len(d) // 2]
+            if abs(m) >= 100 and sum(abs(v - m) <= 50 for v in d) >= len(d) / 2:
+                out[k] = m
+    return out
 
 
 def _grid_lines(doc, lid, plan):
@@ -647,6 +693,9 @@ def translate(plan: Plan, dx: float, dy: float) -> Plan:
     gl = getattr(plan, "grid_lines", None)
     if gl:
         plan.grid_lines = ([x + dx for x in gl[0]], [y + dy for y in gl[1]])
+    cm = getattr(plan, "column_marks", None)
+    if cm:
+        plan.column_marks = ([x + dx for x in cm[0]], [y + dy for y in cm[1]])
     g = getattr(plan, "grid", None)
     if g:
         plan.grid = {"x": {k: v + dx for k, v in g["x"].items()}, "y": {k: v + dy for k, v in g["y"].items()}}

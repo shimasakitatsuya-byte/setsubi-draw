@@ -317,7 +317,7 @@ assert [_gt_o(owner_standard="trial"), _gt_o(owner_standard="trial", gt_outdoor=
 assert [_gt_o(), _gt_o(gt_indoor=True), _gt_o(cold_region=True), _gt_o(renovation=True), _gt_o(renovation=True, raised_floor=True)] == [True, False, False, False, True]
 assert any("TRIAL の標準で作業室ごとの室内型" in w for w in r8_.warnings)
 gt8_ = next(p for p, v in r8_.sources.items() if any(n.startswith("GT ") for n in v))
-assert all(int(re.search(r"D (\d+)A", s_[2]).group(1)) >= 100 for rt in r8_.routes["D"] for s_ in rt.segments if any(t.label == "GT出口" for t in rt.terminals) and math.dist(s_[1], gt8_) < 1500)
+assert all(int(re.search(r"D (\d+)A", s_[2]).group(1)) >= 100 for rt in r8_.routes["D"] for s_ in rt.segments if any(t.label == "GT出口" for t in rt.terminals) and math.dist(s_[0], gt8_) < 150)   # 阻集器から出る管（s_[0] が上流）。近くで合流する冷蔵庫の枝は見ない
 assert r8_.local_instant == [("鮮魚作業室", "電気湯沸器（瞬間式 40kW）")], r8_.local_instant
 # 梁下通し: 管の上端は基礎梁の下端＋離れより深い。100A なら 0.35+0.10+0.114。孔の指定があれば孔を優先。図面の桝が浅ければ × を出す
 assert round(od_.under_beam_depth(100, 0.35, 0.10), 3) == 0.564
@@ -681,4 +681,38 @@ for dep_, rel_, trial_, want_ in ((0.9, None, True, 1), (0.9, None, False, 0), (
     if want_:
         sg15_ = [s_ for rt_ in R15_.routes["D"] for s_ in rt_.segments]
         assert any("圧送" in s_[2] and math.dist(s_[1], (45000, -12000)) < 1 for s_ in sg15_) and not any("接続" in s_[2] for s_ in sg15_) and not hasattr(R15_, "sewer_arrival")
+# 東水巻の答え合わせ: 阻集器は冷蔵庫・冷凍庫の境目の壁の前、フードは1台に1本のダクト、界壁のある区画は横の外壁へ排気し売場の屋外機は屋上、空調機の番号の欠番、通り芯と柱のずれ
+from setsubi_draw import sizing as sz15_, store_air as sa15_, io_input as io15_
+rm15_ = lambda i_, n_, u_, *b_: Room(id=i_, poly=box(*b_), name=n_, use=u_)
+gt15_ = engine._gt_by_cold(Ns_(rooms=[rm15_(0, "精肉作業室", "workroom", 0, 0, 6000, 7000), rm15_(1, "精肉冷凍庫", "cold", 6000, 0, 10000, 3000), rm15_(2, "精肉冷蔵庫", "cold", 6000, 3000, 10000, 7000),
+                                      rm15_(3, "惣菜冷蔵庫", "cold", -4000, 0, 0, 7000)]), [rm15_(0, "精肉作業室", "workroom", 0, 0, 6000, 7000)])
+assert abs(gt15_[0] - 5550) < 5 and abs(gt15_[1] - 3000) < 400, gt15_
+assert engine._gt_by_cold(Ns_(rooms=[rm15_(0, "精肉作業室", "workroom", 0, 0, 6000, 7000)]), [rm15_(0, "精肉作業室", "workroom", 0, 0, 6000, 7000)]) is None
+assert [sz15_.hood_duct_size(q_) for q_ in (1370, 1490, 1090, 1710, 390)] == ["φ250", "φ250", "φ250", "φ300", "φ200"]
+v15_ = sa15_.split_hoods([{"room": "惣菜作業室", "x": 5000, "y": 0, "m3h": 0, "label": "フード スチコン・焼物器", "at": [[1000, 1000], [2000, 1000]], "hood": [[1150, 1200], [900, 1120]]},
+                          {"room": "惣菜作業室", "x": 5600, "y": 0, "m3h": 0, "label": "フード フライヤー", "at": [3000, 1000], "hood": [2100, 750]}], box(0, 0, 20000, 20000).exterior)
+assert [v_["label"] for v_ in v15_] == ["フード スチコン", "フード 焼物器", "フード フライヤー"] and [sa15_.unit_m3h(v_) for v_ in v15_] == [1500, 1090, 1710]
+assert min(math.dist((a_["x"], a_["y"]), (b_["x"], b_["y"])) for a_ in v15_ for b_ in v15_ if a_ is not b_) > 549
+n15_ = [f"{k_:03d}" for k_ in range(1, 24)]
+assert engine._unit_number_gap([k_ for k_ in n15_ if k_ != "021"] + ["900", "500"]) == ["021"] and engine._unit_number_gap(n15_) == [] and engine._unit_number_gap(["001", "009"]) == []
+assert [os_.ac_kind(n_) for n_ in ("寿司作業室", "惣菜作業室", "鮮魚作業室")] == ["壁掛", "スポット", ""]
+cm15_ = Ns_(column_marks=([0, 9000, 18000, 27000], [0, 9000, 18000]))
+assert io15_.column_shift(cm15_, {"x": [-255, 8745, 17745, 26745], "y": [0, 9000, 18000]}) == {"x": -255} and io15_.column_shift(Ns_(), {"x": [0, 1, 2], "y": [0, 1, 2]}) == {}
+F15_ = FloorInfo(name="1F", level=1, path="samples/sample_office.dxf",
+                 room_polys=[{"name": "売場", "poly": [[0, 0], [40000, 0], [40000, 30000], [0, 30000]]},
+                             {"name": "風除室", "poly": [[20000, -6000], [30000, -6000], [30000, 0], [20000, 0]]},
+                             {"name": "客用トイレ(男)", "poly": [[30000, -6000], [36000, -6000], [36000, 0], [30000, 0]]},
+                             {"name": "事務室", "poly": [[36000, -6000], [60000, -6000], [60000, 0], [36000, 0]]},
+                             {"name": "精肉作業室", "poly": [[40000, 0], [60000, 0], [60000, 30000], [40000, 30000]]}])
+k15_ = dict(fire_use="4", total_area=2000, owner_standard="trial", floors_above=1, floors=[F15_],
+            ac_units=[{"room": "売場", "kw": 25, "label": "25kW", "at": [[10000, 10000], [20000, 10000]]}, {"room": "事務室", "kw": 10, "label": "10kW", "at": [[48000, -3000]]}])
+p15_ = engine.run_building(BuildingConditions(**k15_, party_walls=[[[0, -500], [0, 30000]], [[0, 30000], [40000, 30000]]])).floors[0]
+q15_ = engine.run_building(BuildingConditions(**k15_)).floors[0]
+front15_ = lambda r_: [rt.source for rt in r_.routes["EA"] if rt.source[1] < -5000 and rt.source[0] < 59000]
+assert not front15_(p15_) and front15_(q15_), (front15_(p15_), front15_(q15_))
+wc15_ = [rt.source for rt in p15_.routes["EA"]]
+assert min(math.dist(a_, b_) for i_, a_ in enumerate(wc15_) for b_ in wc15_[i_ + 1:]) > 500, wc15_
+roof15_ = lambda r_: [p_ for p_, v_ in r_.sources.items() if "屋外機（屋上へ）" in v_]
+assert len(roof15_(p15_)) == 1 and not roof15_(q15_) and any("屋上の荷重" in w for w in p15_.warnings)
+assert sum("屋外機" in v_ for v_ in p15_.sources.values()) == 1 and sum("屋外機" in v_ for v_ in q15_.sources.values()) == 2
 print("OK")
