@@ -11,6 +11,8 @@ from shapely.ops import nearest_points, unary_union
 from .model import Plan, Room, Terminal
 from . import rules
 
+MOP_ROOM_NEAR = 6000      # この距離 [mm] 以内の掃除用具庫に掃除用流しが描かれていれば、客用トイレ男子の室内には足さない
+
 
 @dataclass
 class Options:
@@ -683,7 +685,9 @@ def design_rooms(plan: Plan, opt: Options):
             elif "生ごみ" in nm_ or "生ゴミ" in nm_:
                 room.fixtures = [FixtureInsert("sump", c.x, c.y, "推定（生ごみ庫のバスケット桝 DT。ドリームホープ館 器具表）")]
         if (opt.store_rules and u == "toilet" and "客用" in (room.name or "") and "男" in (room.name or "")
-                and not any(f.kind == "mop" for f in room.fixtures)):
+                and not any(f.kind == "mop" for f in room.fixtures)
+                and not any(f.kind == "mop" and r.poly.distance(room.poly) < MOP_ROOM_NEAR for r in plan.rooms for f in r.fixtures)):
+            # 図面の掃除用流しが客用トイレのすぐ隣の掃除用具庫にある店（日向日知屋 A-11）では、男子の室内に足さない
             from .model import FixtureInsert
             c = room.poly.representative_point()
             room.fixtures = room.fixtures + [FixtureInsert("mop", c.x, c.y, "推定（客用トイレ男子の掃除流し SK。ドリームホープ館 器具表）")]

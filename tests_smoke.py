@@ -448,4 +448,14 @@ try:
     raise AssertionError("倉庫の外壁にない給気口を受け入れた")
 except ValueError:
     pass
+# 日向日知屋の図: 掃除用流しが客用トイレの隣の掃除用具庫に描かれていれば、男子の室内に足さない
+F12_ = FloorInfo(name="1F", level=1, path="samples/sample_office.dxf",
+                 room_polys=[{"name": "売場", "poly": [[0, 0], [60000, 0], [60000, 60000], [0, 60000]]},
+                             {"name": "客用トイレ(男)", "poly": [[60000, 0], [64000, 0], [64000, 5000], [60000, 5000]]},
+                             {"name": "掃除用具庫1", "poly": [[64000, 0], [66000, 0], [66000, 5000], [64000, 5000]]}])
+for mop_ in (False, True):
+    F12_.fixture_points = [[61000, 1000, "wc_tank"]] + ([[65000, 2000, "mop"]] if mop_ else [])
+    g12_ = engine.run_building(BuildingConditions(fire_use="4", total_area=4200, owner_standard="trial", floors_above=1, floors=[F12_])).floors[0]
+    sk_ = [t.room_id for rt in g12_.routes["CW"] for t in rt.terminals if t.label == "掃除用流し"]
+    assert sk_ == ([2] if mop_ else [1]), sk_
 print("OK")

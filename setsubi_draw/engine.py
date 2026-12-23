@@ -1256,6 +1256,7 @@ def _add_kitchen(R, plan, ksh, terms, opt):
             print("KC", c.kind, c.size, round(c.x), round(c.y), round(x), round(y), r_, c.text[:20])
         print("TF", tf)
     _out = 0
+    strays = []
     if ksh.get("points"):
         # 建物条件で接続点を平面図の座標で指定（自動の読取りの代わり）
         from .kitchen_reader import Connection
@@ -1268,6 +1269,8 @@ def _add_kitchen(R, plan, ksh, terms, opt):
         if ksh.get("transform") and not plan.outline.buffer(300).contains(Point(x, y)):
             _out += 1          # 引出線の読み違い（隣の図・凡例に伸びた線）で建物の外に出た接続点は使わない（GR大野城）
             continue
+        if _zone is not None and not ksh.get("points") and not _zone.contains(Point(x, y)):
+            strays.append(f"{c.kind} {c.size}A ({x:.0f},{y:.0f})")
         rid = next((r.id for r in plan.rooms if r.poly.contains(Point(x, y))), None)
         if rid is None:
             rid = min(plan.rooms, key=lambda r: r.poly.distance(Point(x, y))).id
@@ -1283,6 +1286,10 @@ def _add_kitchen(R, plan, ksh, terms, opt):
         cnt = int(m_.group(1)) if m_ else 1          # 「排水 50A ×2箇所」は1つの引出線で2か所（今宿 精肉のシンク2台）。位置は1点にまとめ、負荷は数だけ入れる
         terms[c.kind].append(Terminal(c.kind, x, y, rid, load * cnt, note + (f"（{cnt}か所）" if cnt > 1 else ""), c.size))
         n[c.kind] += cnt
+    if strays:
+        # 大半は室に入っても一部が隣の室へずれることがある（日向日知屋 寿司: 左右勝手の図を合わせ違え、排水1点が通路に落ちた）
+        R.warnings.append(f"厨房図 {path.split('/')[-1]}: {label} の外に出た接続点が {len(strays)} 個あります（{'・'.join(strays)}）。"
+                          "位置合わせが合っているか、平面図のシンクの位置と見比べ、違うときは建物条件の points で指定してください。")
     # 厨房図の接続点が入った室では、室の大きさから推定した流し・手洗器を取り除く（二重計上を避ける）。
     # 床排水（集水桝）は厨房図に含まれない設備工事なので残す
     new_ = {k: terms[k][len0[k]:] for k in ("CW", "D")}
