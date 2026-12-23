@@ -10,7 +10,7 @@ from __future__ import annotations
 import math
 import re
 
-from . import rules
+from . import modes, rules
 from .selfcheck import ASK, NG, OK
 
 OUT = "対象外"
@@ -126,7 +126,7 @@ def run(R, cond):
         t, d = take("ヘッドの散水が届かない所（0.3m²以上）")
         add("消防法施行令 12条2項2号・施行規則 13条の2", "ヘッドまでの水平距離。高感度型は R＝X・r（耐火 X＝1、それ以外 0.9）", f"{lim:g}m で配置。届かない所: {t}", d)
         r = cond.sp_radius or (rules.SP_HS_RADIUS if cond.hs_sprinkler else 0)
-        n = rules.sp_simultaneous(cond.fire_use, r if cond.hs_sprinkler else 0, cond.floors_above)
+        n = modes.sp_heads(cond)
         add("消防法施行規則 13条の6 1項", "水源はヘッドの個数×1.6m³。(4)項は15個、有効散水半径2.6mで12個、2.8mで11個", f"{n}個、{n * 1.6:.1f}m³", OK)
         bare = [r_.name for r_ in R.plan.rooms if re.search("冷蔵|冷凍|PC保管", r_.name or "") and
                 not any(t_.room_id == r_.id and t_.label == "SPヘッド" for rt in R.routes["SP"] for t_ in rt.terminals)]

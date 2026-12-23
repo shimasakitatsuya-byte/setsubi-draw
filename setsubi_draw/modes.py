@@ -37,12 +37,31 @@ def note(m):
 # 新しい3店（おいらせ・花巻 3,200×5、苫小牧錦岡 3,550×5）は、売場が 3,633〜4,245m2 と違っても給気口は5か所で、1か所の風量の方を変えている
 SHOP_INLET_N = 5
 SHOP_INLET_MAX = 3550.0
-# 落としどころ版の売場の有圧換気扇: おいらせ・花巻・今宿・苫小牧錦岡とも2台。意匠図の印はおいらせ・苫小牧錦岡とも6か所だった
+# 落としどころ版の売場の有圧換気扇: 寒冷地（おいらせ・花巻・苫小牧錦岡）と小型店（今宿）は2台。意匠図の印はおいらせ・苫小牧錦岡とも6か所だった
+#   温暖地の大きい店は減らない（富田林: 意匠図5台→設備図6台、名古屋秋葉 6台）ので、2台にまとめない
 SHOP_FANS = 2
 SHOP_FAN_MAX = 3700.0         # 苫小牧錦岡 機械-12 FE-1 3,700×2
 # 落としどころ版の流水検知装置1個の警戒区域の上限 [m2]。苫小牧錦岡は店舗(1)＋倉庫・通路の約4,000m2 を1個で受ける（機械-07 系統図）
 #   3,000m2 は消防法施行規則14条にはなく、各消防本部の審査基準なので、所轄の了解が要る
 SP_ZONE_MAX = 4100
+# 落としどころ版の水源の同時開放個数: 有効散水半径 2.8m のヘッドでも、機器表は 2.6m と同じ12個・19.2m3・1,080L/分（宮田・おいらせ・富田林）。
+#   施行規則13条の6 の2.8m の値は11個なので、12個は法より多い側
+SP_HEADS_MIN = 12
+
+
+def merge_shop_fans(cond_cold, small):
+    """落としどころ版で、売場の有圧換気扇を2台にまとめる店か。"""
+    return bool(cond_cold or small)
+
+
+def sp_heads(cond):
+    """水源・ポンプの計算に使うヘッドの個数。落としどころ版の TRIAL の高感度型は12個より少なくしない。"""
+    from . import owner_std, rules
+    hs = bool(getattr(cond, "hs_sprinkler", False))
+    n = rules.sp_simultaneous(cond.fire_use, (getattr(cond, "sp_radius", 0) or rules.SP_HS_RADIUS) if hs else 0, cond.floors_above)
+    if hs and getattr(cond, "drawing_mode", "") == PRACTICE and owner_std.is_trial(cond) and str(cond.fire_use).startswith("4"):
+        return max(n, SP_HEADS_MIN)
+    return n
 
 
 def shop_inlets(area_m2, unit):
