@@ -93,6 +93,7 @@ class RoomDesign:
     shop_fans: int = 0                # 売場の壁付給気ファンの台数（ダクトなし）
     shop_fan_m3h: float = 0.0
     pass_m3h: float = 0.0             # 売場・通路からのパスで補う風量（TRIAL標準）
+    transfer: tuple | None = None     # 売場から送風機で送る (台数, 1台の風量)（倉庫。TRIAL標準）
     smoke_m3min: float = 0.0
     warnings: list = field(default_factory=list)
 
@@ -302,6 +303,7 @@ def design_rooms(plan: Plan, opt: Options):
     designs: list[RoomDesign] = []
     terms: dict[str, list[Terminal]] = {k: [] for k in rules.SYSTEMS}
     h = opt.ceiling_h
+    rooms_use = {r.name: r.use for r in plan.rooms}
     for room in plan.rooms:
         d = RoomDesign(room)
         A = room.area_m2
@@ -409,6 +411,13 @@ def design_rooms(plan: Plan, opt: Options):
                 d.exhaust_basis = (f"寿司作業室のフード排気 {hood:.0f} m3/h（建物条件 sushi_hood_m3h）"
                                    f"＋室の換気 → {d.exhaust_m3h:.0f} m3/h")
                 trial_sa = math.ceil(hood * owner_std.SOZAI_MAKEUP_RATIO / 10) * 10
+            elif u == "storage" and A >= 100 and any(v.get("wall") and rooms_use.get(v["room"]) == "shop" for v in opt.vent_units):
+                n_t = max(1, round(A / owner_std.STORE_TRANSFER_AREA))
+                d.exhaust_m3h = owner_std.STORE_TRANSFER_EA
+                d.transfer = (n_t, owner_std.STORE_TRANSFER_M3H)
+                trial_sa = 0
+                d.exhaust_basis = (f"TRIAL標準: 売場から送風機 {n_t}台 × {owner_std.STORE_TRANSFER_M3H} m3/h で送り、壁の有圧換気扇で "
+                                   f"{owner_std.STORE_TRANSFER_EA} m3/h を出す（名古屋秋葉・上熊本。残りは作業室・便所の排気へ回る）")
             elif u == "storage" and A >= 100:
                 n_fs = max(1, math.ceil(A / owner_std.STORE_FS_AREA))
                 d.exhaust_m3h = 0
@@ -545,6 +554,10 @@ def design_rooms(plan: Plan, opt: Options):
             unit = next(c for c in rules.INDOOR_UNIT_KW if c >= kw / n - 1e-6) if kw / n <= rules.INDOOR_UNIT_KW[-1] else rules.INDOOR_UNIT_KW[-1]
             if is_store:
                 unit = rules.SHOP_PAC_KW
+            t_kw = owner_std.ac_kw(room.name, A) if opt.owner == owner_std.TRIAL and not is_store else None
+            if t_kw:
+                n, unit = 1, t_kw
+                d.warnings.append(f"空調の能力 {t_kw:g}kW は、TRIALの過去の機器表の能力÷面積から決めた目安です（負荷計算ではありません）。")
             au = [a for a in opt.ac_units if a["room"] == room.name]
             if opt.ac_units and not au:
                 d.warnings = [w for w in d.warnings if not w.startswith("売場の空調は空冷パッケージ")]

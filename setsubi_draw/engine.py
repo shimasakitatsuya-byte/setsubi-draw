@@ -381,12 +381,16 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
         load = router.accumulate(parent, cells, ts)
         mins = router.accumulate(parent, cells, [type(t)(t.system, t.x, t.y, t.room_id, t.min_size) for t in ts], "max")
         nv = router.accumulate(parent, cells, [type(t)(t.system, t.x, t.y, t.room_id, 1) for t in ts]) if sysk == "V" else {}
+        main100 = sysk == "D" and owner_std.is_trial(cond) and cond.floors_above == 1
+        nd = router.accumulate(parent, cells, [type(t)(t.system, t.x, t.y, t.room_id, 1) for t in ts]) if main100 else {}
 
         def label(c, sysk=sysk, load=load, mins=mins):
             L, m = load.get(c, 0), int(mins.get(c, 0))
             if sysk in ("CW", "HW"):
                 return f"{sysk} {sizing.water_size(L, fv and sysk == 'CW', max(m, 15))[0]}A"
             if sysk == "D":
+                if main100 and nd.get(c, 0) >= 2:
+                    m = max(m, owner_std.DRAIN_MAIN_MIN)
                 a, s = sizing.drain_size(L, max(m, 40))
                 return f"D {a}A {s}"
             if sysk == "V":
@@ -471,10 +475,11 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
                 gx, gy = float(_gp[0][0]), float(_gp[0][1])
             dist = min(math.hypot(gx - t.x, gy - t.y) for t in rt) if _gp else math.hypot(gx - last.x, gy - last.y)
             gname = "＋".join(dict.fromkeys(plan.rooms[x].name for x in grp))
-            name = f"GT グリース阻集器（{gname}）"
+            lit = owner_std.gt_liter(gname) if owner_std.is_trial(cond) else None
+            name = f"GT グリース阻集器{f' {lit}L' if lit else ''}（{gname}）"
             _route_pipe("D", (gx, gy), rt, False, name)
             out.append(Terminal("D", gx, gy, rid, sum(t.load for t in rt), "GT出口", max(t.min_size for t in rt)))
-            notes.append(f"{gname}（最終器具から{dist / 1000:.1f}m）")
+            notes.append(f"{gname}（{f'{lit}L・' if lit else ''}最終器具から{dist / 1000:.1f}m）")
             if dist > rules.GT_MAX_DIST * 1000:
                 R.warnings.append(f"[{room.name}] グリース阻集器が最終の排水器具から{dist / 1000:.1f}mで、"
                                   f"{rules.GT_MAX_DIST:.0f}mを超えています。位置を確認してください。")
@@ -509,7 +514,7 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
                 if gt_out and food_ids:     # 油脂系統と一般系統は別々にまとめる（汚水を阻集器に通さない）
                     cl = _cluster([t for t in ts if t.room_id in food_ids], rules.PERIM_CLUSTER * 1000) + \
                         _cluster([t for t in ts if t.room_id not in food_ids], rules.PERIM_CLUSTER * 1000)
-                elif owner_std.is_trial(cond) and not getattr(cond, "beam_sleeves", None):
+                elif owner_std.is_trial(cond) and (not getattr(cond, "beam_sleeves", None) or getattr(cond, "beam_sleeves_proposed", False)):
                     cl = _by_room(plan, ts, rules.PERIM_CLUSTER * 1000)
                 else:
                     cl = _cluster(ts, rules.PERIM_CLUSTER * 1000)
@@ -866,7 +871,7 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
     _given_items(R, cond)
     if owner_std.is_trial(cond) and opt.ventilation:
         store_air.place(R, plan, designs, getattr(cond, "supply_fans", None))
-    _place_extinguishers(R, plan)
+    _place_extinguishers(R, plan, cond)
     if owner_std.is_trial(cond):
         _trial_kitchen_extinguishers(R, plan)
     if getattr(cond, "cold_region", False):
@@ -1481,7 +1486,7 @@ def _trial_kitchen_extinguishers(R, plan):
                       "消防の指示で全部を強化液とした店もあります（名古屋秋葉: 延べ面積/100/2 本以上）。所轄に確認してください。")
 
 
-def _place_extinguishers(R, plan):
+def _place_extinguishers(R, plan, cond):
     """消火器（消防法施行規則6条6項: 防火対象物の各部分から歩行距離20m以下）。
     歩行距離を直線距離 rules.EXT_RADIUS に読み替え、床の各部分を覆うよう貪欲法で置き、最寄りの壁際へ寄せる。"""
     import numpy as np
@@ -1498,7 +1503,8 @@ def _place_extinguishers(R, plan):
     P = np.c_[X[m], Y[m]]
     if not len(P):
         return
-    rad = rules.EXT_RADIUS * 1000
+    rad_m = owner_std.EXT_RADIUS if owner_std.is_trial(cond) else rules.EXT_RADIUS
+    rad = rad_m * 1000
     todo = np.ones(len(P), bool)
     chosen = []
     while todo.any():
@@ -1519,7 +1525,7 @@ def _place_extinguishers(R, plan):
         R.sources.setdefault((round(x), round(y)), []).append("消火器 ABC10型")
     R.extinguishers = out
     R.warnings.append(f"消火器（ABC10型）{len(out)} 本を、床の各部分から歩行距離20m以下（消防法施行規則6条6項）となるよう"
-                      f"直線距離 {rules.EXT_RADIUS:.0f}m の範囲で配置しました（棚・壁の回り込みで歩行距離が延びる所は追加）。")
+                      f"直線距離 {rad_m:.0f}m の範囲で配置しました（棚・壁の回り込みで歩行距離が延びる所は追加）。")
 
 
 def _downspouts(cond, plan):

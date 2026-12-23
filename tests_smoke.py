@@ -183,6 +183,12 @@ def _chk(**k):
 r4_, c4_ = _chk()
 assert r4_.shop_oa_m3h == 22000 and any(p.system == "OA" for p in r4_.penetrations)
 assert c4_["給気と排気の釣り合い"] == "×" and c4_["売場 の面積"] == "○" and c4_["倉庫 の面積"] == "×"
-_, c5_ = _chk(vent_units=[{"room": "売場", "x": 0, "y": 5000 + 3000 * i, "m3h": 2700, "label": f"EF-{i}", "wall": True, "assumed": True} for i in range(9)])
+c5r_, c5_ = _chk(vent_units=[{"room": "売場", "x": 0, "y": 5000 + 3000 * i, "m3h": 2700, "label": f"EF-{i}", "wall": True, "assumed": True} for i in range(7)])
+# 売場に有圧換気扇がある TRIAL の店は、倉庫へ外気を入れず売場から送風機で送る（名古屋秋葉・上熊本）
+assert sum(n.startswith("FE 送風機") for v in c5r_.sources.values() for n in v) == 4 and [d.exhaust_m3h for d in c5r_.designs if d.room.name == "倉庫"] == [2600]
 assert c5_["給気と排気の釣り合い"] == "○" and c5_["売場の外気（1人毎時30m³の指標）"] == "○"
+# 上熊本の答えで決めた値: 作業室の空調の能力とグリース阻集器の容量
+from setsubi_draw import owner_std as os_
+assert os_.gt_liter("精肉作業室") == 65 and os_.gt_liter("寿司作業室＋鮮魚作業室") == 80 and os_.gt_liter("惣菜作業室") == 100
+assert os_.ac_kw("精肉作業室", 66.4) == 14.0 and os_.ac_kw("鮮魚作業室", 47.1) == 12.5 and os_.ac_kw("寿司作業室", 23.6) == 5.6
 print("OK")

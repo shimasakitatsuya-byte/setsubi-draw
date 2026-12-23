@@ -166,7 +166,7 @@ def compute(B) -> Takeoff:
         for d in r.designs:
             for v in getattr(d, "vent_units", None) or []:
                 if v.get("wall"):
-                    T.add(fl, "EA", "3 器具・機器", "有圧換気扇（売場・壁付、ウェザーカバー付）", "", f"{v['m3h']:.0f}m3/h", "台", 1)
+                    T.add(fl, "EA", "3 器具・機器", ("有圧換気扇（売場・壁付、ウェザーカバー付）" if d.room.use == "shop" else "有圧換気扇（壁付、ウェザーカバー付）"), "", f"{v['m3h']:.0f}m3/h", "台", 1)
         for xy, names in r.sources.items():
             for nm in names:
                 if nm == "屋外機":
@@ -181,10 +181,17 @@ def compute(B) -> Takeoff:
                     T.add(fl, "D", "3 器具・機器", "屋外桝（汚水・雑排水）", "", "", "箇所", 1)
                 elif nm.startswith("パス"):
                     T.add(fl, "OA", "3 器具・機器", "パス（天井の制気口）" + ("・FD付" if "FD付" in nm else ""), "", nm.split()[1], "箇所", 1)
+                elif nm.startswith("FE 送風機"):
+                    T.add(fl, "EA", "3 器具・機器", "送風機（売場→倉庫）" + ("・防火ダンパー付" if "防火ダンパー" in nm else ""), "", nm.split()[2].split("（")[0], "台", 1)
                 elif nm.startswith("エアー搬送ファン"):
                     T.add(fl, "OA", "3 器具・機器", "エアー搬送ファン", "", nm.split()[1], "台", 1)
                 elif nm.startswith("EA 作業室天井内"):
                     T.add(fl, "EA", "3 器具・機器", "有圧換気扇（作業室天井内・温度で運転）", "", f"{owner_std.WORK_CEILING_EA}m3/h", "台", 1)
+                elif "グリース阻集器" in nm:
+                    vol = re.search(r"\d+L", nm)
+                    T.add(fl, "D", "3 器具・機器", "グリース阻集器" + ("（屋外）" if "屋外" in nm else ""), "", vol.group(0) if vol else "", "台", 1)
+                elif nm.startswith("消火器"):
+                    T.add(fl, "SP", "3 器具・機器", "消火器", "", nm.split(None, 1)[-1], "本", 1)
                 elif nm.startswith("DT-1"):
                     T.add(fl, "D", "3 器具・機器", "カゴ付SUS排水桝 DT-1", "", "", "箇所", 1)
                 elif "受水槽" in nm:

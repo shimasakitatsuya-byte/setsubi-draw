@@ -145,6 +145,22 @@ def place(R, plan, designs, supply_fans=None):
                           "（TRIAL標準。草津矢橋・郡山八山田・宮田・名古屋秋葉の換気設備図）。防火区画を通るパスは防火ダンパー付きとします。")
     if alone:
         R.warnings.append("売場・通路に接していないためパスを置けない室: " + "・".join(alone) + "。給気の取り方を決めてください。")
+    # ---- 売場 → 倉庫の送風機
+    for d in designs:
+        if not getattr(d, "transfer", None):
+            continue
+        n_t, q_t = d.transfer
+        walls = [(d.room.poly.exterior.intersection(r.poly.buffer(400)), r) for r in plan.rooms if r.use == "shop"]
+        walls = [(max(getattr(g, "geoms", [g]), key=lambda k: k.length), r) for g, r in walls if g.length > 600]
+        if not walls:
+            R.warnings.append(f"[{d.room.name}] 売場に接していないため、売場から送る送風機の位置を決められません。")
+            continue
+        ln, shop = max(walls, key=lambda w: w[0].length)
+        fd = any(l.distance(ln) < 600 for l in getattr(plan, "fire_lines", None) or [])
+        for i in range(n_t):
+            put(ln.interpolate((i + 0.5) / n_t, normalized=True), f"FE 送風機 {q_t:.0f}m3/h（{shop.name}→{d.room.name}）" + ("・防火ダンパー付" if fd else ""))
+        R.warnings.append(f"[{d.room.name}] 外からの給気ファンではなく、{shop.name}の空気を送風機 {n_t} 台（各 {q_t:.0f} m3/h）で送り、壁の有圧換気扇 "
+                          f"{d.exhaust_m3h:.0f} m3/h で出します（TRIAL標準。名古屋秋葉・上熊本の換気設備図）。" + ("防火区画を通るので防火ダンパー付きとします。" if fd else ""))
     # ---- 売場の給気口
     fans = [(v["x"], v["y"], v["m3h"]) for d in designs if d.room.use == "shop" for v in getattr(d, "vent_units", None) or [] if v.get("wall")]
     if supply_fans:

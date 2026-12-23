@@ -50,6 +50,10 @@ def run(R, cond):
         add("図面の食い違い", f"{nm} の面積", f"図の範囲 {a:,.1f}m² / 面積表 {a0:,.1f}m²（差 {e:.1%}）", OK if e <= 0.03 else NG)
     for nm, n, n0, src in getattr(cond, "count_check", None) or []:
         add("図面の食い違い", nm, f"この図 {n} / {src} {n0}", OK if n == n0 else NG)
+    from . import owner_std
+    if owner_std.is_trial(cond) and R.routes.get("SP") and getattr(cond, "hs_sprinkler", False) and not getattr(cond, "sp_radius", 0):
+        add("図面の食い違い", "スプリンクラーの散水半径", "2.6m で並べた。TRIAL は 2.6m の店（草津矢橋・名古屋秋葉）と 2.8m の店（宮若宮田・上熊本）があり、"
+            "売場のヘッドの数が約3割違う。消火の機器表と平面図の円の半径を両方見て決める（上熊本は機器表 2.6m・平面図 2.8m で食い違う）", ASK)
     # ---- 空気
     if R.routes.get("OA") or R.routes.get("EA"):
         oa, ea, hot = _air_balance(R)
