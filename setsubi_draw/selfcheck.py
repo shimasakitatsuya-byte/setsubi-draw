@@ -60,8 +60,14 @@ def run(R, cond):
     # ---- 空気
     if R.routes.get("OA") or R.routes.get("EA"):
         oa, ea, hot = _air_balance(R)
+        mx = getattr(R, "shop_oa_max", 0)
+        if mx:
+            # 売場の給気口は送風機のない開口なので、出る量に合わせて入る。口の大きさは天井内の換気扇が動く時の最大で決め、ここは止まっている時で比べる
+            oa, hot = oa - (mx - R.shop_oa_m3h), 0
         gap = oa - ea
         txt = f"入る {oa:,.0f} − 出る {ea:,.0f} ＝ {gap:+,.0f} m³/h"
+        if mx:
+            txt += f"（作業室の天井内の換気扇が動く時も、給気口は最大 {mx:,.0f} m³/h まで入る大きさ）"
         if hot:
             txt += f"。作業室の天井内の換気扇（{hot:,.0f}）が動くと {gap - hot:+,.0f} m³/h"
         add("自然法則", "給気と排気の釣り合い", txt, OK if abs(gap) <= 0.1 * max(oa, ea) and abs(gap - hot) <= 0.1 * max(oa, ea) else NG)
@@ -129,6 +135,32 @@ def run(R, cond):
         x = [p for d in D for r in RD for p in [d.intersection(r)] if not p.is_empty]
         c = {(round(p.centroid.x / 1000), round(p.centroid.y / 1000)) for p in x}
         add("自然法則", "汚水管と雨水管の平面での交差", f"{len(c)} か所。重力で流す管どうしなので管底の高さで上下を決める", ASK if c else OK)
+    # ---- 給水の埋設管と汚水管の交差: 給水が汚水より下だと、汚水が漏れたときに給水が汚れるおそれがある（図面の桝の管底が分かる店だけ）
+    dep = {n: v for n, _, _, v in getattr(R, "pit_table", None) or []}
+    pits = {p["no"]: p for p in getattr(cond, "sewer_pits", None) or []}
+    wd = getattr(cond, "water_depth", 0) or getattr(cond, "frost_depth", 0)
+    if dep and wd:
+        CWb = [LineString([a, b]) for rt in R.routes.get("CW", []) for a, b, lab in rt.segments if "埋設" in lab and math.dist(a, b) > 1]
+        low, at = [], set()
+        for no, p in pits.items():
+            if no not in dep or p["to"] not in dep:
+                continue
+            a, b = p["xy"], pits[p["to"]]["xy"]
+            ln = LineString([a, b])
+            for w in CWb:
+                x = w.intersection(ln)
+                if x.is_empty:
+                    continue
+                x = x.centroid
+                if (round(x.x, -2), round(x.y, -2)) in at:
+                    continue
+                at.add((round(x.x, -2), round(x.y, -2)))
+                inv = dep[no] + (dep[p["to"]] - dep[no]) * math.dist(a, (x.x, x.y)) / max(ln.length, 1)
+                if wd > inv - 0.15:             # 汚水管の上端（100A で管底の約0.11m上）より給水が上にない
+                    low.append(f"桝{no}と{p['to']}の間（汚水の管底 GL-{inv:.2f}m）")
+        if at:
+            add("自然法則", "給水の埋設管と汚水管の交差", f"{len(at)} か所。給水 GL-{wd:g}m が汚水より上にない所: " + ("・".join(low) + "。交差する所は、給水を汚水の上に通して保温するか、さや管に入れる" if low else "なし"),
+                ASK if low else OK)
     # ---- 冷媒管の長さ
     L = [(sum(math.dist(a, b) for a, b, _ in rt.segments) / 1000, rt) for rt in R.routes.get("R", [])]
     if L:

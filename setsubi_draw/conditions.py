@@ -140,14 +140,15 @@ class BuildingConditions:
     given_pipes: list = field(default_factory=list)
     given_note: str = ""               # その根拠（図面名）
     detail_views: list = field(default_factory=list)   # 拡大図の範囲 [{name, box:[x0,y0,x1,y1], floor?}]。系統ごとにPNGを追加で描く
-    store_transfer: bool = True        # TRIAL の倉庫（100m2以上）に送風機・換気扇を置く。False=倉庫の専用の換気を設けない（おいらせ）
+    store_transfer: bool | None = None  # TRIAL の倉庫（100m2以上）に送風機・換気扇を置く。False=倉庫の専用の換気を設けない。None=自動（寒冷地で売場に排気扇がある店は設けない。おいらせ・花巻）
+    elec_points: list = field(default_factory=list)   # 屋外のキュービクル・発電機のそばの消火器の位置 [[x, y, 名前]]（花巻 機械-10）
     aux_points: list = field(default_factory=list)   # 図面の補助散水栓の位置 [[x, y]]。先に置き、足りない範囲だけ追加する
     drain_start_depth: float = 0.0     # 屋外排水の起点の管底深さ [m]（設計GLから。基礎梁の下を通す・構内の地盤が設計GLより低い等。0=標準）
     drain_start_note: str = ""         # その理由
     existing_ac: bool = False          # 既存の空調（天井カセット・屋外機）を再利用する改修（GR大野城 1F「天カセの×はフサギ」）: 屋外機・冷媒配管を新設しない
     renovation: bool = False           # 既存建物の改修（伊勢崎 2026-12-17: 屋外排水を新設しにくいので GT は作業室ごとの室内型。機器表 GT-1〜3 室内）
     cold_region: bool = False          # 寒冷地（給水の地下型水抜栓・凍結深度・SP不凍液の注記）
-    water_depth: float = 0.0           # 図面に描かれた給水の埋設の深さ [m]（GLから管まで）。あれば寒冷地の標準の深さより優先（花巻 A-09 FL-750）
+    water_depth: float = 0.0           # 図面に描かれた給水の埋設の深さ [m]（GLから管まで）。寒冷地の TRIAL は標準の 1.2m と深い方（花巻 A-09 は FL-750、機械-03 は1.2m）
     water_depth_note: str = ""         # その根拠
     roof_plan: str = ""                # 屋根伏図（JWW）: 竪樋の位置（雨水）
     sp_layout: str = ""                # SPの並べ方 "column"（柱の通り芯）/ "gondola"（ゴンドラ通路）。空なら rules.SP_LAYOUT

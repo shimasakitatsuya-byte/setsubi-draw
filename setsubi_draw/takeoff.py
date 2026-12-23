@@ -194,8 +194,8 @@ def compute(B) -> Takeoff:
                     T.add(fl, "D", "3 器具・機器", "グリース阻集器" + ("（屋外）" if "屋外" in nm else ""), "", vol.group(0) if vol else "", "台", 1)
                 elif nm.startswith("消火器"):
                     T.add(fl, "SP", "3 器具・機器", "消火器", "", nm.split(None, 1)[-1], "本", 1)
-                elif nm.startswith("DT-1"):
-                    T.add(fl, "D", "3 器具・機器", "カゴ付SUS排水桝 DT-1", "", "", "箇所", 1)
+                elif nm.startswith(("DT-1", "DT-2")):
+                    T.add(fl, "D", "3 器具・機器", "カゴ付SUS排水桝 " + nm[:4], "", "", "箇所", 1)
                 elif "受水槽" in nm:
                     T.add(fl, "CW", "3 器具・機器", "加圧給水ポンプ接続（受水槽まわり）", "", "", "式", 1)
         # 区画貫通
