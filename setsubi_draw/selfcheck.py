@@ -148,7 +148,13 @@ def run(R, cond):
         L_, d_ = math.dist(p["xy"], q[:2]), (a - b) * 1000
         if d_ < L_ / 100 - 5:                    # 桝リストは 10mm 単位なので 5mm の丸めは見逃す
             bad.append(f"桝{no}→{p['to']} " + (f"逆勾配（{-d_:.0f}mm 上がる）" if d_ < 0 else f"約1/{L_ / d_:.0f}" if d_ > 0 else "勾配なし"))
-    if n_seg:
+    pt = getattr(R, "pit_table", None)
+    if n_seg and pt and getattr(cond, "drawing_mode", "") == "law":
+        last = max((v + math.dist(pi[n]["xy"], cond.site_points["sewer"][:2]) / 1e5 for n, t, _, v in pt if t == "sewer"), default=0)
+        fit = not cond.sewer_depth or last <= cond.sewer_depth + 0.005
+        add("自然法則", "汚水管の勾配（1/100以上。下水道法施行令8条5号）", f"図面の桝リストで足りない {len(bad)} 区間は、管底を計算し直して全区間を1/100以上で描いた。"
+            f"公共桝に着く深さ GL-{last:.2f}m" + (f" / 公共桝の管底 GL-{cond.sewer_depth:.2f}m" if cond.sewer_depth else ""), OK if fit else NG)
+    elif n_seg:
         add("自然法則", "図面の桝リストの管底の勾配（1/100以上。下水道法施行令8条5号）", f"{n_seg} 区間のうち足りない所: " + ("・".join(bad) or "なし"), NG if bad else OK)
     # ---- 給水の埋設管と汚水管の交差: 給水が汚水より下だと、汚水が漏れたときに給水が汚れるおそれがある（図面の桝の管底が分かる店だけ）
     dep = {n: v for n, _, _, v in getattr(R, "pit_table", None) or []}

@@ -43,6 +43,7 @@ class Options:
     ac_units: list = field(default_factory=list)     # 図面の空調機（建物条件 ac_units）
     aux_points: list = field(default_factory=list)   # 図面の補助散水栓
     store_transfer: bool = True       # 倉庫（100m2以上）の換気扇・送風機を置く（TRIAL標準。おいらせの答えにはない）
+    law: bool = False                 # 法令順守版（建物条件 drawing_mode。modes.py）
     small: bool = False               # TRIAL の小型店（延べ 3,000m2 未満。owner_std.is_small）
     store_rules: bool = True          # 物販店舗（TRIAL等）の売場の実績値を使う（売場に換気扇なし・25kWツイン）
 
@@ -61,6 +62,7 @@ class Options:
                    kitchen_fuel=(getattr(c, "kitchen_fuel", "gas") or "gas").lower(),
                    vent_units=list(getattr(c, "vent_units", None) or []), ac_units=list(getattr(c, "ac_units", None) or []), ac_assumed=bool(getattr(c, "ac_units_note", "")),
                    aux_points=list(getattr(c, "aux_points", None) or []),
+                   law=getattr(c, "drawing_mode", "") == "law",
                    small=owner_std.is_trial(c) and owner_std.is_small(c.total_area),
                    store_transfer=c.store_transfer if getattr(c, "store_transfer", None) is not None else
                    not ((getattr(c, "cold_region", False) or (owner_std.is_trial(c) and owner_std.is_small(c.total_area))) and any(v.get("wall") for v in getattr(c, "vent_units", None) or [])),
@@ -710,12 +712,17 @@ def design_rooms(plan: Plan, opt: Options):
             if opt.sprinkler:
                 d.warnings.append("荷受け・トラックヤードは開放の庇下（床面積に算入しない）としてSPヘッドを設けません（建物条件 sp_loading=False）。")
         # 寒冷地: プレファブ冷蔵庫・冷凍庫にもヘッド（乾式・予作動式または不凍液。北見・伊達保原の設計図）
-        cold_sp = opt.cold_region and u == "cold"
+        cold_sp = (opt.cold_region or opt.law) and u == "cold"
         sp_exc = any(k in nm for k in rules.SP_EXEMPT_NAMES)        # ポンプ室等（規則13条3項）
         if opt.owner == owner_std.TRIAL:
             # TRIAL標準（郡山八山田 機械-12）: 冷蔵・冷凍庫・PC保管庫・生ごみ庫には設けない（補助散水栓で包含）、
             # 便所・便房・ポンプ室には設ける
-            if u in owner_std.SP_SKIP_USES or any(k in nm for k in owner_std.SP_SKIP_NAMES):
+            if opt.law and (u in owner_std.SP_SKIP_USES or any(k in nm for k in owner_std.SP_SKIP_NAMES)):
+                sp_exc, sp_inc = False, True
+                if opt.sprinkler:
+                    d.warnings.append("法令順守版: ヘッドを付けない TRIAL の慣行をやめ、ヘッドを設けます（冷蔵庫・冷凍庫・PC保管庫・生ごみ庫は、省ける場所を定めた"
+                                      "消防法施行規則13条3項に書かれていない。庫内は凍結を防ぐ配管とする）。")
+            elif u in owner_std.SP_SKIP_USES or any(k in nm for k in owner_std.SP_SKIP_NAMES):
                 cold_sp = False
                 if opt.sprinkler:
                     d.warnings.append("TRIAL標準: SPヘッドを設けない（プレファブ冷蔵・冷凍庫・PC保管庫・生ごみ庫は補助散水栓で包含。郡山八山田 機械-12）。")
@@ -727,7 +734,7 @@ def design_rooms(plan: Plan, opt: Options):
         if sp_exc and opt.sprinkler:
             d.warnings.append("SPヘッドを設けない（消防法施行規則13条3項: 機械室その他これらに類する室）。補助散水栓で包含。")
         if opt.sprinkler and not sp_exc and (sp_inc or cold_sp or (u not in rules.SP_EXEMPT_USES and unk_ok and in_scope)):
-            if cold_sp:
+            if cold_sp and opt.cold_region:
                 d.warnings.append("寒冷地のためプレファブ冷蔵・冷凍庫にもSPヘッドを設けます（庫内は凍結するので乾式・予作動式"
                                   "または不凍液充填の配管とする。所轄消防と協議）。")
             r = (opt.sp_radius or rules.SP_RADIUS[opt.building]) * 1000

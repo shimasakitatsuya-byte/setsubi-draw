@@ -15,7 +15,7 @@ import re
 from shapely.geometry import Point, LineString
 from shapely.ops import substring
 
-from . import rules, sizing
+from . import modes, rules, sizing
 from .model import Route
 
 
@@ -396,7 +396,7 @@ def drain(R, plan, outlets, grease=None, label="汚水・雑排水", sewer_depth
     R.pumps = getattr(R, "pumps", []) + pumps
 
 
-def drain_pits(R, pits, sewer, outlets, main=0, sewer_depth=None, frost_depth=0.0):
+def drain_pits(R, pits, sewer, outlets, main=0, sewer_depth=None, frost_depth=0.0, as_drawn=False):
     """配置図・屋外排水図の汚水桝のつながり（建物条件 sewer_pits）のとおりに屋外の汚水管を引く（花巻 A-09 の桝1〜27）。
 
     出口はいちばん近い桝へつなぐ。上流から負荷と管底の深さを積み上げ、公設桝の管底と比べる。地面は水平とみなす。"""
@@ -435,7 +435,14 @@ def drain_pits(R, pits, sewer, outlets, main=0, sewer_depth=None, frost_depth=0.
         if main and size > main:
             over.append((n, size))
         d = dep[n] + S * math.dist(P[n], q) / 1000
-        segs.append((P[n], q, f"D {size}A 1/{round(1 / S)}"))
+        g = modes.pit_slope({p["no"]: p for p in pits}, n, math.dist(P[n], q), sewer_depth) if as_drawn else None
+        if g is None:
+            segs.append((P[n], q, f"D {size}A 1/{round(1 / S)}"))
+        else:                          # 落としどころ版: 桝リストの管底のまま。1/100 に足りない所に印を付ける（10mm 単位の丸めは見逃す）
+            segs.append((P[n], q, f"D {size}A " + (f"1/{round(g[0])}" if g[0] else f"逆勾配{g[1]}mm" if g[1] else "勾配なし")))
+            if not g[0] or math.dist(P[n], q) / g[0] < math.dist(P[n], q) / 100 - 5:
+                m_ = ((P[n][0] + q[0]) / 2, (P[n][1] + q[1]) / 2)
+                R.marks.append((*m_, "D", "汚水の" + (f"逆勾配 {g[1]}mm" if g[1] else f"勾配 約1/{round(g[0])}" if g[0] else "勾配なし") + "（図面のまま）"))
         if t == "sewer":
             need = max(need, d)
         else:
@@ -445,6 +452,9 @@ def drain_pits(R, pits, sewer, outlets, main=0, sewer_depth=None, frost_depth=0.
     R.sources.setdefault(tuple(round(v) for v in sewer), []).append("公設汚水桝（配置図）")
     R.routes.setdefault("D", []).append(Route("D", tuple(sewer), [], segs))
     R.pit_table = [(n, to[n], round(load[n], 1), round(dep[n], 2)) for n in sorted(P)]
+    if as_drawn:
+        inv = {p["no"]: p.get("inv") for p in pits}
+        R.pit_table = [(n, t, w, d if inv[n] is None else -inv[n]) for n, t, w, d in R.pit_table]
     gap = max((math.dist(P[n], sewer if to[n] == "sewer" else P[to[n]]) / 1000 for n in P), default=0.0)
     R.warnings.append(f"屋外の汚水管は、図面の汚水桝 {len(P)} か所のつながりのとおりに引きました（合計 {sum(w for _, w in outlets):.0f} DFU、"
                       f"建物の出口 {len(outlets)} か所は最寄りの桝へ、最長 {far:.1f}m。桝の間隔は最大 {gap:.1f}m）。")

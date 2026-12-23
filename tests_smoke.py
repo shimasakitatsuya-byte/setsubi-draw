@@ -316,4 +316,28 @@ assert sum("エアー搬送" in n for _, n in nm9_) == 3 and any("屋根の冷�
 assert any("屋根の冷凍機" in t.label for rt in r9_.routes["CW"] for t in rt.terminals)
 assert [d_ for _, b_, c_, d_ in r9_.checks if b_.startswith("図面の桝リスト") and "桝1→2 逆勾配" in c_] == ["×"]
 assert r9_.pit_table[0][3] < r9_.pit_table[1][3]
+# 図面の種類（drawing_mode）: 法令順守版は足りない所を足し、落としどころ版は図面のまま残して印を付ける。空ならこれまでどおり
+from setsubi_draw import modes as mo_
+assert [mo_.shop_inlets(a_, u_) for a_, u_ in ((4184.6, 2810), (5992.8, 3010), (3775.5, 3200), (3633.3, 3200), (1487.0, 2250))] == [6, 8, 5, 5, 3]      # 過去5店の答えの数
+k9_["vent_units"] = [{"room": "店舗", "x": 30000, "y": y_, "m3h": 1000, "label": "FE-1", "wall": True} for y_ in (10000, 20000)]
+k9_["sewer_depth"] = 1.2
+k9_["sewer_pits"] = [{"no": 1, "xy": [15000, 47000], "to": 2, "inv": -0.3, "gl": 0.4}, {"no": 2, "xy": [-2000, 47000], "to": "sewer", "inv": -0.25}]
+m9_ = {m_: engine.run_building(BuildingConditions(**k9_, drawing_mode=m_)).floors[0] for m_ in ("law", "practice")}
+shop9_ = {m_: next(d for d in r_.designs if d.room.name == "店舗") for m_, r_ in m9_.items()}
+ck9_ = {m_: {b_: d_ for _, b_, _, d_ in r_.checks} for m_, r_ in m9_.items()}
+assert len(shop9_["practice"].vent_units) == 2 and len(shop9_["law"].vent_units) > 2 and m9_["law"].marks == []
+assert ck9_["law"]["売場の外気（1人毎時30m³の指標）"] == "○" and ck9_["practice"]["売場の外気（1人毎時30m³の指標）"] == "×"
+assert ck9_["law"]["汚水管の勾配（1/100以上。下水道法施行令8条5号）"] == "○" and any("逆勾配 50mm" in t_ for *_, t_ in m9_["practice"].marks)
+assert sum(t.label == "給気口" for rt in m9_["practice"].routes["OA"] for t in rt.terminals) == 3
+assert any("逆勾配" in l_ for rt in m9_["practice"].routes["D"] for *_, l_ in rt.segments) and not any("逆勾配" in l_ for rt in m9_["law"].routes["D"] for *_, l_ in rt.segments)
+assert [abs(v_) for *_, v_ in m9_["practice"].pit_table] == [0.3, 0.25] and "申請・施工には使わない" in mo_.title(BuildingConditions(drawing_mode="practice"), "図")
+assert "落としどころ版" in "".join(output.report_lines(m9_["practice"], BuildingConditions(**k9_, drawing_mode="practice"))) and mo_.title(BuildingConditions(), "図") == "図"
+sp9_ = {m_: {d.room.name: d.sp_heads for d in engine.run_building(BuildingConditions(**k9_, drawing_mode=m_, force={"SP": True})).floors[0].designs} for m_ in ("law", "practice")}
+assert sp9_["law"]["青果冷蔵庫"] > 0 and sp9_["practice"]["青果冷蔵庫"] == 0, sp9_
+try:
+    mo_.check(BuildingConditions(drawing_mode="x"))
+    raise AssertionError("drawing_mode の誤りを見逃した")
+except ValueError:
+    pass
+output.write_dxf(m9_["practice"], f"{tempfile.mkdtemp()}/p.dxf", ["D"])
 print("OK")

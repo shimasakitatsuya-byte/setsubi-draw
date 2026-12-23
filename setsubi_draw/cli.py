@@ -6,9 +6,11 @@
 """
 from __future__ import annotations
 import argparse
+import copy
+import os
 import time
 
-from . import engine, output
+from . import engine, modes, output
 from .conditions import BuildingConditions, FloorInfo
 
 
@@ -31,6 +33,8 @@ def main(argv=None):
     ap.add_argument("--finish", help="内部仕上表（JWW/DXF/PDF）: 室ごとの天井高を読み取る")
     ap.add_argument("--law", help="法規チェックリスト（JWW/DXF）: 排煙・換気の方針を読み取る")
     ap.add_argument("--page", type=int, default=1, help="平面図PDFのページ番号（1始まり）")
+    ap.add_argument("--mode", choices=["law", "practice", "both"],
+                    help="図面の種類: law=法令順守版、practice=落としどころ版、both=両方（出力フォルダの中に2つ作る）")
     ap.add_argument("--grid", type=float, default=200, help="ルーティング格子 [mm]")
     a = ap.parse_args(argv)
 
@@ -58,16 +62,29 @@ def main(argv=None):
         cond.law_checklist = a.law
     if not any(f.path for f in cond.floors):
         ap.error("平面図を指定してください")
+    if a.mode and a.mode != "both":
+        cond.drawing_mode = a.mode
+    todo = [(cond, a.out)] if a.mode != "both" else []
+    if a.mode == "both":
+        for m, nm in modes.NAMES.items():
+            c = copy.deepcopy(cond)
+            c.drawing_mode = m
+            todo.append((c, os.path.join(a.out, nm)))
+    for c, out in todo:
+        _draw(a, c, out)
+
+
+def _draw(a, cond, out):
     t0 = time.time()
     B = engine.run_building(cond, res=a.grid, scale=a.scale, page=a.page - 1, wall_layers=a.wall_layers)
     if B.spec:
         print(f"特記仕様書の読取り: {B.spec.flags} / {B.spec.info}")
-    files = output.export_all(B, a.out)
+    files = output.export_all(B, out)
     for r in B.floors:
         need = [j.name for j in r.judgements.values() if j.required]
         print(f"{r.floor.name}: 室数 {len(r.plan.rooms)} / 必要設備 {need} / 系統 {list(r.routes)} / "
               f"区画貫通 {len(r.penetrations)} / 納まり要検討 {len(r.section)}")
-    print(f"出力 {len(files)} ファイル → {a.out}  ({time.time()-t0:.1f}s)")
+    print(f"出力 {len(files)} ファイル → {out}  ({time.time()-t0:.1f}s)")
     for w in B.warnings:
         print("  !", w)
 

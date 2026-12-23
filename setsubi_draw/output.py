@@ -5,7 +5,7 @@ import math
 import re
 from collections import Counter
 
-from . import rules, sizing
+from . import modes, rules, sizing
 from .engine import Result
 
 # 系統ごとの作図オフセット（同一経路の重なり回避）[mm]
@@ -153,6 +153,18 @@ def write_dxf(res: Result, out_path: str, systems=None):
             continue
         msp.add_circle((si.x, si.y), 300, dxfattribs={"layer": "M-納まり検討"})
         msp.add_text("要検討", dxfattribs={**txt, "layer": "M-納まり検討", "height": 120}).set_placement((si.x + 320, si.y - 320))
+    if res.mode:                          # DXF だけを渡しても種類が分かるように、建物の上に書く
+        if "M-図面の種類" not in doc.layers:
+            doc.layers.add("M-図面の種類", color=1)
+        bx = res.plan.outline.bounds
+        msp.add_text(modes.note(res.mode), dxfattribs={**txt, "layer": "M-図面の種類", "height": 800}).set_placement((bx[0], bx[3] + 3000))
+    for x, y, s, text in res.marks:
+        if s not in systems:
+            continue
+        if "M-落としどころ" not in doc.layers:
+            doc.layers.add("M-落としどころ", color=1)
+        msp.add_lwpolyline([(x, y + 300), (x - 260, y - 150), (x + 260, y - 150)], close=True, dxfattribs={"layer": "M-落としどころ"})
+        msp.add_text("▲ " + text, dxfattribs={**txt, "layer": "M-落としどころ", "height": 200}).set_placement((x + 350, y + 150))
     # 室内機
     if "R" in systems:
         for d in res.designs:
@@ -405,6 +417,15 @@ def write_png(res: Result, out_path: str, systems=None, title="", view=None):
     for pe in res.penetrations:
         if pe.system in systems:
             ax.plot(pe.x, pe.y, marker="^", color="red", ms=6)
+    seen = []
+    for x, y, s, text in res.marks:
+        if s in systems:
+            near = sum(math.dist((x, y), o) < 3000 for o in seen)        # 近い印どうしの文字は上へずらす
+            seen.append((x, y))
+            left = x < res.plan.outline.centroid.x                       # 建物の外側へ書く
+            ax.plot(x, y, marker="^", color="red", ms=8, mfc="none", mew=1.4, zorder=9)
+            ax.annotate("▲ " + text, (x, y), xytext=(-10 if left else 10, 9 * near - 3), textcoords="offset points", ha="right" if left else "left",
+                        fontsize=7, color="red", zorder=9, annotation_clip=False)
     for si in res.section:
         if si.system in systems:
             ax.plot(si.x, si.y, marker="!" if False else "X", color="black", ms=6)
@@ -546,6 +567,7 @@ def report_lines(res: Result, cond) -> list:
     L += selfcheck.table(res)
     from . import laws
     L += laws.table(res)
+    L += modes.table(res, cond)
     return L
 
 
@@ -695,14 +717,14 @@ def export_all(B, out_dir: str) -> list:
                     if fn:
                         fn(r, path, systems)
                     else:
-                        write_png(r, path, systems, f"{base} {g}設備 平面図（自動作図）", _bview(r))
+                        write_png(r, path, systems, modes.title(B.cond, f"{base} {g}設備 平面図（自動作図）"), _bview(r))
                     files.append(path)
                 for nm, box in _extra_views(r, B.cond, systems):
                     path = os.path.join(out_dir, f"{base}_{g}_{nm}.png")
-                    write_png(r, path, systems, f"{base} {g}設備 {nm}（自動作図）", box)
+                    write_png(r, path, systems, modes.title(B.cond, f"{base} {g}設備 {nm}（自動作図）"), box)
                     files.append(path)
         path = os.path.join(out_dir, f"{base}_設備全体.png")
-        write_png(r, path, None, f"{base} 設備全体（自動作図）", _bview(r))
+        write_png(r, path, None, modes.title(B.cond, f"{base} 設備全体（自動作図）"), _bview(r))
         files.append(path)
     path = os.path.join(out_dir, "系統図.dxf")
     write_riser_dxf(B, path)

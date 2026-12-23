@@ -15,7 +15,7 @@ import unicodedata
 
 from shapely.geometry import LineString, Point
 
-from . import owner_std, rules
+from . import modes, owner_std, rules
 from .model import Route, Terminal
 
 _DIM = re.compile(r"(\d{3,5})\s*[x×X]\s*(\d{3,5})(?:\s*[x×X]\s*H?\s*(\d{3,4}))?")
@@ -159,7 +159,39 @@ def _along_side(plan, shops, n, fans, inset=2500):
     return [(p.x, p.y) for p in (best[int((i + 0.5) / n * len(best))] for i in range(n))] if best else []
 
 
-def place(R, plan, designs, supply_fans=None, small=False):
+def fill_shop_exhaust(plan, designs, terms, opt, warnings):
+    """法令順守版: 売場の外気が1人毎時30m3 の指標に足りなければ、売場の壁の有圧換気扇を足す（外気は、排気した分だけ給気口から入る）。
+    天井内の換気扇は暑い時だけ動くので数えない。"""
+    shops = [d for d in designs if d.room.use == "shop"]
+    old = [(d, v) for d in shops for v in getattr(d, "vent_units", None) or [] if v.get("wall")]
+    need = sum(d.vent_req_m3h for d in shops)
+    short = need - (sum(d.exhaust_m3h for d in designs) - sum(t.load for t in terms["OA"]))
+    if short <= 1:
+        return
+    if not old:
+        warnings.append(f"法令順守版: 売場の外気が {short:.0f} m3/h 足りませんが、売場の壁の換気扇の位置が図面にないため足していません。建物条件 vent_units か supply_fans に入れてください。")
+        return
+    q = max(v["m3h"] for _, v in old)
+    ext = plan.outline.exterior
+    d0, v0 = old[-1]
+    used = [Point(v["x"], v["y"]) for _, v in old]
+    s0, n = ext.project(used[-1]), math.ceil(short / q)
+    ux = [p for k in range(6, 200) for p in (ext.interpolate((s0 + k * 500) % ext.length), ext.interpolate((s0 - k * 500) % ext.length))]
+    add = []
+    for p in ux:
+        if len(add) == n:
+            break
+        d = next((d for d in shops if d.room.poly.distance(p) < 1500), None)
+        if d and all(p.distance(o) >= 3000 for o in used + add):
+            add.append(p)
+            d.vent_units = list(getattr(d, "vent_units", None) or []) + [
+                {"room": d.room.name, "x": p.x, "y": p.y, "m3h": q, "label": "有圧換気扇（法令順守版で追加）", "wall": True, "assumed": True}]
+            d.exhaust_m3h += q
+            d.exhaust_basis += f"・有圧換気扇 {q:.0f} m3/h を追加（1人毎時30m3 の指標）"
+    warnings.append(f"法令順守版: 図面の換気では売場の外気が1人毎時30m3 の指標（{need:.0f} m3/h）に {short:.0f} m3/h 足りないため、有圧換気扇 {q:.0f} m3/h を {len(add)} 台足しました。")
+
+
+def place(R, plan, designs, supply_fans=None, small=False, practice=False):
     """パス・売場の給気口・天井内換気・エアー搬送ファンを R に加える。"""
     put = lambda p, s: R.sources.setdefault((round(p.x), round(p.y)), []).append(s)
     ext = plan.outline.exterior
@@ -276,6 +308,14 @@ def place(R, plan, designs, supply_fans=None, small=False):
         n_stop = min(len(extra), math.ceil(q_hot / extra[0]["m3h"])) if extra and q_hot else 0
         Q = max(base, base + q_hot - n_stop * (extra[0]["m3h"] if extra else 0))
         n = max(1, math.ceil(Q / owner_std.SHOP_OA_M3H))
+        if practice:
+            unit = owner_std.SHOP_OA_SMALL_M3H if small else owner_std.SHOP_OA_M3H
+            A_ = sum(d.room.area_m2 for d in designs if d.room.use == "shop")
+            n = modes.shop_inlets(A_, unit)
+            Q = n * unit
+            R.warnings.append(f"落としどころ版: 売場の給気口は、排気の合計ではなく1人毎時20m3（{modes.SHOP_OA_PER_PERSON * A_ / modes.SHOP_PEOPLE_M2:.0f} m3/h）から決め、{unit} m3/h × {n} か所としました"
+                              f"（秋葉・上熊本・おいらせ・花巻・今宿の5店の数と同じ決め方）。"
+                              + (f"いつもの排気 {base:.0f} m3/h との差は、扉やすき間から入ります。" if base > Q else ""))
         avoid = [rt.source for k in ("EA", "V") for rt in R.routes.get(k, [])] + [f[:2] for f in fans] + hot
         units = [k for k, v in R.sources.items() if "屋外機" in v]
         shops = [d.room for d in designs if d.room.use == "shop"]
@@ -310,7 +350,7 @@ def place(R, plan, designs, supply_fans=None, small=False):
                 rid = min(shops, key=lambda r: r.poly.distance(p)).id
                 t = Terminal("OA", q.x, q.y, rid, Q / n, "給気口")
                 R.routes.setdefault("OA", []).append(Route("OA", (p.x, p.y), [t], [((p.x, p.y), (q.x, q.y), f"OA {a}x{a}")]))
-            R.shop_oa_m3h, R.shop_oa_max = base, Q
+            R.shop_oa_m3h, R.shop_oa_max = (min(base, Q), Q) if practice else (base, Q)
             R.warnings.append(f"売場の排気扇から3m以上離れた外壁に、給気口 {len(sel)} か所（各 {Q / n:.0f} m3/h、{a}×{a}・フィルター付き・外部はウェザーカバー、{owner_std.shop_oa_height(getattr(plan, 'shop_ceiling_h', 0))}）を並べました。"
                               f"量は、建物全体の排気 {q_out:.0f}−給気ファン {q_in:.0f} ＝ {base:.0f} m3/h、作業室の天井内の換気扇 {q_hot:.0f} m3/h が動く暑い時は {base + q_hot - n_stop * (extra[0]['m3h'] if extra else 0):.0f} m3/h です"
                               + (f"（その間は、仮定で足した売場の排気扇を {n_stop} 台止める連動とします）" if n_stop else "")
