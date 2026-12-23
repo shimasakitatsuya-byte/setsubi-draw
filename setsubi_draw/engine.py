@@ -228,6 +228,8 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
             plan.site["assumed"], plan.site["sewer_assumed"] = cond.site_assumed, True
             if owner_std.is_trial(cond) and (cond.site_points or {}).get("meter"):
                 finish_notes.append("量水器の位置は仮定です。" + owner_std.METER_HINT)
+            if owner_std.is_trial(cond) and (cond.site_points or {}).get("sewer") and not getattr(cond, "septic", False):
+                finish_notes.append("公共桝の位置は仮定です。" + owner_std.SEWER_HINT)
         for k, v in sp_.items():
             if k != "meter_via":                 # 引込み管の経路の点の列は位置ではない
                 plan.site[k] = tuple(v)
@@ -249,7 +251,7 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
     opt = design.Options.from_conditions(cond, judg)
     ac_diff = []
     if owner_std.is_trial(cond) and opt.ac_units:
-        opt.ac_units, ac_diff = owner_std.standard_ac(opt.ac_units, {r.name: r.area_m2 for r in plan.rooms}, opt.small)
+        opt.ac_units, ac_diff = owner_std.standard_ac(opt.ac_units, {r.name: r.area_m2 for r in plan.rooms}, opt.small, opt.warm)
     plan.sp_layout = getattr(cond, "sp_layout", "") or rules.SP_LAYOUT
     plan.sp_layout_explicit = bool(getattr(cond, "sp_layout", ""))   # 明示指定なら売場もその並べ方（北見は柱割り）
     for r in plan.rooms:
@@ -257,17 +259,23 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
         if hs:
             r.hood_spec = hs
     hood_note = _detail_hoods(cond, plan, opt) if owner_std.is_trial(cond) else []
+    if cond.grid_lines:
+        plan.grid_lines = (sorted(cond.grid_lines["x"]), sorted(cond.grid_lines["y"]))
+    mode = modes.check(cond)
+    air_notes = store_air.warm_layout(plan, cond, opt, mode) if owner_std.is_trial(cond) else []
     designs, terms = design.design_rooms(plan, opt)
     R = Result(plan, designs, floor, judg)
-    mode = R.mode = modes.check(cond)
+    R.mode = mode
+    R.warnings += air_notes
+    store_in = plan.store_inlets = store_air.store_inlet_list(plan, designs, cond)
     if ac_diff:
         R.warnings.append("空調の能力は、意匠図の型番ではなく TRIAL の過去の機器表の値（能力÷面積）にしました: "
                           + "・".join(f"{n} {a:g}→{b:g}kW" for n, a, b in ac_diff)
                           + "（苫小牧錦岡では、意匠図の型番より設備図の能力が小さく、過去の店の値と合った）。型番のままにするときは design_model を外してください。")
     if mode == modes.LAW and owner_std.is_trial(cond) and opt.ventilation and not getattr(cond, "supply_fans", None):
-        store_air.fill_shop_exhaust(plan, designs, terms, opt, R.warnings, sum(p[2] for p in cond.store_inlets))
+        store_air.fill_shop_exhaust(plan, designs, terms, opt, R.warnings, sum(p[2] for p in store_in))
     if mode == modes.PRACTICE and owner_std.is_trial(cond):
-        store_air.trim_shop_exhaust(plan, designs, R.warnings, opt.small, opt.cold_region, sum(p[2] for p in cond.store_inlets))
+        store_air.trim_shop_exhaust(plan, designs, R.warnings, opt.small, opt.cold_region, sum(p[2] for p in store_in))
     R.warnings += hood_note
     R.warnings += finish_notes
     for ksh in cond.kitchen_sheets:
@@ -480,7 +488,10 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
             R.local_instant = [(nm, v) for nm in eh_all for k, v in owner_std.EH_INSTANT.items() if k in nm]
         R.warnings.append("給湯は局所式（各室に電気温水器・瞬間湯沸器）とし、中央式の給湯配管は作図していません。"
                           "対象室: " + "・".join(hot_rooms))
-        if owner_std.is_trial(cond) and not opt.small:
+        drawn = {k_["room"] for k_ in cond.kitchen_sheets for p_ in k_.get("points") or [] if len(p_) > 4 and owner_std.EH_DRAWN in str(p_[4])}
+        if owner_std.is_trial(cond) and not opt.small and drawn:
+            hot_rooms = [nm for nm in hot_rooms if nm in drawn or "作業室" not in nm]
+        elif owner_std.is_trial(cond) and not opt.small:
             hot_rooms = [nm for nm in hot_rooms for _ in range(next((n for k, n in owner_std.EH_COUNT.items() if k in nm), 1))]
         R.local_heaters = hot_rooms     # 材料拾い表に電気温水器を各室1台で計上（台数・容量は平面詳細図・厨房機器表で確認）
     ev = [r for r in plan.rooms if r.use in ("eave", "void")]
@@ -556,7 +567,7 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
         if notes:
             R.warnings.append("油脂を含む排水はグリース阻集器（床埋込型）を経由させました: " + "・".join(notes) +
                               "。阻集器は最終の排水器具から3m以内とし、容量は SHASE-S217 により器具・使用状況から選定"
-                              "。")
+                              "。" + (owner_std.GT_NOTE if owner_std.is_trial(cond) else ""))
         return out
 
     tank_room = next((r for r in plan.rooms if "受水槽" in (r.name or "")), None)
@@ -979,7 +990,7 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
     _given_items(R, cond)
     if owner_std.is_trial(cond) and opt.ventilation:
         store_air.place(R, plan, designs, getattr(cond, "supply_fans", None), opt.small, mode == modes.PRACTICE, getattr(cond, "shop_inlet_avoid", None),
-                        getattr(cond, "store_inlets", None))
+                        store_in, opt.warm, cond)
     if owner_std.is_trial(cond) and getattr(cond, "cold_region", False):
         _cold_heaters(R, plan)
     _place_extinguishers(R, plan, cond)
@@ -1775,7 +1786,8 @@ def _place_extinguishers(R, plan, cond):
     rooms = [r for r in plan.rooms if r.use not in ("outdoor", "eave", "void")]
     if not rooms:
         return
-    out = _extinguisher_points(rooms, rules.EXT_WALK_PLAN * 1000)
+    walk = rules.EXT_WALK_PLAN_WARM if owner_std.is_warm_large(cond) and modes.check(cond) != modes.LAW else rules.EXT_WALK_PLAN
+    out = _extinguisher_points(rooms, walk * 1000)
     if not out:
         return
     for x, y in out:
@@ -1790,7 +1802,7 @@ def _place_extinguishers(R, plan, cond):
     if n_e:
         R.warnings.append(f"屋外の設備（" + "・".join(dict.fromkeys(p[2] if len(p) > 2 else "電気設備" for p in cond.elec_points)) + f"）のそばに消火器 {n_e} 本を置きました（花巻・今宿の消火器の図にならう。要否と種類は所轄に確認）。")
     R.warnings.append(f"消火器（ABC10型）{len(out) - n_e} 本を、床の各部分から歩行距離20m以下（消防法施行規則6条6項）となるよう"
-                      f"配置しました。図の上で縦横に歩く距離を {rules.EXT_WALK_PLAN:g}m 以内とし、残りの {rules.EXT_WALK - rules.EXT_WALK_PLAN:g}m を棚・壁の回り込みの余裕に見ています"
+                      f"配置しました。図の上で縦横に歩く距離を {walk:g}m 以内とし、残りの {rules.EXT_WALK - walk:g}m を棚・壁の回り込みの余裕に見ています"
                       "（扉の位置は計算に入れていないので、回り込みが長い室は実際の動線で確かめて追加）。")
 
 

@@ -45,6 +45,7 @@ class Options:
     store_inlets: bool = False        # 作業室・惣菜の外気を倉庫の給気口から取る（建物条件 store_inlets）
     store_transfer: bool = True       # 倉庫（100m2以上）の換気扇・送風機を置く（TRIAL標準。おいらせの答えにはない）
     law: bool = False                 # 法令順守版（建物条件 drawing_mode。modes.py）
+    warm: bool = False                # TRIAL の温暖地の大きい店（owner_std.is_warm_large）
     small: bool = False               # TRIAL の小型店（延べ 3,000m2 未満。owner_std.is_small）
     store_rules: bool = True          # 物販店舗（TRIAL等）の売場の実績値を使う（売場に換気扇なし・25kWツイン）
 
@@ -64,6 +65,7 @@ class Options:
                    vent_units=list(getattr(c, "vent_units", None) or []), ac_units=list(getattr(c, "ac_units", None) or []), ac_assumed=bool(getattr(c, "ac_units_note", "")),
                    aux_points=list(getattr(c, "aux_points", None) or []),
                    law=getattr(c, "drawing_mode", "") == "law",
+                   warm=owner_std.is_warm_large(c),
                    small=owner_std.is_trial(c) and owner_std.is_small(c.total_area),
                    store_transfer=c.store_transfer if getattr(c, "store_transfer", None) is not None else
                    not ((getattr(c, "cold_region", False) or (owner_std.is_trial(c) and owner_std.is_small(c.total_area))) and any(v.get("wall") for v in getattr(c, "vent_units", None) or [])),
@@ -405,7 +407,9 @@ def design_rooms(plan: Plan, opt: Options):
         if opt.owner == owner_std.TRIAL and not getattr(room, "vent_table", None):
             nm_ = room.name or ""
             hit = next((v for v in owner_std.VENT if v[0] in nm_), None)
-            ach = owner_std.ach_m3h(nm_, A, room.ceiling_h, opt.small)
+            ach = owner_std.ach_m3h(nm_, A, room.ceiling_h, opt.small, opt.warm)
+            if hit and "喫煙" in hit[0] and opt.warm:
+                hit = (hit[0], owner_std.SMOKING_WARM, hit[2], "FE 消音型の排気ファン（温暖地の大きい店）")
             rate = owner_std.rate_m3h(nm_, A) if u in rules.HABITABLE else None
             if any(k in nm_ for k in owner_std.VENT_NONE):
                 d.exhaust_m3h, trial_sa, d.vent_req_m3h = 0, 0, 0
@@ -424,7 +428,7 @@ def design_rooms(plan: Plan, opt: Options):
             elif ach:
                 d.exhaust_m3h = max(ach[0], d.exhaust_m3h if u in rules.HABITABLE else 0)
                 d.exhaust_basis = (f"TRIAL標準: 天井換気扇 {ach[1]}回/h × {A:.1f}m2 × {room.ceiling_h or owner_std.VENT_CH}m = {ach[0]} m3/h"
-                                   "（" + ("小型店の今宿" if opt.small and "客用" in nm_ else "名古屋秋葉・上熊本・おいらせ・花巻") + "の機器表から逆算した回数）")
+                                   "（" + ("小型店の今宿" if opt.small and "客用" in nm_ else "名古屋秋葉・天理嘉幡" if opt.warm and "客用" in nm_ else "名古屋秋葉・上熊本・おいらせ・花巻") + "の機器表から逆算した回数）")
             elif u == "workroom" and not any(k in nm_ for k in ("惣菜", "検収")) and not (nm_ and "寿司" in nm_ and opt.sushi_hood_m3h) \
                     and math.ceil(owner_std.VENT_ACH_WORK * A * h / 10) * 10 > d.exhaust_m3h:
                 d.exhaust_m3h = math.ceil(owner_std.VENT_ACH_WORK * A * h / 10) * 10
@@ -614,7 +618,7 @@ def design_rooms(plan: Plan, opt: Options):
             unit = next(c for c in rules.INDOOR_UNIT_KW if c >= kw / n - 1e-6) if kw / n <= rules.INDOOR_UNIT_KW[-1] else rules.INDOOR_UNIT_KW[-1]
             if is_store:
                 unit = rules.SHOP_PAC_KW
-            t_kw = owner_std.ac_kw(room.name, A, opt.small) if opt.owner == owner_std.TRIAL and not is_store else None
+            t_kw = owner_std.ac_kw(room.name, A, opt.small, opt.warm) if opt.owner == owner_std.TRIAL and not is_store else None
             if t_kw:
                 n, unit = 1, t_kw
                 d.warnings.append(f"空調の能力 {t_kw:g}kW は、TRIALの過去の機器表の能力÷面積から決めた目安です（負荷計算ではありません）。")
@@ -735,10 +739,14 @@ def design_rooms(plan: Plan, opt: Options):
                 if opt.sprinkler:
                     d.warnings.append("法令順守版: ヘッドを付けない TRIAL の慣行をやめ、ヘッドを設けます（冷蔵庫・冷凍庫・PC保管庫・生ごみ庫は、省ける場所を定めた"
                                       "消防法施行規則13条3項に書かれていない。庫内は凍結を防ぐ配管とする）。")
+            elif "生ごみ" in nm or "生ゴミ" in nm or (u == "cold" and any(k in nm for k in owner_std.SP_COLD_NAMES)):
+                sp_inc = True
+                if opt.sprinkler:
+                    d.warnings.append("TRIAL の新しい店に合わせてヘッドを設けます（生ごみ庫は苫小牧錦岡・富田林・天理嘉幡、日配の冷蔵庫・冷凍庫は富田林・天理嘉幡）。庫内は凍結を防ぐ配管とする。")
             elif u in owner_std.SP_SKIP_USES or any(k in nm for k in owner_std.SP_SKIP_NAMES):
                 cold_sp = False
                 if opt.sprinkler:
-                    d.warnings.append("TRIAL標準: SPヘッドを設けない（プレファブ冷蔵・冷凍庫・PC保管庫・生ごみ庫は補助散水栓で包含。郡山八山田 機械-12）。")
+                    d.warnings.append("TRIAL標準: SPヘッドを設けない（作業室のプレファブ冷蔵・冷凍庫・PC保管庫は補助散水栓で包含。郡山八山田 機械-12）。")
                 in_scope = False
                 sp_inc = False
             elif any(k in nm for k in owner_std.SP_FORCE_NAMES) and in_scope is not None:
