@@ -417,10 +417,17 @@ def drain(R, plan, outlets, grease=None, label="汚水・雑排水", sewer_depth
     R.pumps = getattr(R, "pumps", []) + pumps
 
 
-def drain_pits(R, pits, sewer, outlets, main=0, sewer_depth=None, frost_depth=0.0, as_drawn=False):
+def under_beam_depth(size, beam_bottom, gap):
+    """梁下通しの管の下端の深さ [m]（設計GLから）: 基礎梁の下端 + 離れ + 管の外径。"""
+    od = next((v for k, v in rules.PIPE_OD.items() if k >= size), size * 1.1)
+    return beam_bottom + gap + od / 1000
+
+
+def drain_pits(R, pits, sewer, outlets, main=0, sewer_depth=None, frost_depth=0.0, as_drawn=False, exit_depth=0.0):
     """配置図・屋外排水図の汚水桝のつながり（建物条件 sewer_pits）のとおりに屋外の汚水管を引く（花巻 A-09 の桝1〜27）。
 
-    出口はいちばん近い桝へつなぐ。上流から負荷と管底の深さを積み上げ、公設桝の管底と比べる。地面は水平とみなす。"""
+    出口はいちばん近い桝へつなぐ。上流から負荷と管底の深さを積み上げ、公設桝の管底と比べる。地面は水平とみなす。
+    exit_depth = 建物の出口の管底の最小の深さ（梁下通し。設計GLから）。"""
     P = {p["no"]: tuple(map(float, p["xy"])) for p in pits}
     to = {p["no"]: p["to"] for p in pits}
     for n, t in to.items():
@@ -442,6 +449,7 @@ def drain_pits(R, pits, sewer, outlets, main=0, sewer_depth=None, frost_depth=0.
     load, dep, segs, far = dict.fromkeys(P, 0.0), dict(beg), [], 0.0
     for xy, w in outlets:
         n = min(P, key=lambda k: math.dist(P[k], xy))
+        beg[n] = max(beg[n], exit_depth)
         size, slope = sizing.drain_size(w, 75)
         segs.append((tuple(xy), P[n], f"D {size}A {slope}"))
         load[n] += w

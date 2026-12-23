@@ -669,20 +669,24 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
                     else:
                         R.warnings.append("冷ケースの排水点を読み取れませんでした（ピット掘込図の層・円の半径を確認）。")
                 from . import outdoor
+                sd_, sn_ = getattr(cond, "drain_start_depth", 0.0), getattr(cond, "drain_start_note", "")
+                ub_ = _under_beam(R, cond, [(a, w) for a, w, _ in outs])
+                if ub_ > sd_:
+                    sd_, sn_ = ub_, f"排水管を基礎梁の下端 GL-{cond.drain_under_beam:.2f}m より下に通す（梁下通し）"
                 if getattr(cond, "sewer_pits", None) and not gt_out:
                     outdoor.drain_pits(R, cond.sewer_pits, (cond.site_points or {}).get("sewer"), [(a, w) for a, w, _ in outs],
-                                       main=cond.sewer_main, as_drawn=mode == modes.PRACTICE, sewer_depth=cond.sewer_depth or None, frost_depth=_frost_drain(cond))
+                                       main=cond.sewer_main, as_drawn=mode == modes.PRACTICE, sewer_depth=cond.sewer_depth or None, frost_depth=_frost_drain(cond), exit_depth=ub_)
                 elif gt_out and any(o[2] for o in outs):
                     outdoor.drain(R, plan, [(a, w) for a, w, gr in outs if not gr],
                                   grease=[(a, w) for a, w, gr in outs if gr], sewer_depth=cond.sewer_depth or None, frost_depth=_frost_drain(cond), septic=getattr(cond, "septic", False) and not getattr(cond, "renovation", False),
                                   slope=getattr(cond, "outdoor_drain_slope", 0.0), existing=getattr(cond, "renovation", False),
                                   trunk=_trunk(cond), extra=_site_extra(cond), perim_min=_perim_min(cond), pit_gap=owner_std.PIT_GAP_M if owner_std.is_trial(cond) else 0.0, holes=_given_holes(cond),
-                                  start_depth=getattr(cond, "drain_start_depth", 0.0), start_note=getattr(cond, "drain_start_note", ""))
+                                  start_depth=sd_, start_note=sn_)
                 else:
                     outdoor.drain(R, plan, [(a, w) for a, w, _ in outs], sewer_depth=cond.sewer_depth or None, frost_depth=_frost_drain(cond), septic=getattr(cond, "septic", False) and not getattr(cond, "renovation", False),
                                   slope=getattr(cond, "outdoor_drain_slope", 0.0), existing=getattr(cond, "renovation", False),
                                   trunk=_trunk(cond), extra=_site_extra(cond), perim_min=_perim_min(cond), pit_gap=owner_std.PIT_GAP_M if owner_std.is_trial(cond) else 0.0, holes=_given_holes(cond),
-                                  start_depth=getattr(cond, "drain_start_depth", 0.0), start_note=getattr(cond, "drain_start_note", ""))
+                                  start_depth=sd_, start_note=sn_)
                 if not any(g.get("sys") == "RD" for g in getattr(cond, "given_pipes", None) or []):
                     outdoor.rain(R, plan, downspouts=_downspouts(cond, plan), septic=getattr(cond, "septic", False),
                                  how="建物条件で指定した竪樋・樋桝の位置" if getattr(cond, "downspouts", None) else getattr(plan, "downspout_how", None),
@@ -1299,6 +1303,35 @@ def _trunk(cond):
     """屋外排水を1本の幹線（総延長最小）でまとめるか: 浄化槽（原水ポンプ槽付きで深さの制約が緩い）か、
     基礎梁の孔が指定されているとき（孔を外周順につなぐ）。公設桝の深さが決まっている下水道放流は従来どおり最短の向き。"""
     return bool(getattr(cond, "beam_sleeves", None)) or (bool(getattr(cond, "septic", False)) and not cond.sewer_depth)
+
+
+def _under_beam(R, cond, outs):
+    """梁下通し（建物条件 drain_under_beam）: 出口ごとの管の太さから、梁の下を通る管底の深さを決めて図と計算書に書く。
+    戻り値: いちばん深い出口の管底 [m]（指定がなければ 0）。屋外の管の起点はこれより浅くしない。"""
+    bottom = getattr(cond, "drain_under_beam", 0.0)
+    if not bottom or not outs:
+        return 0.0
+    if getattr(cond, "beam_sleeves", None):
+        R.warnings.append("基礎梁の孔（beam_sleeves）と梁下通し（drain_under_beam）の両方が指定されています。排水は孔から外へ出し、梁下通しは使っていません。"
+                          "どちらにするか構造図で確かめてください（要確認）。")
+        return 0.0
+    from . import outdoor
+    gap, need = cond.drain_under_beam_gap, []
+    for a, w in outs:
+        at = [int(m.group(1)) for rt in R.routes.get("D", []) if math.dist(rt.source, a) < 1 for p, q, lab in rt.segments
+              if min(math.dist(p, a), math.dist(q, a)) < 1 for m in [re.search(r"(\d+)A", lab)] if m]
+        size = max(at) if at else sizing.drain_size(w, owner_std.DRAIN_MAIN_MIN)[0]
+        d = outdoor.under_beam_depth(size, bottom, gap)
+        need.append((d, size, a))
+        k = (round(a[0]), round(a[1]))
+        nm = f"外壁貫通（梁下通し {size}A 管底 GL-{d:.2f}m以深）"
+        R.sources[k] = [v for v in R.sources.get(k, []) if v != "外壁貫通"] + [nm]
+    top = max(need)[0]
+    R.under_beam = {"need": need, "bottom": bottom, "gap": gap}
+    R.warnings.append(f"床下の排水 {len(outs)} 系統は、基礎梁に孔をあけず、梁の下を通して外へ出します（梁の下端 GL-{bottom:.2f}m、離れ {gap:.2f}m で、管の上端は GL-{bottom + gap:.2f}m 以深。"
+                      f"いちばん太い出口 {max(s for _, s, _ in need)}A の管底は GL-{top:.2f}m 以深）。離れは捨てコンクリートと砕石の厚さの見込みです。"
+                      "独立基礎・杭頭の位置と深さは見ていないので、出口がその真下に来ないか、基礎の下の地盤を緩めないかを、構造設計者に確認してください。")
+    return top
 
 
 def _given_holes(cond):

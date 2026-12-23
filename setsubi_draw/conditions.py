@@ -149,6 +149,9 @@ class BuildingConditions:
     aux_points: list = field(default_factory=list)   # 図面の補助散水栓の位置 [[x, y]]。先に置き、足りない範囲だけ追加する
     drain_start_depth: float = 0.0     # 屋外排水の起点の管底深さ [m]（設計GLから。基礎梁の下を通す・構内の地盤が設計GLより低い等。0=標準）
     drain_start_note: str = ""         # その理由
+    # 梁下通し: 排水管を基礎梁の孔ではなく梁の下に通す店の、基礎梁の下端の深さ [m]（設計GLから。構造図の基礎梁リスト。名古屋秋葉 S-21 FB1 は 0.35）。0=指定なし
+    drain_under_beam: float = 0.0
+    drain_under_beam_gap: float = 0.10   # 梁の下端から管の上端までの離れ [m]（捨てコンクリート・砕石の厚さ）
     existing_ac: bool = False          # 既存の空調（天井カセット・屋外機）を再利用する改修（GR大野城 1F「天カセの×はフサギ」）: 屋外機・冷媒配管を新設しない
     # 敷地境界線 [[x, y], ...]（平面図座標 mm。閉じた形。資料の範囲だけでもよい）: 屋外の桝・屋外機がはみ出していないかを点検する（今宿 A-11 屋根伏図）
     site_boundary: list = field(default_factory=list)
@@ -219,6 +222,8 @@ class BuildingConditions:
     spec_pages: list = field(default_factory=list)
 
     def __post_init__(self):
+        if not 0 <= self.drain_under_beam < 5 or not 0 <= self.drain_under_beam_gap < 2:
+            raise ValueError("drain_under_beam（基礎梁の下端の深さ）と drain_under_beam_gap はメートルで入れてください（例: 下端 GL-350 は 0.35）")
         # TRIAL標準は局所給湯（作業室ごとの電気温水器。草津矢橋・郡山八山田の設備図）
         if (self.owner_standard or "").lower() == "trial" and self.hot_water == "auto":
             self.hot_water = "local"
