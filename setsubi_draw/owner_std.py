@@ -207,6 +207,39 @@ def standard_ac(units, area_of, small: bool = False, warm: bool = False):
     return out, diff
 
 
+# 温暖地の大きい店の売場の 25kW 同時ツインの組数 = 売場の面積 × 0.105kW/m2 ÷ 25kW（四捨五入）。青果前の14kWは別に1台。
+#   下関長府 2,912m2 12組、関片倉 3,808m2 16組、桂川土居 4,085m2 17組、富田林 4,209m2・天理嘉幡 4,261m2 18組が、5店とも合う。
+#   意匠図の型番の数は、下関長府だけ16組で、設備図の12組と違った（ほかの4店は同じ）。須恵旅石（デシカント空調の併用）と上熊本（28組）には合わない
+SHOP_AC_KW_M2 = 0.105
+SHOP_AC_KW = 25.0
+
+
+def shop_ac_count(units, shops, cut: bool, warm: bool):
+    """意匠図の型番から読んだ売場の25kWの組数を、面積から出した組数と比べる。戻り値 (直した一覧, 説明の文)。
+    落としどころ版（cut）で図の方が多ければ、売場に面していない壁の分から外す（下関長府は作業室側の壁の3組がなくなり、残りは最も多い並びから1組減った）。
+    少ない店は足さない（デシカント空調などの併用があるため、知らせるだけにする）。"""
+    from shapely.geometry import Point
+    names = {r.name for r in shops}
+    big = [a for a in units if a["room"] in names and a.get("design_model") and a["kw"] >= 20]
+    want = round(sum(r.area_m2 for r in shops) * SHOP_AC_KW_M2 / SHOP_AC_KW)
+    if not warm or not big or len(big) == want:
+        return units, ""
+    s = (f"売場の25kWの空調は、意匠図の型番では {len(big)} 組ですが、過去の温暖地の大きい店（下関長府・関片倉・桂川土居・富田林・天理嘉幡）の設備図と同じ"
+         f" {SHOP_AC_KW_M2} kW/m2 では {want} 組です。")
+    if not cut or len(big) < want:
+        return units, s + ("図の数のまま描きました。" if len(big) > want else "図の数のまま描きました。デシカント空調など、外気を処理する空調の併用がないか確かめてください。")
+    side = {}
+    for a in big:                       # 屋外機の並び: 同じ壁（x か y がほぼ同じ）で 4m 以内に続くもの
+        g = next((g for g in side.values() if any(math.dist((a["x"], a["y"]), (b["x"], b["y"])) < 4000 for b in g)), None)
+        g.append(a) if g else side.setdefault(len(side), [a])
+    rows = sorted(side.values(), key=lambda g: min(r.poly.distance(Point(a["x"], a["y"])) for a in g for r in shops))
+    drop = []
+    while len(drop) < len(big) - want:
+        far = [g for g in rows if g and min(r.poly.distance(Point(g[0]["x"], g[0]["y"])) for r in shops) > 3000]
+        drop.append((far[-1] if far else max(rows, key=len)).pop())
+    return [a for a in units if not any(a is d for d in drop)], s + f"設備図に合わせて {want} 組にし、売場に面していない壁の屋外機から外しました。負荷計算は空調の設計者に確かめてください。"
+
+
 def ac_kw(name: str, area_m2: float, small: bool = False, warm: bool = False):
     """TRIAL の室の空調能力の目安 [kW]。能力の並びのうち、面積から出した値に最も近いもの。表にない室は None。"""
     n = name or ""
@@ -270,7 +303,9 @@ DT2_USES = ("workroom", "cold")
 
 # 公共桝の仮の位置: 天理嘉幡は、既存の汚水人孔がある国道側ではなく、店のすぐ横に新しくできる開発道路が正解だった
 SEWER_HINT = ("建物のすぐ横に新しい開発道路ができる店では、既存の人孔がある道路ではなく、その開発道路の新しい本管へつなぐことがあります"
-              "（天理嘉幡）。開発の計画図で、新しい本管の有無と位置を確かめてください。")
+              "（天理嘉幡）。開発の計画図で、新しい本管の有無と位置を確かめてください。"
+              "既設の公共桝が敷地内に残っている店では、そこへつなぎ、2か所に分けることもあります（下関長府は、近い側の法定外道路ではなく、離れた2か所の既設の公共桝だった。赤穂も2か所）。"
+              "配置図・下水道の台帳で、既設の公共桝の数と位置を先に確かめてください。")
 
 # 量水器の仮の位置: 答えの設備図は、大きい道路（国道など）に面した敷地の角が多い。公共桝と同じ側とは限らない
 #   （富田林は公共桝が北側、量水器は約160m離れた南西の角だった。北側に仮定して外れ。上熊本も外れ）

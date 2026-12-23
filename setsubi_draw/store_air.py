@@ -198,6 +198,7 @@ def fill_shop_exhaust(plan, designs, terms, opt, warnings, store_in=0.0):
 WARM_END_FANS = (3.5, 9.5, 15.5, 21.0)
 WARM_SIDE_FANS = (3.5, 11.5)
 WARM_INLETS = (27.0, 31.0, 35.0, 39.0, 43.0)
+WARM_INLET_GAP = 8.0
 STORE_INLET_PITCH = 2700.0
 STORE_INLET_START = 1100.0
 
@@ -263,8 +264,12 @@ def warm_layout(plan, cond, opt, mode):
                                                           "wall": True, "design_model": True, "unmarked": True}]
             out.append(f"意匠図に売場の換気扇の印がないため、作業室と反対の端の壁に4台、倉庫と同じ面の壁に2台を仮に置きました（各 {q} m3/h。富田林・天理嘉幡の2店と同じ並び）。"
                        "位置は立面図の看板・ガラリと合わせて確かめてください。")
-        inl = [_from(corner, end, m) for m in WARM_INLETS]
         fans = [(v["x"], v["y"]) for v in opt.vent_units if v.get("wall") and v["room"] in names]
+        at = [corner.distance(Point(f)) / 1000 for f in fans if end.distance(Point(f)) < 900]
+        # 排気扇の印が端の壁の奥まで並ぶ店は、最後の排気扇から離して続ける（下関長府: 最後の排気扇 26.1m、給気口 35.1〜50.6m）
+        far = max(at, default=0)
+        move = min(far + WARM_INLET_GAP, end.length / 1000 - 2 - (WARM_INLETS[-1] - WARM_INLETS[0])) - WARM_INLETS[0] if far + 3 > WARM_INLETS[0] - 1 else 0
+        inl = [_from(corner, end, m + max(0, move)) for m in WARM_INLETS]
         if not plan.warm_inlets and all(math.dist(p, f) >= rules.AIR_INTAKE_CLEAR for p in inl for f in fans):
             plan.warm_inlets = inl
     elif q and not marked:
@@ -380,8 +385,8 @@ def _store_inlets(R, plan, designs, pts):
         t = Terminal("OA", near.x, near.y, r.id, q, "倉庫の給気口")
         R.routes.setdefault("OA", []).append(Route("OA", (p.x, p.y), [t], [((p.x, p.y), (near.x, near.y), f"OA {a}x{a}")]))
     Q, need = sum(p[2] for p in pts), sum(getattr(d, "pass_m3h", 0) for d in designs)
-    R.warnings.append(f"倉庫の外壁に給気口 {len(pts)} か所（計 {Q:,.0f} m3/h）を設け、通路を通して作業室へ外気を入れました（富田林 4,120×4・天理嘉幡 4,070×4 と同じ考え方）。"
-                      f"惣菜の給気ファンと、売場から倉庫への送風機は置きません。作業室のパスで受ける量は {need:,.0f} m3/h です。"
+    R.warnings.append(f"倉庫の外壁に給気口 {len(pts)} か所（計 {Q:,.0f} m3/h）を設け、通路を通して作業室へ外気を入れました（富田林 4,120×4・天理嘉幡 4,070×4・下関長府 3,500×4 と同じ考え方）。"
+                      f"売場から倉庫への送風機は置きません。惣菜のフードの給気ファン（排気と同量・連動）は店で分かれます（富田林・天理嘉幡・関片倉・日向日知屋はなし、下関長府・桂川土居・須恵旅石はあり）。この図には描いていないので、換気の機器表の FS の有無を確かめてください。作業室のパスで受ける量は {need:,.0f} m3/h です。"
                       + ("給気口の量が足りません。" if Q < need else "")
                       + "倉庫と通路の扉・シャッターを閉めても空気が通る開口を確かめてください。発電機の排気や車の排気を吸わない位置かどうかも確認します。")
 
@@ -516,6 +521,8 @@ def place(R, plan, designs, supply_fans=None, small=False, practice=False, inlet
             unit = owner_std.SHOP_OA_SMALL_M3H if small else owner_std.SHOP_OA_M3H
             A_ = sum(d.room.area_m2 for d in designs if d.room.use == "shop")
             n, unit = modes.shop_inlets(A_, unit)
+            if warm and modes.warm_shop_air(A_) and len(fans) >= modes.WARM_FANS - 1:      # 売場が3,000m2前後でも5か所（下関長府）。排気扇の少ない店（須恵旅石の竣工）は除く
+                n = modes.SHOP_INLET_N
             wc = sum(d.exhaust_m3h for d in designs if d.room.use == "toilet" and re.search("客用|便房|福祉", d.room.name or ""))
             by_fan = n == modes.SHOP_INLET_N and warm and modes.warm_shop_air(A_)
             if by_fan:                         # 給気口は売場側の排気（FE-1〜4: 排気扇＋客用トイレ・便房）と釣り合う
@@ -531,7 +538,7 @@ def place(R, plan, designs, supply_fans=None, small=False, practice=False, inlet
             Q = n * unit
             if not guided:
                 R.warnings.append(f"落としどころ版: 売場の給気口は、排気の合計ではなく1人毎時20m3（{modes.SHOP_OA_PER_PERSON * A_ / modes.SHOP_PEOPLE_M2:.0f} m3/h）から決め、{unit:.0f} m3/h × {n} か所としました"
-                              + (f"（数は秋葉・上熊本・おいらせ・花巻・今宿・苫小牧錦岡と同じ決め方。1か所の風量は、売場の排気扇と客用トイレ・便房 {wc:.0f} m3/h の合計÷{n}。富田林 3,580・天理嘉幡 3,620 と合う）。" if by_fan else
+                              + (f"（数は秋葉・上熊本・おいらせ・花巻・今宿・苫小牧錦岡と同じ決め方。1か所の風量は、売場の排気扇と客用トイレ・便房 {wc:.0f} m3/h の合計÷{n}。富田林 3,580・天理嘉幡 3,620・桂川土居 3,480・下関長府 2,540 と合う）。" if by_fan else
                                  "（秋葉・上熊本・おいらせ・花巻・今宿・苫小牧錦岡の6店の数と同じ決め方）。")
                               + (f"いつもの排気 {base:.0f} m3/h との差は、扉やすき間から入ります。" if base > Q else ""))
         avoid = [rt.source for k in ("EA", "V") for rt in R.routes.get(k, [])] + [f[:2] for f in fans] + hot
