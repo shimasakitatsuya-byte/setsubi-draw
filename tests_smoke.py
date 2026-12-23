@@ -356,4 +356,8 @@ try:
 except ValueError:
     pass
 output.write_dxf(m9_["practice"], f"{tempfile.mkdtemp()}/p.dxf", ["D"])
+# 給水の引込みは、室内が防火区画で分かれていても屋外の管を1本だけ描く（二重に拾わない）
+wa9_ = engine.run_building(BuildingConditions(**{**k9_, "site_points": {**(k9_.get("site_points") or {}), "meter": [15000, -20000]}})).floors[0]
+sg9_ = [tuple(map(tuple, sorted((s_[0], s_[1])))) for rt_ in wa9_.routes["CW"] for s_ in rt_.segments if "埋設" in str(s_[2])]
+assert sg9_ and len(sg9_) == len(set(sg9_)), sg9_
 print("OK")

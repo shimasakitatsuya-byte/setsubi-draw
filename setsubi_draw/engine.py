@@ -751,9 +751,10 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
                     via = [] if tank_out is not None else [tuple(map(float, v)) for v in (cond.site_points or {}).get("meter_via", [])]
                     q = ext.interpolate(ext.project(Point(via[-1] if via else org)))
                     entry = (q.x, q.y)
-                    L += outdoor.water_entry(R, plan, org, entry, via=via, cold=getattr(cond, "cold_region", False),
-                                             frost_depth=getattr(cond, "frost_depth", 0.0), depth=cond.water_depth,
-                                             label="受水槽・加圧給水ポンプ（屋外）" if tank_out is not None else "量水器（位置は仮）" if site.get("assumed") else "量水器（配置図）")
+                    if not L:         # 引込みは1か所。防火区画ごとに室内の系統を分けても、屋外の管は1本だけ描く（苫小牧錦岡で二重に拾っていた）
+                        L = outdoor.water_entry(R, plan, org, entry, via=via, cold=getattr(cond, "cold_region", False),
+                                                 frost_depth=getattr(cond, "frost_depth", 0.0), depth=cond.water_depth,
+                                                 label="受水槽・加圧給水ポンプ（屋外）" if tank_out is not None else "量水器（位置は仮）" if site.get("assumed") else "量水器（配置図）")
                     _route_pipe(sysk, entry, tg, True, "給水引込み（外壁）→ 1階天井配管")
                 R.warnings.append(("給水はTRIAL標準により、" if owner_std.is_trial(cond) else "給水は物販店舗の標準（ドリームホープ館 機械-13・14）により、") + ("屋外の受水槽（加圧給水ポンプ）" if tank_out is not None else "量水器")
                                   + f"から最寄りの外壁で引き込み（屋外埋設 約{L:.0f}m）、1階の天井配管で各室へ下ろしました。"
