@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 from shapely.ops import unary_union
 from shapely.geometry import LineString, Point, Polygon
 
-from . import laws, owner_std, selfcheck, store_air
+from . import laws, modes, owner_std, selfcheck, store_air
 from . import io_input, analyze, design, router, sizing, rules, requirements
 from .conditions import BuildingConditions, FloorInfo
 from .model import Plan, Route, Terminal
@@ -60,6 +60,8 @@ class Result:
     floor_loads: dict = field(default_factory=dict)   # 立管への負荷 {系統: 値}
     stack_xy: tuple | None = None
     kitchens: list = field(default_factory=list)       # 厨房図の読取り結果
+    mode: str = ""                                     # 図面の種類（modes.py）
+    marks: list = field(default_factory=list)          # 落としどころ版の印 (x, y, 系統, 文)
 
 
 def _pick_shaft(plan: Plan, terms, warnings, uses=("ps",)):
@@ -252,6 +254,9 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
     hood_note = _detail_hoods(cond, plan, opt) if owner_std.is_trial(cond) else []
     designs, terms = design.design_rooms(plan, opt)
     R = Result(plan, designs, floor, judg)
+    mode = R.mode = modes.check(cond)
+    if mode == modes.LAW and owner_std.is_trial(cond) and opt.ventilation and not getattr(cond, "supply_fans", None):
+        store_air.fill_shop_exhaust(plan, designs, terms, opt, R.warnings)
     R.warnings += hood_note
     R.warnings += finish_notes
     for ksh in cond.kitchen_sheets:
@@ -338,12 +343,16 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
                 q = min((g.interpolate(g.project(to)) for g in trial_front.side), key=lambda k: k.distance(to))
                 if q.distance(to) <= p.distance(to) + rules.FRONT_VENT_DETOUR:
                     p = q
-            if sysk == "OA" and plan.rooms[rid].name in cond.oa_inlets:
+            given_in = sysk == "OA" and plan.rooms[rid].name in cond.oa_inlets
+            if given_in:
                 p = air.interpolate(air.project(Point(cond.oa_inlets[plan.rooms[rid].name])))
+            if given_in and mode != modes.LAW:
                 q_near = min([math.dist((p.x, p.y), o) for o in _outlets(R, designs)] or [1e9])
                 if q_near < rules.AIR_INTAKE_CLEAR:
                     R.warnings.append(f"[{plan.rooms[rid].name}] 図面の外気の取入口は、排気口から {q_near / 1000:.1f}m しか離れていません（目安 {rules.AIR_INTAKE_CLEAR / 1000:.0f}m）。"
                                       "排気を屋根の上まで立ち上げるなど、排気を吸い込まない形か確かめてください。")
+                    if mode == modes.PRACTICE:
+                        R.marks.append((p.x, p.y, "OA", f"取入口と排気口が {q_near / 1000:.1f}m（図面のまま）"))
             elif sysk == "OA":
                 q, ok = _clear_point(plan, p, _outlets(R, designs), [(a["x"], a["y"]) for a in getattr(cond, "ac_units", None) or []])
                 if not ok:
@@ -652,7 +661,7 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
                 from . import outdoor
                 if getattr(cond, "sewer_pits", None) and not gt_out:
                     outdoor.drain_pits(R, cond.sewer_pits, (cond.site_points or {}).get("sewer"), [(a, w) for a, w, _ in outs],
-                                       main=cond.sewer_main, sewer_depth=cond.sewer_depth or None, frost_depth=_frost_drain(cond))
+                                       main=cond.sewer_main, as_drawn=mode == modes.PRACTICE, sewer_depth=cond.sewer_depth or None, frost_depth=_frost_drain(cond))
                 elif gt_out and any(o[2] for o in outs):
                     outdoor.drain(R, plan, [(a, w) for a, w, gr in outs if not gr],
                                   grease=[(a, w) for a, w, gr in outs if gr], sewer_depth=cond.sewer_depth or None, frost_depth=_frost_drain(cond), septic=getattr(cond, "septic", False) and not getattr(cond, "renovation", False),
@@ -943,7 +952,7 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
         R.warnings.append("施主標準: 指定なし（一般の物販店舗として設計）。TRIALの店舗なら建物条件に owner_standard=\"trial\" を入れてください。")
     _given_items(R, cond)
     if owner_std.is_trial(cond) and opt.ventilation:
-        store_air.place(R, plan, designs, getattr(cond, "supply_fans", None), opt.small)
+        store_air.place(R, plan, designs, getattr(cond, "supply_fans", None), opt.small, mode == modes.PRACTICE)
     if owner_std.is_trial(cond) and getattr(cond, "cold_region", False):
         _cold_heaters(R, plan)
     _place_extinguishers(R, plan, cond)

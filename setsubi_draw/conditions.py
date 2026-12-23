@@ -158,6 +158,9 @@ class BuildingConditions:
     gt_liter: float = 0.0
     # 平面詳細図・機器表に室ごとの容量があるとき {室名に含む語: L}。gt_liter（区分表の1つの値。下限として使う）より優先する
     gt_liters: dict = field(default_factory=dict)
+    # 図面の種類: "law"=法令順守版（足りない所を足して描く）、"practice"=落としどころ版（過去の工事が収まった所に合わせ、足りない所は印を付ける）。
+    #   空=これまでどおり（図面の指定のまま描き、点検で知らせる）。modes.py
+    drawing_mode: str = ""
     # 屋根の上の冷凍機 [[x, y], ...]（平面図座標 mm）: そばに掃除用の給水20Aと消火器1本を置く（TRIAL標準。今宿 機械-04・06）
     roof_condensers: list = field(default_factory=list)
     # 給気の取入口の位置 {室名: [x, y]}（図面に描かれている店）。なければ室に近い側面の外壁
