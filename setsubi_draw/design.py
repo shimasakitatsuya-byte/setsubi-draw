@@ -683,7 +683,10 @@ def design_rooms(plan: Plan, opt: Options):
             elif "生ごみ" in nm_ or "生ゴミ" in nm_:
                 room.fixtures = [FixtureInsert("sump", c.x, c.y, "推定（生ごみ庫のバスケット桝 DT。ドリームホープ館 器具表）")]
         if (opt.store_rules and u == "toilet" and "客用" in (room.name or "") and "男" in (room.name or "")
-                and not any(f.kind == "mop" for f in room.fixtures)):
+                and not any(f.kind == "mop" for f in room.fixtures)
+                # 隣の掃除用具庫に、図面から拾った掃除流しがある店では足さない（下関長府・天理嘉幡 A-10）
+                and not any("掃除" in (r.name or "") and getattr(r, "fixtures_given", False) and any(f.kind == "mop" for f in r.fixtures)
+                            and r.poly.distance(room.poly) < 3000 for r in plan.rooms)):
             from .model import FixtureInsert
             c = room.poly.representative_point()
             room.fixtures = room.fixtures + [FixtureInsert("mop", c.x, c.y, "推定（客用トイレ男子の掃除流し SK。ドリームホープ館 器具表）")]
