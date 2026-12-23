@@ -188,7 +188,7 @@ def compute(B) -> Takeoff:
                 elif nm.startswith("エアー搬送ファン"):
                     T.add(fl, "OA", "3 器具・機器", "エアー搬送ファン", "", nm.split()[1], "台", 1)
                 elif nm.startswith("EA 作業室天井内"):
-                    T.add(fl, "EA", "3 器具・機器", "有圧換気扇（作業室天井内・温度で運転）", "", f"{owner_std.WORK_CEILING_EA}m3/h", "台", 1)
+                    T.add(fl, "EA", "3 器具・機器", "有圧換気扇（作業室天井内・温度で運転）", "", re.search(r"[\d.]+m3/h", nm).group(0), "台", 1)
                 elif "グリース阻集器" in nm:
                     vol = re.search(r"\d+L", nm)
                     T.add(fl, "D", "3 器具・機器", "グリース阻集器" + ("（屋外）" if "屋外" in nm else ""), "", vol.group(0) if vol else "", "台", 1)

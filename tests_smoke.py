@@ -309,7 +309,7 @@ nm9_ = [(p, n) for p, v in r9_.sources.items() for n in v]
 q9_ = {d.room.name: d for d in r9_.designs}
 assert q9_["店舗"].exhaust_m3h == 6000 and q9_["倉庫①"].exhaust_m3h == q9_["倉庫②"].exhaust_m3h == 0
 hot9_ = sorted(n.split("換気扇 ")[1].split("m3")[0] for p, n in nm9_ if n.startswith("EA 作業室天井内"))
-assert "1000" in hot9_ and "1490" in hot9_ and all(p[1] < 45900 or p[0] < 100 for p, n in nm9_ if n.startswith("EA 作業室天井内")), hot9_
+assert "1000" in hot9_ and any("消火器 1 本" in w and "屋根の冷凍機" in w for w in r9_.warnings) and "1490" in hot9_ and all(p[1] < 45900 or p[0] < 100 for p, n in nm9_ if n.startswith("EA 作業室天井内")), hot9_
 assert all(rt.source[1] < 45900 for rt in r9_.routes["EA"]), [rt.source for rt in r9_.routes["EA"]]      # 正面（風除室の並び）に排気口を出さない
 assert sum(u_[2] == 14 for u_ in q9_["店舗"].indoor_units) == 1 and q9_["倉庫①"].indoor_units
 assert sum("エアー搬送" in n for _, n in nm9_) == 3 and any("屋根の冷凍機" in n for _, n in nm9_) and r9_.local_heaters == []

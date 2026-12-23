@@ -1643,7 +1643,7 @@ def _place_extinguishers(R, plan, cond):
         n_e += 1
     R.extinguishers = out
     if n_e:
-        R.warnings.append(f"屋外の電気設備（キュービクル・発電機）のそばに消火器 {n_e} 本を置きました（花巻の消火器の図にならう。要否と種類は所轄に確認）。")
+        R.warnings.append(f"屋外の設備（" + "・".join(dict.fromkeys(p[2] if len(p) > 2 else "電気設備" for p in cond.elec_points)) + f"）のそばに消火器 {n_e} 本を置きました（花巻・今宿の消火器の図にならう。要否と種類は所轄に確認）。")
     R.warnings.append(f"消火器（ABC10型）{len(out) - n_e} 本を、床の各部分から歩行距離20m以下（消防法施行規則6条6項）となるよう"
                       f"直線距離 {rad_m:g}m の範囲で配置しました（棚・壁の回り込みで歩行距離が延びる所は追加）。")
 
