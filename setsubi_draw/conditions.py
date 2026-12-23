@@ -110,6 +110,8 @@ class BuildingConditions:
     local_rules: list = field(default_factory=list)
     # 厨房機器メーカーの給排水設備図（接続点を読み取り、平面図に自動で位置合わせする）
     #   {"path": "惣菜.pdf", "page": 5, "scale": 50, "room": "惣菜作業室"}  page省略時は自動検出
+    #   "points": [["CW"|"HW"|"D", 口径, x, y, 注記], ...] があれば、自動の読取りの代わりにこの点（平面図座標 mm）を使う
+    #   （引出線を追えない図、厨房図より新しい配置図がある室。今宿 青果・鮮魚）
     kitchen_sheets: list = field(default_factory=list)
     vent_table: str = ""               # 換気設備機器表（JWW）: 室ごとの換気扇・給気ファンの風量（計算値より優先）
     # 平面詳細図・機器表など（JWW）: 「ＧＴ」「グリストラップ」の記載があれば GT を図面どおり室内型にする
@@ -146,6 +148,17 @@ class BuildingConditions:
     drain_start_depth: float = 0.0     # 屋外排水の起点の管底深さ [m]（設計GLから。基礎梁の下を通す・構内の地盤が設計GLより低い等。0=標準）
     drain_start_note: str = ""         # その理由
     existing_ac: bool = False          # 既存の空調（天井カセット・屋外機）を再利用する改修（GR大野城 1F「天カセの×はフサギ」）: 屋外機・冷媒配管を新設しない
+    # 敷地境界線 [[x, y], ...]（平面図座標 mm。閉じた形。資料の範囲だけでもよい）: 屋外の桝・屋外機がはみ出していないかを点検する（今宿 A-11 屋根伏図）
+    site_boundary: list = field(default_factory=list)
+    # 外壁から屋外の汚水管・雨水桝までの離れ [m]。0=標準（rules.PERIM_OFFSET・RAIN_OFFSET）。敷地境界が近い店で狭める（今宿 1通側は約1.0〜1.9m）
+    sewer_offset: float = 0.0
+    rain_offset: float = 0.0
+    site_assumed: str = ""             # site_points の位置が仮定のときの根拠（図には「仮」と書く）
+    # 図面の指定のグリース阻集器の容量 [L]（関連工事区分表・特記。今宿 A-02 は 50L）。0=TRIALの実績の表
+    gt_liter: float = 0.0
+    # 関連工事区分表が TRIAL の標準と違う項目 [[区分, 項目名のパターン, 理由]]。上から順に当てる（今宿 A-02〜04: 空調は本工事、屋外排水は別途）
+    kubun: list = field(default_factory=list)
+    ac_units_note: str = ""            # ac_units の位置と能力が図面の記載でないときの根拠
     renovation: bool = False           # 既存建物の改修（伊勢崎 2026-12-17: 屋外排水を新設しにくいので GT は作業室ごとの室内型。機器表 GT-1〜3 室内）
     cold_region: bool = False          # 寒冷地（給水の地下型水抜栓・凍結深度・SP不凍液の注記）
     water_depth: float = 0.0           # 図面に描かれた給水の埋設の深さ [m]（GLから管まで）。寒冷地の TRIAL は標準の 1.2m と深い方（花巻 A-09 は FL-750、機械-03 は1.2m）
@@ -171,6 +184,7 @@ class BuildingConditions:
     sp_loading: bool = True            # 荷受けステージ・トラックヤードにSPヘッド（屋内的用途で床面積に算入）。開放の庇下なら False
     # 基礎梁の貫通孔（構造図の地中梁貫通補強材一覧・床伏図）の位置 [(x, y)]（平面図座標 mm）。床下の排水はこの孔から外へ出す
     beam_sleeves: list = field(default_factory=list)
+    beam_sleeves_note: str = ""        # 孔を提案した理由（構造図が届いていない等）
     beam_sleeves_proposed: bool = False   # True: beam_sleeves は構造図の指定ではなく設備側の提案（構造図に「設備図による」とある）
     # 同じ敷地で設備を共用する他の建物（ドリームホープ館: 浄化槽・井戸・受水槽をグロッサリア館と共用、578人槽）。
     # 各要素 {"name": 名前, "area": 延床m2, "use": "物販"|"飲食"|"事務所"|… または "n_per_m2": 人員算定の係数,

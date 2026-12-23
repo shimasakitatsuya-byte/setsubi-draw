@@ -265,4 +265,26 @@ assert [d.exhaust_m3h for d in r7_.designs if d.room.name == "倉庫"] == [0] an
 room_ = lambda i_, a_: NS_(id=i_, area_m2=a_, poly=box(i_ * 10000, 0, i_ * 10000 + 10000, 10000))
 zone_ = lambda *a_: sorted(sum(a_[i_] for i_ in {t_.room_id for t_ in b_}) for b_ in engine._pack_zones(NS_(rooms=[room_(i_, v_) for i_, v_ in enumerate(a_)]), [[NS_(room_id=i_)] for i_ in range(len(a_))]))
 assert zone_(1937, 1827, 1140) == [1937, 2967] and len(zone_(1040, 2562, 1586)) == 3 and len(zone_(2090, 1774, 1350)) == 3
+# 今宿（小型店）: 冷蔵庫のドレンは隣の作業室の出口へまとめる。阻集器の出口は入口より細くしない。敷地境界・仮の放流先・工事区分・厨房図の接続点
+import re
+F8_ = FloorInfo(name="1F", level=1, path="samples/sample_office.dxf",
+                room_polys=[{"name": "売場", "poly": [[0, 0], [40000, 0], [40000, 25000], [0, 25000]]},
+                            {"name": "鮮魚作業室", "poly": [[40000, 0], [50000, 0], [50000, 12000], [40000, 12000]]},
+                            {"name": "鮮魚冷蔵庫", "poly": [[40000, 12000], [50000, 12000], [50000, 16000], [40000, 16000]]},
+                            {"name": "倉庫", "poly": [[40000, 16000], [50000, 16000], [50000, 25000], [40000, 25000]]}],
+                fixture_points=[[43000, 8000, "sump"], [46000, 8000, "sump"], [46000, 11500, "cold_drain"], [44000, 13000, "cold_drain"]])
+k8_ = dict(fire_use="4", total_area=1250, owner_standard="trial", floors_above=1, floors=[F8_], gt_liter=50, gt_indoor=True, sewer_offset=0.5, rain_offset=0.7,
+           site_points={"sewer": [52000, -3000], "meter": [-3000, -3000]}, site_assumed="試験",
+           given_points=[[45000, 6000, "EH 電気瞬間湯沸器 40kW"]], downspouts=[[10000, 0]], kubun=[["本工事", "冷媒|空調ドレン|空調|PAC", "試験"]])
+box8_ = lambda m_: [[-m_, -m_], [50000 + m_, -m_], [50000 + m_, 25000 + m_], [-m_, 25000 + m_]]
+r8_ = engine.run_building(BuildingConditions(**k8_, site_boundary=box8_(6000))).floors[0]
+chk8_ = lambda r_: [d_ for _, b_, _, d_ in r_.checks if b_.startswith("敷地境界からはみ出す")]
+assert chk8_(r8_) == ["○"] and chk8_(engine.run_building(BuildingConditions(**k8_, site_boundary=box8_(300))).floors[0]) == ["×"]
+nm8_ = [n for v in r8_.sources.values() for n in v]
+col8_ = [t for rt in r8_.routes["D"] for t in rt.terminals if "冷蔵庫" in (t.label or "")]
+assert len(col8_) == 2 and any({"GT出口", "冷蔵庫の排水立上り"} <= {t.label for t in rt.terminals} for rt in r8_.routes["D"]), [(rt.source, [t.label for t in rt.terminals]) for rt in r8_.routes["D"]]
+assert any("50L" in n for n in nm8_) and any("公設汚水桝" in n and "仮" in n for n in nm8_) and "量水器（位置は仮）" in nm8_ and r8_.ac_package_main
+gt8_ = next(p for p, v in r8_.sources.items() if any(n.startswith("GT ") for n in v))
+assert all(int(re.search(r"D (\d+)A", s_[2]).group(1)) >= 100 for rt in r8_.routes["D"] for s_ in rt.segments if any(t.label == "GT出口" for t in rt.terminals) and math.dist(s_[1], gt8_) < 1500)
+assert r8_.local_instant == [("鮮魚作業室", "電気湯沸器（瞬間式 40kW）")], r8_.local_instant
 print("OK")

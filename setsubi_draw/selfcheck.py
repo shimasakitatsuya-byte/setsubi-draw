@@ -161,6 +161,15 @@ def run(R, cond):
         if at:
             add("自然法則", "給水の埋設管と汚水管の交差", f"{len(at)} か所。給水 GL-{wd:g}m が汚水より上にない所: " + ("・".join(low) + "。交差する所は、給水を汚水の上に通して保温するか、さや管に入れる" if low else "なし"),
                 ASK if low else OK)
+    # ---- 敷地境界: 屋外の桝・屋外機が敷地の外に出ていないか（配置図がなくても、屋根伏図などの境界線で分かる。今宿 A-11）
+    sb = getattr(cond, "site_boundary", None) or []
+    if len(sb) >= 3:
+        from shapely.geometry import Polygon
+        site = Polygon(sb)
+        out = [(n, p) for p, v in R.sources.items() for n in v if any(w in n for w in ("桝", "屋外機")) and "公設" not in n and not site.contains(Point(p))]
+        near = [(site.exterior.distance(Point(p)) / 1000, p) for p, v in R.sources.items() for n in v if "桝" in n and "公設" not in n and site.contains(Point(p)) and not plan.outline.contains(Point(p))]
+        add("論理", "敷地境界からはみ出す桝・屋外機", "・".join(f"{n}({p[0]:.0f}, {p[1]:.0f})" for n, p in out[:5]) or
+            "なし" + (f"（桝の中心から境界まで最小 {min(near)[0]:.2f}m、({min(near)[1][0]:.0f}, {min(near)[1][1]:.0f})）" if near else ""), NG if out else OK)
     # ---- 冷媒管の長さ
     L = [(sum(math.dist(a, b) for a, b, _ in rt.segments) / 1000, rt) for rt in R.routes.get("R", [])]
     if L:

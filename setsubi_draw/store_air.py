@@ -252,7 +252,7 @@ def place(R, plan, designs, supply_fans=None):
                 t = Terminal("OA", q.x, q.y, rid, Q / n, "給気口")
                 R.routes.setdefault("OA", []).append(Route("OA", (p.x, p.y), [t], [((p.x, p.y), (q.x, q.y), f"OA {a}x{a}")]))
             R.shop_oa_m3h, R.shop_oa_max = base, Q
-            R.warnings.append(f"売場の排気扇から3m以上離れた外壁に、給気口 {len(sel)} か所（各 {Q / n:.0f} m3/h、{a}×{a}・フィルター付き・外部はウェザーカバー、FL+4,000以上）を並べました。"
+            R.warnings.append(f"売場の排気扇から3m以上離れた外壁に、給気口 {len(sel)} か所（各 {Q / n:.0f} m3/h、{a}×{a}・フィルター付き・外部はウェザーカバー、{owner_std.shop_oa_height(getattr(plan, 'shop_ceiling_h', 0))}）を並べました。"
                               f"量は、建物全体の排気 {q_out:.0f}−給気ファン {q_in:.0f} ＝ {base:.0f} m3/h、作業室の天井内の換気扇 {q_hot:.0f} m3/h が動く暑い時は {base + q_hot - n_stop * (extra[0]['m3h'] if extra else 0):.0f} m3/h です"
                               + (f"（その間は、仮定で足した売場の排気扇を {n_stop} 台止める連動とします）" if n_stop else "")
                               + "（給気ファンは使わず、排気で吸い込む。名古屋秋葉 2,810×6、上熊本 3,010×8、おいらせ・花巻 3,200×5）。")
@@ -304,5 +304,9 @@ def place(R, plan, designs, supply_fans=None):
             f = (i + 0.5) / n
             x, y = x0 + (x1 - x0) * f, y0 + (y1 - y0) * f
             L = max(math.dist((x, y), (c.x, c.y)), 1.0)
-            put(Point(x + (c.x - x) / L * 2500, y + (c.y - y) / L * 2500), f"エアー搬送ファン {owner_std.AIR_MOVER_M3H}m3/h")
+            p = Point(x + (c.x - x) / L * 2500, y + (c.y - y) / L * 2500)
+            inner = s0.poly.buffer(-2500)
+            if not s0.poly.contains(p) and not inner.is_empty:        # 作業室が売場に食い込む形の店（今宿）で、作業室の中に落ちないようにする
+                p = inner.exterior.interpolate(inner.exterior.project(p)) if inner.geom_type == "Polygon" else inner.representative_point()
+            put(p, f"エアー搬送ファン {owner_std.AIR_MOVER_M3H}m3/h")
         R.warnings.append(f"売場にエアー搬送ファン（{owner_std.AIR_MOVER_M3H} m3/h）を {n} 台置きました（TRIAL標準。空気を混ぜるだけで換気量には数えません。位置は現場で調整）。")

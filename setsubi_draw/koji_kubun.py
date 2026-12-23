@@ -117,7 +117,7 @@ def report_lines(B) -> list[str]:
              "「本工事／別途」で示します（区分表 A-02〜04 等で最終確認）。", "",
              "| 項目 | 区分 | 理由・資料 |", "|---|---|---|"]
         for name, _, _ in items(B):
-            k, why = next((k, w) for k, pat, w in TRIAL_KUBUN if re.search(pat, name))
+            k, why = next((k, w) for k, pat, w in [tuple(q) for q in getattr(cond, "kubun", None) or []] + TRIAL_KUBUN if re.search(pat, name))
             L.append(f"| {name} | {k} | {why} |")
         return L + [""]
     if getattr(cond, "koji_abc", True) is False:

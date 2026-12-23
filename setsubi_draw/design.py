@@ -38,6 +38,7 @@ class Options:
     cold_region: bool = False         # 寒冷地（プレファブ冷蔵庫にもSP）
     owner: str = ""                   # 施主標準（"trial"。owner_std.py）
     kitchen_fuel: str = "gas"         # gas / electric
+    ac_assumed: bool = False          # ac_units は図面の記載でなく仮の位置（建物条件 ac_units_note）
     vent_units: list = field(default_factory=list)   # 図面の換気扇（建物条件 vent_units）
     ac_units: list = field(default_factory=list)     # 図面の空調機（建物条件 ac_units）
     aux_points: list = field(default_factory=list)   # 図面の補助散水栓
@@ -57,7 +58,7 @@ class Options:
                    sp_loading=getattr(c, "sp_loading", True), cold_region=getattr(c, "cold_region", False),
                    owner=(getattr(c, "owner_standard", "") or "").lower(),
                    kitchen_fuel=(getattr(c, "kitchen_fuel", "gas") or "gas").lower(),
-                   vent_units=list(getattr(c, "vent_units", None) or []), ac_units=list(getattr(c, "ac_units", None) or []),
+                   vent_units=list(getattr(c, "vent_units", None) or []), ac_units=list(getattr(c, "ac_units", None) or []), ac_assumed=bool(getattr(c, "ac_units_note", "")),
                    aux_points=list(getattr(c, "aux_points", None) or []),
                    store_transfer=c.store_transfer if getattr(c, "store_transfer", None) is not None else
                    not (getattr(c, "cold_region", False) and any(v.get("wall") for v in getattr(c, "vent_units", None) or [])),
@@ -536,7 +537,7 @@ def design_rooms(plan: Plan, opt: Options):
                 hq = sum(v["m3h"] for v in vu if v.get("hood"))
                 sa = math.ceil((hq if opt.owner == owner_std.TRIAL and hq else q * (owner_std.SOZAI_MAKEUP_RATIO if opt.owner == owner_std.TRIAL else rules.SOZAI_MAKEUP_RATIO)) / 10) * 10
                 d.warnings = [w for w in d.warnings if not w.startswith("惣菜作業室はフード排気")]
-                d.warnings.append(f"惣菜作業室の排気は平面図の機種の合計 {q:.0f} m3/h、給気は {'フードの排気と同じ' if hq and opt.owner == owner_std.TRIAL else f'{sa / q:.0%} の'} {sa:.0f} m3/h"
+                d.warnings.append(f"惣菜作業室の排気は平面図のフード・機種の合計 {q:.0f} m3/h、給気は {'フードの排気と同じ' if hq and opt.owner == owner_std.TRIAL else f'{sa / q:.0%} の'} {sa:.0f} m3/h"
                                   "（給気ファンは図面に記載がなく仮定）としました。")
             if d.vent_req_m3h and q < d.vent_req_m3h and u != "shop":
                 d.warnings.append(f"平面図の換気扇の合計 {q:.0f} m3/h が必要換気量 {d.vent_req_m3h:.0f} m3/h より少ない（{d.vent_basis}）。")
@@ -606,7 +607,7 @@ def design_rooms(plan: Plan, opt: Options):
                 n = len(au)
                 tot = sum(a["kw"] for a in au)
                 d.warnings = [w for w in d.warnings if not w.startswith("売場の空調は空冷パッケージ")]
-                d.warnings.append(f"空調は平面図に記載の機種 {n} 組（計 {tot:.1f}kW: " + "・".join(dict.fromkeys(a["label"] for a in au))
+                d.warnings.append(f"空調は{'仮の配置の' if opt.ac_assumed else '平面図に記載の'}機種 {n} 組（計 {tot:.1f}kW: " + "・".join(dict.fromkeys(a["label"] for a in au))
                                   + f"）。概算の冷房負荷 {kw:.1f}kW" + ("より小さいので、空調の設計者に負荷計算の確認が要ります。" if tot < kw * 0.95 else "を満たします。"))
             for i, (x, y) in enumerate(_grid_points(room, n, 600)):
                 unit = au[i]["kw"] if au else unit
