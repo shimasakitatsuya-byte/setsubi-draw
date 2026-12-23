@@ -42,7 +42,9 @@ def _labels(R, *systems):
 
 
 def drain_spacing(R):
-    """屋外の汚水管で、桝と桝の間が管径の120倍（下水道法施行令8条8号）を超える区間 [(m, 上限m)]。"""
+    """屋外の汚水管で、桝と桝の間が管径の120倍（下水道法施行令8条8号）を超える区間 [(m, 上限m)]。
+
+    床下の横主管（冷ケース）は桝でなく床の掃除口で受けるので数えない。"""
     out = []
     pits = [k for k, v in R.sources.items() if any("桝" in n or "ポンプ槽" in n or "浄化槽" in n for n in v)]
     for rt in R.routes.get("D", []):
@@ -50,7 +52,7 @@ def drain_spacing(R):
             continue
         for a, b, lab in rt.segments:
             m = re.search(r"(\d+)A", lab)
-            if "圧送" in lab or not (m or "接続" in lab):
+            if "圧送" in lab or "床下" in lab or not (m or "接続" in lab):
                 continue
             size = int(m.group(1)) if m else rules.PERIM_MIN
             L = math.dist(a, b)

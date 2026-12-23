@@ -240,4 +240,21 @@ assert q6_["鮮魚作業室"] == 390 + math.ceil(3 * 270 * 2.7 / 10) * 10, q6_
 assert [d_ for a_, b_, _, d_ in r6_.checks if b_ == "給気と排気の釣り合い"] == ["○"]
 assert abs(r6_.shop_oa_m3h - sum(q6_.values()) - os_.WORK_CEILING_EA) < 1
 assert len({p for p, v in r6_.sources.items() if "外壁貫通" in v}) == 3
+# 花巻 A-09: 図面の汚水桝のつながりのとおりに引く。図面の給水の深さを優先。吐出口が荷捌きの外側の外壁ならそこまで引く
+F7_ = FloorInfo(name="1F", level=1, path="samples/sample_office.dxf",
+                room_polys=[{"name": "売場", "poly": [[0, 0], [60000, 0], [60000, 30000], [0, 30000]]},
+                            {"name": "惣菜作業室", "poly": [[60000, 0], [70000, 0], [70000, 15000], [60000, 15000]]},
+                            {"name": "倉庫", "poly": [[60000, 15000], [70000, 15000], [70000, 30000], [60000, 30000]]},
+                            {"name": "荷捌き(トラックヤード)", "poly": [[70000, 0], [82000, 0], [82000, 15000], [70000, 15000]]}],
+                fixture_points=[[62000, 3000, "sump"]])
+c7_ = BuildingConditions(fire_use="4", total_area=2280, owner_standard="trial", floors_above=1, floors=[F7_], cold_region=True, frost_depth=0.6,
+                         water_depth=0.6, sewer_main=100, sewer_depth=1.0, site_points={"sewer": [85000, -2000], "meter": [-5000, -3000]},
+                         beam_sleeves=[[65000, 0]],
+                         sewer_pits=[{"no": 1, "xy": [65000, -2000], "to": 2}, {"no": 2, "xy": [76000, -2000], "to": "sewer"}],
+                         vent_units=[{"room": "惣菜作業室", "x": 82000, "y": 5000, "m3h": 0, "label": "FEK-1", "at": [65000, 9000], "hood": [2100, 750]},
+                                     {"room": "売場", "x": 0, "y": 5000, "m3h": 2400, "label": "EF-1", "wall": True}])
+r7_ = engine.run_building(c7_).floors[0]
+assert c7_.frost_depth == 0.6 and [(n, t_) for n, t_, _, _ in r7_.pit_table] == [(1, 2), (2, "sewer")]
+assert any(abs(rt.source[0] - 82000) < 300 and abs(rt.source[1] - 5000) < 1 for rt in r7_.routes["EA"])
+assert all(-1 <= t_.x <= 60000 for rt in r7_.routes["OA"] for t_ in rt.terminals if t_.label == "給気口")
 print("OK")

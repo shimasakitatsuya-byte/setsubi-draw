@@ -147,6 +147,8 @@ class BuildingConditions:
     existing_ac: bool = False          # 既存の空調（天井カセット・屋外機）を再利用する改修（GR大野城 1F「天カセの×はフサギ」）: 屋外機・冷媒配管を新設しない
     renovation: bool = False           # 既存建物の改修（伊勢崎 2026-12-17: 屋外排水を新設しにくいので GT は作業室ごとの室内型。機器表 GT-1〜3 室内）
     cold_region: bool = False          # 寒冷地（給水の地下型水抜栓・凍結深度・SP不凍液の注記）
+    water_depth: float = 0.0           # 図面に描かれた給水の埋設の深さ [m]（GLから管まで）。あれば寒冷地の標準の深さより優先（花巻 A-09 FL-750）
+    water_depth_note: str = ""         # その根拠
     roof_plan: str = ""                # 屋根伏図（JWW）: 竪樋の位置（雨水）
     sp_layout: str = ""                # SPの並べ方 "column"（柱の通り芯）/ "gondola"（ゴンドラ通路）。空なら rules.SP_LAYOUT
     frost_depth: float = 0.0           # 凍結深度 [m]（特定行政庁の値。屋外の埋設管はこれより深く）
@@ -157,6 +159,10 @@ class BuildingConditions:
     #   {"sewer": (x, y), "meter": (x, y), "rain": (x, y)}。配置図の読取り結果より優先
     #   "trackyard_pump": (x, y) は排水ポンプ槽、"meter_via": [(x, y), ...] は量水器から建物までの引込み管の経路の点
     site_points: dict = field(default_factory=dict)
+    # 配置図・屋外排水図に描かれた汚水桝 [{"no": 番号, "xy": [x, y], "to": 次の桝の番号 または "sewer"（公設桝）}]。
+    #   あれば外周の環を使わず、この桝のつながりのとおりに屋外の汚水管を引く（花巻 A-09 の桝1〜27）。sewer_main は図面の主管の口径 [A]
+    sewer_pits: list = field(default_factory=list)
+    sewer_main: int = 0
     outdoor_yard: list = field(default_factory=list)   # 空調屋外機置場の線 [[x, y], ...]（平面図座標 mm）。TRIAL・物販の室ごとのパッケージで使う
     outdoor_yard_note: str = ""        # その根拠（図面名・記載）
     site_offset: list | None = None    # 配置図→平面図の平行移動 [dx, dy]（配置図座標 − 平面図座標, mm）。文字で重ならない図面用

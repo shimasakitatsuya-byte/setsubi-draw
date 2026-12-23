@@ -199,7 +199,9 @@ def place(R, plan, designs, supply_fans=None):
         for a, b in zip(cs[:-1], cs[1:]):
             ln = LineString([a, b])
             cand = [ln.interpolate(s) for s in range(1000, int(ln.length) - 500, 500)]
-            cand = [p for p in cand if ok(p)]
+            ux, uy = (b[1] - a[1]) / ln.length * 1200, (a[0] - b[0]) / ln.length * 1200
+            # 壁の内側が売場の中になる所だけ（隣の倉庫の壁に付けない）
+            cand = [p for p in cand if ok(p) and any(r.poly.buffer(-400).contains(Point(p.x + s * ux, p.y + s * uy)) for r in shops for s in (1, -1))]
             if cand and (best is None or len(cand) > len(best)):
                 best, (nx, ny) = cand, ((b[1] - a[1]) / ln.length, (a[0] - b[0]) / ln.length)
         if best:

@@ -260,7 +260,10 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
         # 梁・防火区画の横断はダクトほど不利（梁貫通・FD）なのでペナルティを大きくする
         grid.set_penalty(beam=8.0 if duct else 1.0, fire=15.0 if duct else 6.0)
         # 給排気のダクトは、荷捌きのように外に開いた所を屋外とみなして、建物側の壁で止める
-        grid.open_yard(system in ("EA", "OA"))
+        # （図面の換気口が荷捌きの外側の外壁にあるときは、荷捌きの天井を通してそこまで引く。花巻 A-10 の17通）
+        q = Point(root_xy)
+        over = any(r.use == "outdoor" and r.poly.distance(q) < 600 for r in plan.rooms) and plan.outline.exterior.distance(q) < 600
+        grid.open_yard(system in ("EA", "OA") and not over)
         roots = grid.outside_cells_near(grid.cell(*root_xy)) if root_is_outside else {grid.cell(*root_xy)}
         parent, cells, failed = router.build_tree(grid, roots, ts, next(iter(roots)))
         for t in failed:
@@ -311,6 +314,8 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
             jobs += [(rid, [t for t in own if t.outlet == o], Point(o)) for o in dict.fromkeys(t.outlet for t in own)] + ([(rid, rest, plan.rooms[rid].poly.centroid)] if rest else [])
         for rid, ts, to in jobs:
             air = _air_wall(plan)
+            if getattr(ts[0], "outlet", None) and plan.outline.exterior.distance(to) < 600:
+                air = plan.outline.exterior      # 図面の吐出口が外周の壁にあれば、荷捌きの側の壁へ動かさない
             p = air.interpolate(air.project(to))
             if sysk == "OA":
                 q, ok = _clear_point(plan, p, _outlets(R, designs), [(a["x"], a["y"]) for a in getattr(cond, "ac_units", None) or []])
@@ -552,7 +557,7 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
                                       "設計者に確認してください（油・洗浄水を含むなら汚水系）。")
                 kind = cond.septic_kind
                 kn = rules.SEPTIC_N_PER_M2.get(kind, 0.075)
-                if owner_std.is_trial(cond) and kn == 0.075:
+                if cond.septic and owner_std.is_trial(cond) and kn == 0.075:
                     kn = owner_std.SEPTIC_N
                     R.warnings.append(f"浄化槽の処理対象人員は、物販の 0.075人/m2 ではなく {kn:g}人/m2 で見込みました（作業室の分が加わる。答えの図は "
                                       f"宮田 450人・おいらせ 490人）。処理水は放流ポンプ（吐出 {owner_std.SEPTIC_PUMP_A}A・2台交互）で放流先へ圧送します。"
@@ -605,7 +610,10 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
                     else:
                         R.warnings.append("冷ケースの排水点を読み取れませんでした（ピット掘込図の層・円の半径を確認）。")
                 from . import outdoor
-                if gt_out and any(o[2] for o in outs):
+                if getattr(cond, "sewer_pits", None) and not gt_out:
+                    outdoor.drain_pits(R, cond.sewer_pits, (cond.site_points or {}).get("sewer"), [(a, w) for a, w, _ in outs],
+                                       main=cond.sewer_main, sewer_depth=cond.sewer_depth or None, frost_depth=_frost_drain(cond))
+                elif gt_out and any(o[2] for o in outs):
                     outdoor.drain(R, plan, [(a, w) for a, w, gr in outs if not gr],
                                   grease=[(a, w) for a, w, gr in outs if gr], sewer_depth=cond.sewer_depth or None, frost_depth=_frost_drain(cond), septic=getattr(cond, "septic", False) and not getattr(cond, "renovation", False),
                                   slope=getattr(cond, "outdoor_drain_slope", 0.0), existing=getattr(cond, "renovation", False),
@@ -693,7 +701,7 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
                     q = ext.interpolate(ext.project(Point(via[-1] if via else org)))
                     entry = (q.x, q.y)
                     L += outdoor.water_entry(R, plan, org, entry, via=via, cold=getattr(cond, "cold_region", False),
-                                             frost_depth=getattr(cond, "frost_depth", 0.0),
+                                             frost_depth=getattr(cond, "frost_depth", 0.0), depth=cond.water_depth,
                                              label="受水槽・加圧給水ポンプ（屋外）" if tank_out is not None else "量水器（配置図）")
                     _route_pipe(sysk, entry, tg, True, "給水引込み（外壁）→ 1階天井配管")
                 R.warnings.append(("給水はTRIAL標準により、" if owner_std.is_trial(cond) else "給水は物販店舗の標準（ドリームホープ館 機械-13・14）により、") + ("屋外の受水槽（加圧給水ポンプ）" if tank_out is not None else "量水器")
@@ -708,7 +716,7 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
                 for tg in tgroups:
                     entry = _outfall_clear(plan, tg)
                     L += outdoor.water_entry(R, plan, tank_out, entry, cold=getattr(cond, "cold_region", False),
-                                             frost_depth=getattr(cond, "frost_depth", 0.0),
+                                             frost_depth=getattr(cond, "frost_depth", 0.0), depth=cond.water_depth,
                                              label="受水槽・加圧給水ポンプ（屋外）")
                     _route_pipe(sysk, entry, tg, True, "給水引込み（外壁）")
                 R.warnings.append(f"給水は屋外の受水槽（加圧給水ポンプ）を起点に、建物の外周を地中（埋設、延長 約{L:.0f}m）で回し、"
@@ -723,7 +731,7 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
                 for tg in tgroups:
                     entry = _outfall_clear(plan, tg)
                     L += outdoor.water_entry(R, plan, site["meter"], entry, cold=getattr(cond, "cold_region", False),
-                                             frost_depth=getattr(cond, "frost_depth", 0.0))
+                                             frost_depth=getattr(cond, "frost_depth", 0.0), depth=cond.water_depth)
                     _route_pipe(sysk, entry, tg, True, "給水引込み（外壁）")
                 R.warnings.append(f"給水は量水器から建物の外周を地中（埋設、延長 約{L:.0f}m）で回し、"
                                   + (f"防火区画ごと（{len(tgroups)} か所）に" if len(tgroups) > 1 else "")
@@ -1489,8 +1497,8 @@ def _cold_notes(R, designs, cond):
         R.warnings.append("寒冷地: 暖房のない部分（" + "・".join(sp) + "。暖房の有無は空調設計で確認）のSPは凍結のおそれがあるため、"
                           "不凍液充填（冷蔵・冷凍庫）または乾式・予作動式とし、横引き管は暖房区域を通すか保温＋"
                           "凍結防止ヒーターとします（所轄消防と協議）。")
-    fr = getattr(cond, "frost_depth", 0.0)
-    R.warnings.append("寒冷地: 給水の屋外埋設管は凍結深度"
+    fr = getattr(cond, "water_depth", 0.0) or getattr(cond, "frost_depth", 0.0)
+    R.warnings.append("寒冷地: 給水の屋外埋設管は" + ("図面の深さ" if getattr(cond, "water_depth", 0.0) else "凍結深度")
                       + (f" {fr:.2f}m" if fr else "（建物条件に未入力。所轄の水道事業者・建築指導課の値を確認）") + " 以深とし"
                       + (f"、排水は {_frost_drain(cond):.2f}m 以深とし" if _frost_drain(cond) and _frost_drain(cond) != fr else "")
                       + "ます。外壁貫通部・暖房のない室を通る給水管は"
@@ -2047,7 +2055,11 @@ def run_building(cond: BuildingConditions, res: float = 200.0, **load_kw) -> Bui
         spec_reader.apply_to_conditions(spec, cond)
     floors = sorted([f for f in cond.floors if f.path], key=lambda f: -f.level)
     align_notes = _align_floors(floors, load_kw)
-    if owner_std.is_trial(cond) and cond.cold_region and cond.frost_depth < owner_std.COLD_WATER_DEPTH:
+    if cond.water_depth > 0:
+        align_notes.append(f"屋外の給水管の深さは、図面の {cond.water_depth:g}m としました（{cond.water_depth_note or '根拠は未入力'}）。"
+                           + (f"寒冷地の過去の店は {owner_std.COLD_WATER_DEPTH:g}m 以上で、これより浅いので、凍結しない深さかを水道の事業者に確認してください。"
+                              if cond.cold_region and cond.water_depth < owner_std.COLD_WATER_DEPTH else ""))
+    elif owner_std.is_trial(cond) and cond.cold_region and cond.frost_depth < owner_std.COLD_WATER_DEPTH:
         if cond.frost_depth_drain < 0:
             cond.frost_depth_drain = cond.frost_depth       # 排水は入力の深さのまま（流れて残らないので給水より浅い）
         align_notes.append(f"寒冷地のため、屋外の給水管の深さを {owner_std.COLD_WATER_DEPTH}m にしました（建物条件は {cond.frost_depth:g}m。"
