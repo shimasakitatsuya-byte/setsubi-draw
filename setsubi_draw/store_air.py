@@ -533,8 +533,9 @@ def place(R, plan, designs, supply_fans=None, small=False, practice=False, inlet
         units = [k for k, v in R.sources.items() if "屋外機" in v]
         shops = [d.room for d in designs if d.room.use == "shop"]
         shut = inlet_avoid or []
-        ok = lambda p: (any(r.poly.distance(p) < 600 for r in shops) and all(math.dist((p.x, p.y), a) >= rules.AIR_INTAKE_CLEAR for a in avoid)
-                        and all(math.dist((p.x, p.y), a) >= rules.OUTDOOR_UNIT_CLEAR for a in units)
+        near_unit = lambda p: any(math.dist((p.x, p.y), a) < rules.OUTDOOR_UNIT_CLEAR for a in units)
+        ok = lambda p, over=False: (any(r.poly.distance(p) < 600 for r in shops) and all(math.dist((p.x, p.y), a) >= rules.AIR_INTAKE_CLEAR for a in avoid)
+                        and (over or not near_unit(p))
                         and not any(min(b[0], b[2]) <= p.x <= max(b[0], b[2]) and min(b[1], b[3]) <= p.y <= max(b[1], b[3]) for b in shut))
         best = None                       # 1つの外壁の面で、排気扇から離れて取れる所が最も長い面
         cs = list(plan.outline.simplify(300).exterior.coords)
@@ -548,7 +549,10 @@ def place(R, plan, designs, supply_fans=None, small=False, practice=False, inlet
                 best, (nx, ny) = cand, ((b[1] - a[1]) / ln.length, (a[0] - b[0]) / ln.length)
         pref = [Point(p) for p in getattr(plan, "warm_inlets", None) or []] if practice else []
         pref = [ext.interpolate(ext.project(p)) for p in pref]
-        if len(pref) == n and best and all(ok(p) for p in pref):
+        if len(pref) == n and best and all(ok(p, over=True) for p in pref):
+            over = sum(near_unit(p) for p in pref)
+            if over:                     # 天理嘉幡の答えも、地上の屋外機の上（FL+4,000以上）に給気口が並ぶ
+                R.warnings.append(f"売場の給気口 {over} か所は、平面では屋外機のすぐ上に重なります（過去の店と同じ並び。給気口は FL+4,000 以上）。夏に屋外機の熱い風を吸わないよう、吹出しの向きか位置をずらせるか確かめてください。")
             (x0, y0), (x1, y1) = (pref[0].x, pref[0].y), (pref[-1].x, pref[-1].y)
             nx, ny = (y1 - y0) / math.dist((x0, y0), (x1, y1)), (x0 - x1) / math.dist((x0, y0), (x1, y1))
         else:

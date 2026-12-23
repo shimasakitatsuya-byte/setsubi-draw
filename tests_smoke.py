@@ -503,6 +503,14 @@ assert len(f13_) == 6 and sum(abs(x_ - 56000) < 5 for x_, _ in f13_) == 4 and su
 assert len(pl13_.warm_inlets) == 5 and min(math.dist(a_, b_) for a_ in pl13_.warm_inlets for b_ in f13_) >= 3000
 st13_ = sa12_.store_inlet_list(pl13_, [Ns_(room=rm13_[3], exhaust_m3h=10040), Ns_(room=rm13_[0], exhaust_m3h=17100)], c13_)
 assert [q_ for *_, q_ in st13_] == [4070] * 4 and all(abs(y_ - 30000) < 5 and math.dist((x_, y_), (-43000, 33000)) >= 3000 for x_, y_, _ in st13_), st13_
+#   給気口の並びの下に屋外機があっても、別の壁へ移さずに知らせる（答えも地上の屋外機の上に並ぶ）
+ds13_ = [Ns_(room=r_, exhaust_m3h=0, vent_req_m3h=0, warnings=[], exhaust_basis="", vent_units=[]) for r_ in rm13_]
+ds13_[1].vent_units = [v_ for v_ in op13_.vent_units]
+ds13_[1].exhaust_m3h = sum(v_["m3h"] for v_ in op13_.vent_units)
+R13_ = Ns_(routes={}, warnings=[], sources={(round(pl13_.warm_inlets[2][0]) + 900, round(pl13_.warm_inlets[2][1])): ["屋外機"]})
+sa12_.place(R13_, pl13_, ds13_, practice=True, store_inlets=st13_, warm=True, cond=c13_)
+in13_ = [rt_.source for rt_ in R13_.routes["OA"] if rt_.terminals[0].label == "給気口"]
+assert len(in13_) == 5 and all(abs(x_ - 56000) < 5 for x_, _ in in13_) and any("屋外機のすぐ上" in w_ for w_ in R13_.warnings), in13_
 #   付けないと決めた店（[]）、法令順守版、寒冷地には付けない
 for cc_, md_, wm_ in ((dataclasses.replace(c13_, store_inlets=[]), "practice", True), (c13_, "law", True), (c13_, "practice", False)):
     oo_ = design.Options(sprinkler=False, owner="trial", warm=wm_)
