@@ -135,6 +135,7 @@ class BuildingConditions:
     area_check: dict = field(default_factory=dict)
     count_check: list = field(default_factory=list)
     # 図面に機種と位置が書かれた空調 [{"room": 室名, "x", "y": 屋外機, "kw": 冷房能力, "label": 機種}]
+    #   "design_model": true は意匠図の型番から読んだ能力（設備図の機器表ではない）。TRIAL では過去の機器表の値に直す。vent_units の design_model は風量が仮の値という印
     ac_units: list = field(default_factory=list)
     # 図面・開発図に書かれた機器と配管をそのまま写す: given_points [[x, y, 記号の文字]]、given_pipes [{"sys": "RD", "label": "RD 250A", "pts": [[x, y], ...]}]
     #   given_pipes に RD があれば雨水は自動で引かない（名古屋秋葉 開発図 雨水排水図）
@@ -204,6 +205,7 @@ class BuildingConditions:
     groundwater_gl: float = 0.0        # 地下水位 [m]（GLからの深さ。地盤調査報告書。0=不明）: これより深い槽の浮力・止水を注記
     soft_ground: bool = False          # 軟弱地盤（地盤改良・杭）: 建物と屋外の境の配管に可とう継手を注記
     septic_use: str = ""               # 浄化槽の人員算定の用途 "店舗"|"飲食"|"事務所"|…（JIS A 3302。空なら消防法の項から。rules.SEPTIC_N_PER_M2）
+    septic_people: int = 0             # 浄化槽の処理対象人員（浄化槽の図・届出書にあるとき。0=面積から見込む）
     septic: bool = False               # 下水道処理区域外 → 汚水・雑排水の放流先は敷地内の合併浄化槽（site_points["sewer"] に位置）
     site_plan: str = ""                # 設備の配置図・外構図（JWW）: 公設汚水桝・量水器の位置
     fixture_table: str = ""            # 衛生器具表（機械設備図の器具表 JWW）: 室ごとの器具の種類と台数（推定より優先）

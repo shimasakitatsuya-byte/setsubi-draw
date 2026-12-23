@@ -101,11 +101,11 @@ class Ring:
         return (s - x) % L <= (s - t) % L + 1e-6
 
 
-def _pits_on(rg, a, b, fwd, size):
-    """弧 a→b に置く中間桝（管径×120以内）と屈曲点の桝。"""
+def _pits_on(rg, a, b, fwd, size, gap_m=0.0):
+    """弧 a→b に置く中間桝（管径×120以内。gap_m があればその間隔以内）と屈曲点の桝。"""
     d = ((b - a) % rg.L) if fwd else ((a - b) % rg.L)
     out = []
-    step = size * 120
+    step = min(size * 120, gap_m * 1000) if gap_m else size * 120
     k = int(d // step)
     for i in range(1, k + 1):
         out.append(rg.pt(a + (d * i / (k + 1)) * (1 if fwd else -1)))
@@ -145,7 +145,7 @@ def _trunk_dirs(rg, sink, outlets, obstacles=None):
     return out
 
 
-def gravity_net(R, rg, sink, outlets, label_prefix="D", trunk=False, obstacles=None, min_size=None):
+def gravity_net(R, rg, sink, outlets, label_prefix="D", trunk=False, obstacles=None, min_size=None, pit_gap=0.0):
     """outlets = [(s, w)] を弧に沿って sink（位置 s）へ自然流下で集める。区間ごとに負荷を積み上げて管径を決める。
     trunk=True なら、出口ごとの最短の向きではなく、外周の管の総延長が最小になる向き（1本の幹線）で流す。
     戻り値: (区間リスト, 桝座標リスト, 最大延長[m])"""
@@ -175,13 +175,13 @@ def gravity_net(R, rg, sink, outlets, label_prefix="D", trunk=False, obstacles=N
         for p, q in zip(pts[:-1], pts[1:]):
             segs.append((p, q, f"{label_prefix} {size}A {slope}"))
         pa, pb = (a, b) if fw_any else (b, a)
-        pits += _pits_on(rg, pa % rg.L, pb % rg.L, fw_any, size)
+        pits += _pits_on(rg, pa % rg.L, pb % rg.L, fw_any, size, pit_gap)
     pits += [rg.pt(s) for s, _ in outlets]
     return segs, pits, maxlen
 
 
 def drain(R, plan, outlets, grease=None, label="汚水・雑排水", sewer_depth=None, frost_depth=0.0, septic=False, slope=0.0,
-          existing=False, trunk=False, extra=None, perim_min=None, start_depth=0.0, start_note=""):
+          existing=False, trunk=False, extra=None, perim_min=None, start_depth=0.0, start_note="", pit_gap=0.0):
     """平屋の屋外排水。outlets / grease = [((x, y) 外壁の出口, 負荷DFU)]。
     grease（油脂を含む作業室の雑排水）は作業室の近くの屋外GTに集め、GTの出口を汚水系に合流させる。"""
     S = slope or rules.OUT_SLOPE          # 屋外汚水管の勾配（配置図の注記があればその値。郡山八山田 1.7/100）
@@ -308,7 +308,7 @@ def drain(R, plan, outlets, grease=None, label="汚水・雑排水", sewer_depth
         far = [(s, w) for s, w in pos if rg.fwd(s, sD)[1] > lmax]
     obst = [(t.x, t.y) for t in list(plan.texts) + list(getattr(plan, "other_texts", []))
             if any(k in t.text for k in ("隣地境界", "冷凍機置場", "室外機置場", "キュービクル"))]
-    g0, p0, mlen = gravity_net(R, rg, sD, near, trunk=trunk, obstacles=obst, min_size=perim_min)
+    g0, p0, mlen = gravity_net(R, rg, sD, near, trunk=trunk, obstacles=obst, min_size=perim_min, pit_gap=pit_gap)
     if perim_min and perim_min < rules.PERIM_MIN_STORE:
         notes.append(f"屋外の汚水主管は {perim_min}A 以上・勾配1/100 としました（取付管・公共桝が 150A より細いため、負荷 "
                      f"{sum(w for _, w in pos):.0f} DFU で足りる口径まで下げた。名古屋秋葉 機械-03 と同じ）。")
@@ -411,6 +411,11 @@ def drain_pits(R, pits, sewer, outlets, main=0, sewer_depth=None, frost_depth=0.
             k = to[k]
     S = rules.OUT_SLOPE
     start = max(rules.PIT_START_DEPTH, (frost_depth or 0) + 0.15)
+    # 桝リストに管底があれば、図面でいちばん浅い桝の深さを起点にする。凍結深度からの仮の深さだと、実際より深く着いて「届かない」と誤って出る
+    #   （苫小牧錦岡 機械-03: 起点 0.45m、「排水管は凍結深度300以上」。浄化槽の流入管 GL-2.20m に 1/100 で届く）
+    drawn = [float(p.get("gl", 0.0)) - p["inv"] for p in pits if p.get("inv") is not None]
+    if drawn:
+        start = min(start, max(min(drawn), 0.3))
     # 桝の天端の高さ gl（設計GLからの m）が分かれば、その地面から start だけ掘った所を起点にする
     beg = {p["no"]: start - float(p.get("gl", 0.0)) for p in pits}
     load, dep, segs, far = dict.fromkeys(P, 0.0), dict(beg), [], 0.0

@@ -207,7 +207,7 @@ assert c5_["給気と排気の釣り合い"] == "○" and c5_["売場の外気�
 # 上熊本の答えで決めた値: 作業室の空調の能力とグリース阻集器の容量
 from setsubi_draw import owner_std as os_
 assert os_.gt_liter("精肉作業室") == 65 and os_.gt_liter("寿司作業室＋鮮魚作業室") == 84 and os_.gt_liter("惣菜作業室") == 104
-assert os_.ac_kw("精肉作業室", 66.4) == 14.0 and os_.ac_kw("鮮魚作業室", 47.1) == 12.5 and os_.ac_kw("寿司作業室", 23.6) == 4.5
+assert os_.ac_kw("精肉作業室", 66.4) == 14.0 and os_.ac_kw("鮮魚作業室", 47.1) == 12.5 and os_.ac_kw("寿司作業室", 23.6) == 4.0 and os_.ac_kw("生ごみ庫", 18.4) == 5.6
 # ヘッドの水平距離（施行令12条2項2号イ・施行規則13条の2第3項）: 標準型は表の値、高感度型は X・r
 from setsubi_draw import rules as ru_
 assert [ru_.sp_distance(*a_) for a_ in (("fireproof", False), ("other", False), ("fireproof", True), ("other", True), ("fireproof", True, 2.8), ("other", True, 2.8))] \
@@ -318,7 +318,7 @@ assert [d_ for _, b_, c_, d_ in r9_.checks if b_.startswith("図面の桝リス�
 assert r9_.pit_table[0][3] < r9_.pit_table[1][3]
 # 図面の種類（drawing_mode）: 法令順守版は足りない所を足し、落としどころ版は図面のまま残して印を付ける。空ならこれまでどおり
 from setsubi_draw import modes as mo_
-assert [mo_.shop_inlets(a_, u_) for a_, u_ in ((4184.6, 2810), (5992.8, 3010), (3775.5, 3200), (3633.3, 3200), (1487.0, 2250))] == [6, 8, 5, 5, 3]      # 過去5店の答えの数
+assert [mo_.shop_inlets(a_, u_) for a_, u_ in ((4184.6, 2810), (5992.8, 3010), (3775.5, 3200), (3633.3, 3200), (1487.0, 2250), (4245.2, 3200))] == [(6, 2810), (8, 3010), (5, 3200), (5, 3200), (3, 2250), (5, 3550)]      # 過去の店の答えの数
 k9_["vent_units"] = [{"room": "店舗", "x": 30000, "y": y_, "m3h": 1000, "label": "FE-1", "wall": True} for y_ in (10000, 20000)]
 k9_["sewer_depth"] = 1.2
 k9_["sewer_pits"] = [{"no": 1, "xy": [15000, 47000], "to": 2, "inv": -0.3, "gl": 0.4}, {"no": 2, "xy": [-2000, 47000], "to": "sewer", "inv": -0.25}]
@@ -360,4 +360,16 @@ output.write_dxf(m9_["practice"], f"{tempfile.mkdtemp()}/p.dxf", ["D"])
 wa9_ = engine.run_building(BuildingConditions(**{**k9_, "site_points": {**(k9_.get("site_points") or {}), "meter": [15000, -20000]}})).floors[0]
 sg9_ = [tuple(map(tuple, sorted((s_[0], s_[1])))) for rt_ in wa9_.routes["CW"] for s_ in rt_.segments if "埋設" in str(s_[2])]
 assert sg9_ and len(sg9_) == len(set(sg9_)), sg9_
+# 苫小牧錦岡の答え合わせ: 意匠図の型番の能力は過去の機器表の値に、売場の換気扇の印6か所は落としどころ版で2台に、桝の間隔は13m以内に
+ac_, df_ = os_.standard_ac([{"room": n_, "x": 0, "y": 0, "kw": 14, "label": "P160", "design_model": True} for n_ in ("青果作業室", "鮮魚作業室", "精肉作業室", "休憩室", "事務室")]
+                           + [{"room": "店舗(1)", "x": 0, "y": 0, "kw": 25, "label": "P280", "design_model": True}],
+                           {"青果作業室": 57.1, "鮮魚作業室": 51.0, "精肉作業室": 49.5, "休憩室": 54.2, "事務室": 36.5, "店舗(1)": 2549.9})
+assert [a_["kw"] for a_ in ac_] == [12.5, 12.5, 10.0, 10.0, 7.1, 25] and len(df_) == 5, ac_
+pl_ = Ns_(outline=bx_(0, 0, 100000, 60000), rooms=[Ns_(name="風除室", poly=bx_(40000, 0, 50000, 7000))])
+kp_ = mo_.keep_shop_fans([{"x": 0, "y": y_} for y_ in (52000, 47000, 41000, 36000, 30000)] + [{"x": 7000, "y": 60000}], pl_)
+assert [(k_["x"], k_["y"]) for k_ in kp_] == [(0, 52000), (0, 47000)], kp_
+from setsubi_draw import outdoor as od_
+rg_ = od_.Ring(bx_(0, 0, 100000, 60000).exterior)
+a_, b_ = rg_.proj((1000, 0)), rg_.proj((51000, 0))
+assert len(od_._pits_on(rg_, a_, b_, rg_.fwd(a_, b_)[0], 150, 13.0)) == 3 and len(od_._pits_on(rg_, a_, b_, rg_.fwd(a_, b_)[0], 150)) == 2
 print("OK")

@@ -34,11 +34,44 @@ def note(m):
     return f"【{NAMES[m]}{'・' + CAUTION if m == PRACTICE else ''}】"
 
 
+# 新しい3店（おいらせ・花巻 3,200×5、苫小牧錦岡 3,550×5）は、売場が 3,633〜4,245m2 と違っても給気口は5か所で、1か所の風量の方を変えている
+SHOP_INLET_N = 5
+SHOP_INLET_MAX = 3550.0
+# 落としどころ版の売場の有圧換気扇: おいらせ・花巻・今宿・苫小牧錦岡とも2台。意匠図の印はおいらせ・苫小牧錦岡とも6か所だった
+SHOP_FANS = 2
+SHOP_FAN_MAX = 3700.0         # 苫小牧錦岡 機械-12 FE-1 3,700×2
+# 落としどころ版の流水検知装置1個の警戒区域の上限 [m2]。苫小牧錦岡は店舗(1)＋倉庫・通路の約4,000m2 を1個で受ける（機械-07 系統図）
+#   3,000m2 は消防法施行規則14条にはなく、各消防本部の審査基準なので、所轄の了解が要る
+SP_ZONE_MAX = 4100
+
+
 def shop_inlets(area_m2, unit):
-    """落としどころ版の売場の給気口の数。1人20m3/h の量を、給気口1か所の風量で割って切り上げる。
-    秋葉6・上熊本8・おいらせ5・花巻5・今宿3 か所の答えと同じになる。"""
+    """落としどころ版の売場の給気口の (数, 1か所の風量)。1人20m3/h の量を、給気口1か所の風量で割って切り上げる。
+    5か所を少し超えるだけなら、数は増やさず1か所の風量を上げる。上熊本8・おいらせ5・花巻5・今宿3・苫小牧錦岡5・秋葉6 か所の答えと同じになる。"""
     import math
-    return max(1, math.ceil(SHOP_OA_PER_PERSON * area_m2 / SHOP_PEOPLE_M2 / unit))
+    q = SHOP_OA_PER_PERSON * area_m2 / SHOP_PEOPLE_M2
+    n = max(1, math.ceil(q / unit))
+    if n == SHOP_INLET_N + 1 and unit >= 3000 and q <= SHOP_INLET_N * SHOP_INLET_MAX:
+        return SHOP_INLET_N, SHOP_INLET_MAX
+    return n, unit
+
+
+def keep_shop_fans(units, plan):
+    """落としどころ版: 意匠図の売場の有圧換気扇の印が3か所以上あるとき、残す2台を選ぶ。
+    印の最も多い外壁で、正面（風除室）から最も遠い端の並びの2台（苫小牧錦岡 機械-13）。units は {"x", "y"} を持つ辞書。"""
+    from shapely.geometry import LineString, Point
+    if len(units) <= SHOP_FANS:
+        return list(units)
+    cs = list(plan.outline.simplify(300).exterior.coords)
+    walls = [LineString([a, b]) for a, b in zip(cs[:-1], cs[1:]) if a != b]
+    by = {}
+    for u in units:
+        p = Point(u["x"], u["y"])
+        by.setdefault(min(range(len(walls)), key=lambda i: walls[i].distance(p)), []).append(u)
+    g = max(by.values(), key=len)
+    front = [r.poly for r in plan.rooms if "風除" in (r.name or "") or "ポーチ" in (r.name or "")]
+    far = lambda u: min([f.distance(Point(u["x"], u["y"])) for f in front] or [0.0])
+    return sorted(g if len(g) >= SHOP_FANS else units, key=far, reverse=True)[:SHOP_FANS]
 
 
 def pit_slope(pits, no, L_mm, sewer_depth):
