@@ -250,8 +250,10 @@ def drain(R, plan, outlets, grease=None, label="汚水・雑排水", sewer_depth
                          "管内で油脂が冷えて固まるおそれがあります。勾配を確保し掃除口を増やすか、"
                          "作業室のまとまりごとに阻集器を分ける案も検討してください。")
     # ---- 放流先
+    via = [tuple(map(float, v)) for v in site.get("sewer_via") or []]     # 最終桝から公共桝までに通る点（隣地をよける店。天理嘉幡）
+    way = lambda p: list(zip([p] + via, via + [tuple(site["sewer"])]))
     if site.get("sewer"):
-        sD = rg.proj(site["sewer"]); why = "浄化槽（配置図）" if septic else f"公設汚水桝（仮。{site['assumed']}）" if site.get("assumed") else "公設汚水桝（配置図）"
+        sD = rg.proj(via[0] if via else site["sewer"]); why = "浄化槽（配置図）" if septic else f"公設汚水桝（仮。{site['assumed']}）" if site.get("assumed") else "公設汚水桝（配置図）"
     elif road:
         rx = sum(t.x for t in road) / len(road); ry = sum(t.y for t in road) / len(road)
         sD = rg.proj((rx, ry)); why = "道路境界線側の最終桝"
@@ -279,7 +281,7 @@ def drain(R, plan, outlets, grease=None, label="汚水・雑排水", sewer_depth
     conn = 0.0
     if known and site.get("sewer"):
         # 最終桝から公設桝までの接続管（取付管）も同じ勾配で下がる分を差し引く
-        conn = math.dist(rg.pt(sD), site["sewer"]) / 1000
+        conn = sum(math.dist(a, b) for a, b in way(rg.pt(sD))) / 1000
         depth = known - S * conn
     lmax = (depth - start) / S * 1000      # 自然流下で届く延長 [mm]
     # 平面図・配置図に「汚水ポンプ槽」が描かれていれば、その位置を中継点として使う（郡山八山田 A-101/A-09: 北・南の2か所）。
@@ -365,9 +367,11 @@ def drain(R, plan, outlets, grease=None, label="汚水・雑排水", sewer_depth
     if site.get("sewer"):
         # 接続管にも桝を管径の120倍以内ごとに置く（下水道法施行令8条8号）
         size = max((int(m.group(1)) for *_, lab in segs if "圧送" not in lab for m in [re.search(r"(\d+)A", lab)] if m), default=rules.PERIM_MIN)
-        q0, q1 = pD, tuple(site["sewer"])
-        n_c = max(1, math.ceil(math.dist(q0, q1) / (size * 120)))
-        mids = [(q0[0] + (q1[0] - q0[0]) * i / n_c, q0[1] + (q1[1] - q0[1]) * i / n_c) for i in range(n_c + 1)]
+        gap_c = min(size * 120, pit_gap * 1000 or 1e9)          # TRIAL は外周と同じ間隔（過去の店は120倍より細かい）
+        mids = [pD]
+        for q0, q1 in way(pD):
+            n_c = max(1, math.ceil(math.dist(q0, q1) / gap_c))
+            mids += [(q0[0] + (q1[0] - q0[0]) * i / n_c, q0[1] + (q1[1] - q0[1]) * i / n_c) for i in range(1, n_c + 1)]
         segs += [(a, b, f"D {size}A 接続") for a, b in zip(mids[:-1], mids[1:])]
         for p in mids[1:-1]:
             R.sources.setdefault((round(p[0]), round(p[1])), []).append("屋外桝")
@@ -384,7 +388,7 @@ def drain(R, plan, outlets, grease=None, label="汚水・雑排水", sewer_depth
         msg += (" 下水道処理区域外のため放流先は敷地内の合併浄化槽です。雨水は浄化槽に入れない（浄化槽法・構造基準）。"
                 "処理水の放流先（側溝・水路）と放流同意は浄化槽設備図で確認してください。")
     if septic and not known:
-        need = start + S * mlen + (S * math.dist(pD, site["sewer"]) / 1000 if site.get("sewer") else 0)
+        need = start + S * mlen + (S * sum(math.dist(a, b) for a, b in way(pD)) / 1000 if site.get("sewer") else 0)
         msg += (f" 下水道処理区域外のため放流先は敷地内の合併浄化槽です。浄化槽は原水ポンプ槽付き（大型の合併浄化槽の標準）とし、"
                 f"建物側の屋外排水は全て自然流下（建物側に汚水ポンプなし）。起点 {start:.2f}m{fr}＋勾配{S * 100:g}/100×最長 {mlen:.0f}m"
                 f"（接続管を含む）から、浄化槽の流入管底は GL-{need:.2f}m 程度です（浄化槽の選定条件として設計者・メーカーへ渡す）"
@@ -406,8 +410,8 @@ def drain(R, plan, outlets, grease=None, label="汚水・雑排水", sewer_depth
         tgt = "接続先の既設排水桝" if existing else "公設汚水桝"
         msg += (f" {tgt}の管底深さが資料にないため全て自然流下としました。起点 {start:.2f}m{fr}＋勾配"
                 f"{S * 100:g}/100×最長 {mlen:.0f}m で、最終桝の管底は GL-{need:.2f}m 程度になります。"
-                + (f"{tgt}までの接続管 約{math.dist(pD, site['sewer']) / 1000:.0f}m を加えると、{tgt}に入る管底は"
-                   f" GL-{need + S * math.dist(pD, site['sewer']) / 1000:.2f}m 程度です。" if site.get("sewer") else "")
+                + (f"{tgt}までの接続管 約{sum(math.dist(a, b) for a, b in way(pD)) / 1000:.0f}m を加えると、{tgt}に入る管底は"
+                   f" GL-{need + S * sum(math.dist(a, b) for a, b in way(pD)) / 1000:.2f}m 程度です。" if site.get("sewer") else "")
                 + f"{tgt}がこれより浅い場合は汚水ポンプ槽で圧送が必要です（"
                 + ("既存図・現地で既設桝の深さを確認）。" if existing else "下水道課で既設桝の深さを確認）。"))
     if pumps and not drawn:
