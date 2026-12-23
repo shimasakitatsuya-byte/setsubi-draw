@@ -203,6 +203,9 @@ def run(R, cond):
     miss = [r.name for r in plan.rooms if r.use == "toilet" and not any(f.kind in ("wc_tank", "wc_fv") for f in r.fixtures)]
     if miss:
         add("論理", "便器のない便所", "・".join(map(str, miss)), ASK)
+    ice = [t for t in plan.texts if "製氷機" in t.text and not any(f.kind == "ice" and math.dist((t.x, t.y), (f.x, f.y)) < 4000 for r in plan.rooms for f in r.fixtures)]
+    if ice:                                       # 売場の製氷機は給水15Aと、屋外の桝までの排水が要る（苫小牧錦岡 機械-04 の桝1。A-10 の文字を見落とした）
+        add("論理", "図面に「製氷機」の文字があるのに、給水と排水を描いていない所", f"{len(ice)} か所（" + "・".join(f"{t.x:.0f}, {t.y:.0f}" for t in ice[:4]) + "）", ASK)
     noname = sum(1 for r in plan.rooms if not r.name)
     add("論理", "室名の読めない室", f"{noname} 室" if noname else "なし", ASK if noname else OK)
     R.checks = C
