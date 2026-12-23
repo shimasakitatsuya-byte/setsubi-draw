@@ -154,6 +154,8 @@ def compute(B) -> Takeoff:
                   "", nm, "台", 1)
         for nm, desc in getattr(r, "local_instant", None) or []:
             T.add(fl, "CW", "3 器具・機器", desc + " 接続", "", nm, "台", 1)
+        for nm, kw in getattr(r, "cold_heaters", None) or []:
+            T.add(fl, "R", "3 器具・機器", "電気ヒーター（暖房・凍結防止、別途工事）", f"{kw:g}kW", nm, "台", 1)
         # 空調
         for d in r.designs if not getattr(r, "existing_ac", False) else []:   # 既存空調の再利用は拾わない（GR大野城）
             for (_, _, kw) in d.indoor_units:

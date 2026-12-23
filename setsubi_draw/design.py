@@ -41,6 +41,7 @@ class Options:
     vent_units: list = field(default_factory=list)   # 図面の換気扇（建物条件 vent_units）
     ac_units: list = field(default_factory=list)     # 図面の空調機（建物条件 ac_units）
     aux_points: list = field(default_factory=list)   # 図面の補助散水栓
+    store_transfer: bool = True       # 倉庫（100m2以上）の換気扇・送風機を置く（TRIAL標準。おいらせの答えにはない）
     store_rules: bool = True          # 物販店舗（TRIAL等）の売場の実績値を使う（売場に換気扇なし・25kWツイン）
 
     @classmethod
@@ -58,6 +59,7 @@ class Options:
                    kitchen_fuel=(getattr(c, "kitchen_fuel", "gas") or "gas").lower(),
                    vent_units=list(getattr(c, "vent_units", None) or []), ac_units=list(getattr(c, "ac_units", None) or []),
                    aux_points=list(getattr(c, "aux_points", None) or []),
+                   store_transfer=getattr(c, "store_transfer", True),
                    store_rules=(getattr(c, "owner_standard", "") or "").lower() == "trial" or c.fire_use == "4")
 
 
@@ -395,7 +397,16 @@ def design_rooms(plan: Plan, opt: Options):
         if opt.owner == owner_std.TRIAL and not getattr(room, "vent_table", None):
             nm_ = room.name or ""
             hit = next((v for v in owner_std.VENT if v[0] in nm_), None)
-            if hit:
+            ach = owner_std.ach_m3h(nm_, A, room.ceiling_h)
+            if ach:
+                d.exhaust_m3h = max(ach[0], d.exhaust_m3h if u in rules.HABITABLE else 0)
+                d.exhaust_basis = (f"TRIAL標準: 天井換気扇 {ach[1]}回/h × {A:.1f}m2 × {room.ceiling_h or owner_std.VENT_CH}m = {ach[0]} m3/h"
+                                   "（名古屋秋葉・上熊本・おいらせの機器表から逆算した回数）")
+            elif u == "workroom" and not any(k in nm_ for k in ("惣菜", "検収")) and not (nm_ and "寿司" in nm_ and opt.sushi_hood_m3h) \
+                    and math.ceil(owner_std.VENT_ACH_WORK * A * h / 10) * 10 > d.exhaust_m3h:
+                d.exhaust_m3h = math.ceil(owner_std.VENT_ACH_WORK * A * h / 10) * 10
+                d.exhaust_basis = f"TRIAL標準: 作業室の一般換気 {owner_std.VENT_ACH_WORK}回/h × {A:.1f}m2 × {h}m = {d.exhaust_m3h:.0f} m3/h（おいらせ 機械-12）"
+            elif hit:
                 d.exhaust_m3h = max(hit[1], d.exhaust_m3h if u in rules.HABITABLE else 0)
                 if d.exhaust_m3h > hit[1]:
                     # 居室は計算した換気量が機器表の実績を上回ればそちらを採る（宮田 休憩室 370 > 実績250）。
@@ -410,6 +421,9 @@ def design_rooms(plan: Plan, opt: Options):
                 d.exhaust_basis = (f"寿司作業室のフード排気 {hood:.0f} m3/h（建物条件 sushi_hood_m3h）"
                                    f"＋室の換気 → {d.exhaust_m3h:.0f} m3/h")
                 trial_sa = math.ceil(hood * owner_std.SOZAI_MAKEUP_RATIO / 10) * 10
+            elif u == "storage" and A >= 100 and not opt.store_transfer:
+                d.exhaust_m3h, trial_sa = 0, 0
+                d.exhaust_basis = "倉庫に専用の換気扇を設けない（建物条件 store_transfer=false。おいらせ 機械-13）"
             elif u == "storage" and A >= 100 and any(v.get("wall") and rooms_use.get(v["room"]) == "shop" for v in opt.vent_units):
                 n_t = max(1, round(A / owner_std.STORE_TRANSFER_AREA))
                 d.exhaust_m3h = owner_std.STORE_TRANSFER_EA
@@ -484,12 +498,19 @@ def design_rooms(plan: Plan, opt: Options):
             if opt.owner == owner_std.TRIAL:
                 d.exhaust_m3h = 0
             sa = 0
+        gen_m3h = 0
         vu = [dict(v, m3h=store_air.unit_m3h(v)) for v in opt.vent_units if v["room"] == room.name]
         if vu and opt.ventilation:
             q = sum(v["m3h"] for v in vu)
             d.exhaust_m3h = q
             d.exhaust_basis = ("設計側で足した換気扇（仮定）: " if all(v.get("assumed") for v in vu) else "平面図に記載の機種: ") + "・".join(f"{v['label']} {v['m3h']:.0f} m3/h" for v in vu)
             d.vent_units = vu
+            if opt.owner == owner_std.TRIAL and u == "workroom" and any(v.get("hood") for v in vu) \
+                    and all(v.get("hood") for v in vu if not v.get("wall")):       # 図に天井扇の記載がある室（名古屋秋葉）には足さない
+                # フードとは別に、室の一般換気の天井扇（24時間換気）が要る（おいらせ FE-9 鮮魚 380・FE-12 惣菜 460）
+                gen_m3h = math.ceil(owner_std.VENT_ACH_WORK * A * h / 10) * 10
+                d.exhaust_m3h = q = q + gen_m3h
+                d.exhaust_basis += f"・一般換気 {owner_std.VENT_ACH_WORK}回/h {gen_m3h} m3/h"
             if u == "shop":
                 d.warnings = [w for w in d.warnings if not w.startswith("売場に")]
                 d.warnings.append(("売場の給気と釣り合わせるため、壁付の" if all(v.get("assumed") for v in vu) else "売場は平面図の記載どおり壁付の") + f"有圧換気扇 {len(vu)} 台（計 {q:.0f} m3/h）で排気します"
@@ -530,13 +551,16 @@ def design_rooms(plan: Plan, opt: Options):
                     t = Terminal("EA", q_[0], q_[1], room.id, v["m3h"] / len(at), "EA " + v["label"])
                     t.outlet = (v["x"], v["y"])
                     terms["EA"].append(t)
+            for (x, y) in _grid_points(room, 1, 300) if gen_m3h else []:
+                terms["EA"].append(Terminal("EA", x - 400, y, room.id, gen_m3h, "EA"))
         elif d.exhaust_m3h:
             n_g = max(1, math.ceil(d.exhaust_m3h / rules.TERMINAL_MAX_M3H))
             for (x, y) in _grid_points(room, n_g, 300):
                 terms["EA"].append(Terminal("EA", x - 400, y, room.id, d.exhaust_m3h / n_g, "EA"))
 
         # ---- 空調（ビル用マルチ）
-        if u in rules.HABITABLE and opt.air_conditioning:
+        # 居室でなくても、図面に空調機の記載がある室（生ごみ庫の RAC-1 など）は描く
+        if (u in rules.HABITABLE or any(a["room"] == room.name for a in opt.ac_units)) and opt.air_conditioning:
             wpm = rules.COOLING_W_PER_M2.get(u, 150)
             if u == "shop" and opt.store_rules and opt.owner != owner_std.TRIAL and "客席" not in (room.name or ""):
                 wpm = rules.SHOP_W_PER_M2_GENERAL

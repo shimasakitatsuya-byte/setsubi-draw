@@ -161,15 +161,35 @@ def place(R, plan, designs, supply_fans=None):
             put(ln.interpolate((i + 0.5) / n_t, normalized=True), f"FE 送風機 {q_t:.0f}m3/h（{shop.name}→{d.room.name}）" + ("・防火ダンパー付" if fd else ""))
         R.warnings.append(f"[{d.room.name}] 外からの給気ファンではなく、{shop.name}の空気を送風機 {n_t} 台（各 {q_t:.0f} m3/h）で送り、壁の有圧換気扇 "
                           f"{d.exhaust_m3h:.0f} m3/h で出します（TRIAL標準。名古屋秋葉・上熊本の換気設備図）。" + ("防火区画を通るので防火ダンパー付きとします。" if fd else ""))
+    # ---- 作業室の天井内換気
+    k, hot = 0, []
+    for d in designs:
+        if d.room.use != "workroom":
+            continue
+        ln = ext.intersection(d.room.poly.buffer(900))
+        if ln.is_empty or ln.length < 1500:
+            continue
+        g = max(getattr(ln, "geoms", [ln]), key=lambda s: s.length)
+        busy = [rt.source for s in ("EA", "OA") for rt in R.routes.get(s, [])]
+        cand = [g.interpolate(i / 20, normalized=True) for i in range(1, 20)]
+        p = max(cand, key=lambda c: min([math.dist((c.x, c.y), b) for b in busy] or [1e9]))
+        put(p, f"EA 作業室天井内 有圧換気扇 {owner_std.WORK_CEILING_EA}m3/h（温度で運転）")
+        hot.append((p.x, p.y))
+        k += 1
+    if k:
+        R.warnings.append(f"作業室の天井内の熱を抜く有圧換気扇を {k} 台（{owner_std.WORK_CEILING_EA} m3/h・25℃で運転・24時間換気対応）、作業室の外壁に置きました"
+                          "（TRIAL標準。台数と風量は店で違い、草津矢橋 1,000×4、郡山八山田 2,600×4、宮田 870×1、名古屋秋葉 480〜780×7）。")
+    q_hot = k * owner_std.WORK_CEILING_EA
     # ---- 売場の給気口
     fans = [(v["x"], v["y"], v["m3h"]) for d in designs if d.room.use == "shop" for v in getattr(d, "vent_units", None) or [] if v.get("wall")]
     if supply_fans:
         _supply_fans(R, plan, designs, supply_fans)
     elif fans:
-        q_toilet = sum(d.exhaust_m3h for d in designs if d.room.use == "toilet" and "客用" in (d.room.name or ""))
-        Q = sum(f[2] for f in fans) + q_toilet + q_pass
+        q_out = sum(d.exhaust_m3h for d in designs)
+        q_in = sum(t.load for rt in R.routes.get("OA", []) for t in rt.terminals)      # 惣菜のフードなどの給気ファン
+        Q = q_out - q_in + q_hot
         n = max(1, math.ceil(Q / owner_std.SHOP_OA_M3H))
-        avoid = [rt.source for k in ("EA", "V") for rt in R.routes.get(k, [])] + [f[:2] for f in fans]
+        avoid = [rt.source for k in ("EA", "V") for rt in R.routes.get(k, [])] + [f[:2] for f in fans] + hot
         units = [k for k, v in R.sources.items() if "屋外機" in v]
         shops = [d.room for d in designs if d.room.use == "shop"]
         ok = lambda p: (any(r.poly.distance(p) < 600 for r in shops) and all(math.dist((p.x, p.y), a) >= rules.AIR_INTAKE_CLEAR for a in avoid)
@@ -203,12 +223,12 @@ def place(R, plan, designs, supply_fans=None):
                 R.routes.setdefault("OA", []).append(Route("OA", (p.x, p.y), [t], [((p.x, p.y), (q.x, q.y), f"OA {a}x{a}")]))
             R.shop_oa_m3h = Q
             R.warnings.append(f"売場の排気扇から3m以上離れた外壁に、給気口 {len(sel)} か所（各 {Q / n:.0f} m3/h、{a}×{a}・フィルター付き・外部はウェザーカバー、FL+4,000以上）を並べました。"
-                              f"量は、売場の排気扇 {sum(f[2] for f in fans):.0f}＋客用トイレ {q_toilet:.0f}＋パス {q_pass:.0f} の合計 {Q:.0f} m3/h です"
-                              "（名古屋秋葉 機械-16: 2,810m3/h × 6か所）。")
+                              f"量は、建物全体の排気 {q_out:.0f}＋作業室の天井内の換気扇 {q_hot:.0f}−給気ファン {q_in:.0f} ＝ {Q:.0f} m3/h です"
+                              "（給気ファンは使わず、排気で吸い込む。名古屋秋葉 2,810×6、上熊本 3,010×8、おいらせ 3,200×5）。")
             need = sum(d.vent_req_m3h for d in designs if d.room.use == "shop")
             if Q < need:
-                R.warnings.append(f"売場の外気 {Q:.0f} m3/h は、1人毎時30m3 の指標による必要量 {need:.0f} m3/h に {need - Q:.0f} m3/h 足りません。"
-                                  "図面の排気扇の能力で決まる量のため、換気扇と給気口を増やすか、指標を下げてよいかを設計者と確認してください"
+                R.warnings.append(f"売場の外気 {Q:.0f} m3/h は、1人毎時30m3 の指標による必要量 {need:.0f} m3/h に {need - Q:.0f} m3/h 足りません"
+                                  f"（{owner_std.SHOP_EA_MAX_M3H} m3/h の有圧換気扇なら、あと {math.ceil((need - Q) / owner_std.SHOP_EA_MAX_M3H)} 台）。図面の排気扇の能力で決まる量のため、換気扇と給気口を増やすか、指標を下げてよいかを設計者と確認してください"
                                   "（名古屋秋葉の設備図の給気は 16,860 m3/h で、令20条の2 の1人毎時20m3 に見合う量）。")
             if len(sel) < n:
                 R.warnings.append(f"売場の給気口は {n} か所要りますが、排気口・屋外機から離して置ける所が {len(sel)} か所しかありません。給気ファンの併用を検討してください。")
@@ -222,23 +242,6 @@ def place(R, plan, designs, supply_fans=None):
                     n += 1
     if n:
         R.warnings.append(f"鮮魚・寿司・生ごみ庫の床排水 {n} か所は、カゴ付SUS排水桝 DT-1 としました（TRIAL標準。伊勢崎・郡山八山田・宮田）。")
-    # ---- 作業室の天井内換気
-    k = 0
-    for d in designs:
-        if d.room.use != "workroom":
-            continue
-        ln = ext.intersection(d.room.poly.buffer(900))
-        if ln.is_empty or ln.length < 1500:
-            continue
-        g = max(getattr(ln, "geoms", [ln]), key=lambda s: s.length)
-        busy = [rt.source for s in ("EA", "OA") for rt in R.routes.get(s, [])]
-        cand = [g.interpolate(i / 20, normalized=True) for i in range(1, 20)]
-        p = max(cand, key=lambda c: min([math.dist((c.x, c.y), b) for b in busy] or [1e9]))
-        put(p, f"EA 作業室天井内 有圧換気扇 {owner_std.WORK_CEILING_EA}m3/h（温度で運転）")
-        k += 1
-    if k:
-        R.warnings.append(f"作業室の天井内の熱を抜く有圧換気扇を {k} 台（{owner_std.WORK_CEILING_EA} m3/h・25℃で運転・24時間換気対応）、作業室の外壁に置きました"
-                          "（TRIAL標準。台数と風量は店で違い、草津矢橋 1,000×4、郡山八山田 2,600×4、宮田 870×1、名古屋秋葉 480〜780×7）。")
     # ---- 売場のエアー搬送ファン
     shops = [d.room for d in designs if d.room.use == "shop" and d.room.area_m2 >= 300]
     A = sum(r.area_m2 for r in shops)

@@ -140,6 +140,7 @@ class BuildingConditions:
     given_pipes: list = field(default_factory=list)
     given_note: str = ""               # その根拠（図面名）
     detail_views: list = field(default_factory=list)   # 拡大図の範囲 [{name, box:[x0,y0,x1,y1], floor?}]。系統ごとにPNGを追加で描く
+    store_transfer: bool = True        # TRIAL の倉庫（100m2以上）に送風機・換気扇を置く。False=倉庫の専用の換気を設けない（おいらせ）
     aux_points: list = field(default_factory=list)   # 図面の補助散水栓の位置 [[x, y]]。先に置き、足りない範囲だけ追加する
     drain_start_depth: float = 0.0     # 屋外排水の起点の管底深さ [m]（設計GLから。基礎梁の下を通す・構内の地盤が設計GLより低い等。0=標準）
     drain_start_note: str = ""         # その理由

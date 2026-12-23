@@ -66,7 +66,8 @@ assert requirements.hygiene_building(BuildingConditions(fire_use="4", total_area
 assert not requirements.hygiene_building(BuildingConditions(fire_use="4", total_area=2999))
 assert any("2-2. 1人毎時30m³" in x for x in output.report_lines(r, BuildingConditions()))
 assert "#### 換気の根拠" in output.report_lines(r, BuildingConditions())
-assert _vent("寿司作業室", "workroom").exhaust_m3h < 2000
+assert _vent("寿司作業室", "workroom").exhaust_m3h == 2430           # 一般換気 3回/h×300m2×2.7m だけ（フードは付けない）
+assert [t[2] for t in _vent("生ごみ庫", "storage", ac_units=[{"room": "生ごみ庫", "x": 0, "y": 0, "kw": 5.6, "label": "RAC-1"}]).indoor_units] == [5.6]
 assert _vent("寿司作業室", "workroom", sushi_hood_m3h=2560).exhaust_m3h > 2560
 
 # 雨水横管（1/200、100mm/h）: 立て管の表ではなく横管の表で選ぶ
@@ -220,4 +221,23 @@ assert la_.drain_spacing(_net([((0, 0), (30000, 0), "D 150A 1/100")], [(0, 0), (
 assert la_.drain_spacing(_net([((0, 0), (30000, 0), "D 150A 1/100")], [(0, 0), (15000, 0), (30000, 0)])) == []
 l5_ = {a_: d_ for a_, _, _, d_ in la_.run(c5r_, BuildingConditions(**dict(k4_, site_area=25000, window_check=[4200, 139])))}
 assert l5_["消防法施行規則 5条の5"] == "×" and l5_["消防法施行令 27条"] == "対象外" and all(a_.split(" ")[0].split("・")[0] in la_.LAWS for a_ in l5_)
+# おいらせの答えで決めた値: 換気の回数、寒冷地の給水の深さとヒーター、給気口は建物全体の排気と釣り合う、孔は1つに1本
+assert os_.ach_m3h("従業員トイレ(男)", 8.5, 2.4) == (210, 10) and os_.ach_m3h("トイレ前通路", 20, 3.0) is None
+F6_ = FloorInfo(name="1F", level=1, path="samples/sample_office.dxf",
+                room_polys=[{"name": "売場", "poly": [[0, 0], [60000, 0], [60000, 60000], [0, 60000]]},
+                            {"name": "従業員トイレ(男)", "poly": [[60000, 0], [64000, 0], [64000, 3000], [60000, 3000]]},
+                            {"name": "鮮魚作業室", "poly": [[60000, 3000], [70000, 3000], [70000, 30000], [60000, 30000]]}],
+                fixture_points=[[62000, 1000, "wc_tank"], [66000, 9000, "sump"], [66000, 25000, "sump"]])
+c6_ = BuildingConditions(fire_use="4", total_area=4200, owner_standard="trial", floors_above=1, floors=[F6_], cold_region=True, frost_depth=0.6, frost_depth_drain=0.3,
+                         beam_sleeves=[[70000, 1000], [70000, 10000], [70000, 26000]],
+                         vent_units=[{"room": "売場", "x": 0, "y": 5000 + 6000 * i, "m3h": 2400, "label": f"EF-{i}", "wall": True} for i in range(3)]
+                         + [{"room": "鮮魚作業室", "x": 70000, "y": 20000, "m3h": 0, "label": "FEK-1", "at": [66000, 20000], "hood": [650, 550]}])
+r6_ = engine.run_building(c6_).floors[0]
+assert c6_.frost_depth == 1.2 and engine._frost_drain(c6_) == 0.3
+assert any(n.startswith("電気ヒーター 2.5kW") for v in r6_.sources.values() for n in v)
+q6_ = {d.room.name: d.exhaust_m3h for d in r6_.designs}
+assert q6_["鮮魚作業室"] == 390 + math.ceil(3 * 270 * 2.7 / 10) * 10, q6_
+assert [d_ for a_, b_, _, d_ in r6_.checks if b_ == "給気と排気の釣り合い"] == ["○"]
+assert abs(r6_.shop_oa_m3h - sum(q6_.values()) - os_.WORK_CEILING_EA) < 1
+assert len({p for p, v in r6_.sources.items() if "外壁貫通" in v}) == 3
 print("OK")
