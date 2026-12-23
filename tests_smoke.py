@@ -526,8 +526,26 @@ for law_ in (True, False):
     xy14_ = {(round(t_.x), round(t_.y)) for t_ in tm14_["SP"]}
     assert {(1500, 1500), (-400, 1500)} <= xy14_ and all(t_.radius == 2800 for t_ in tm14_["SP"]), xy14_
     assert (ds14_[0].sp_heads > 2 and ds14_[1].sp_heads >= 1) if law_ else [d_.sp_heads for d_ in ds14_] == [2, 0], (law_, [d_.sp_heads for d_ in ds14_])
+# 流水検知装置の数: 区画の面積 → 個数（富田林・天理嘉幡・須恵旅石・下関長府・桂川土居・苫小牧錦岡の答え）
+def nz15_(*a_):
+    rm_ = [NS_(area_m2=v_, poly=box(i_ * 10, 0, i_ * 10 + 10, 10)) for i_, v_ in enumerate(a_)]
+    gs_ = lambda: [[NS_(room_id=i_)] for i_ in range(len(a_))]
+    ls_, w_ = mo_.sp_zone_limits(sum(a_), 3000)
+    return next(len(p_) for l_ in ls_ + [0] for p_ in [engine._pack_zones(NS_(rooms=rm_), gs_(), l_ or 3000)] if len(p_) <= w_ or not l_)
+assert [nz15_(*a_) for a_ in ((1708.71, 1436.72, 2647.35), (1567, 1337, 2694), (2514, 1252, 2618), (1585, 1078, 1350), (2522, 2996), (1900, 2100, 1745))] == [2, 2, 3, 2, 2, 2]
 # 天理嘉幡の答え合わせ: 温暖地の大きい店の換気・空調の値（答えの機器表と同じになるか）
 assert [mo_.warm_shop_air(a_) for a_ in (4261.2, 4208.8, 5992.8, 1487.0)] == [2850, 2810, None, None]
+# 下関長府の答え合わせ: 排気扇の式は売場2,912m2（1,950×6）と桂川土居（2,730×6）でも合う。売場の25kWの組数、流水検知装置の数
+assert [mo_.warm_shop_air(a_) for a_ in (2912.17, 4085.475)] == [1950, 2730]
+from shapely.geometry import box as bx15_
+sh15_ = lambda a_: [Ns_(name="店舗(1)", area_m2=a_, poly=bx15_(0, 0, 50000, 50000))]
+un15_ = lambda n_, x_=51000: [{"room": "店舗(1)", "x": x_, "y": 1200 * i_, "kw": 25, "design_model": True} for i_ in range(n_)]
+for a_, n_ in ((2912.17, 12), (3808.2, 16), (4085.475, 17), (4208.8, 18), (4261.2, 18)):
+    assert os_.shop_ac_count(un15_(n_), sh15_(a_), True, True)[1] == "", (a_, n_)
+u15_, w15_ = os_.shop_ac_count(un15_(13) + un15_(3, -30000), sh15_(2912.17), True, True)
+assert len(u15_) == 12 and all(a_["x"] > 0 for a_ in u15_) and "12 組" in w15_
+assert len(os_.shop_ac_count(un15_(16), sh15_(2912.17), False, True)[0]) == 16 and len(os_.shop_ac_count(un15_(9), sh15_(4923), True, True)[0]) == 9
+assert os_.shop_ac_count(un15_(17), sh15_(3775), True, False) == (un15_(17), "")          # 寒冷地は触らない
 assert [os_.ac_kw(n_, a_, warm=True) for n_, a_ in (("精肉作業室", 51.45), ("惣菜作業室", 56.38), ("事務室", 34.8), ("事務室", 24.7), ("鮮魚作業室", 50.95), ("精肉作業室", 66.4), ("テナント事務室", 7.8))] \
     == [12.5, 12.5, 14.0, 7.1, 12.5, 14.0, 3.6]
 assert os_.ac_kw("惣菜作業室", 56.38) == 14.0 and math.ceil(os_.SEPTIC_N_HIGH * 5430.58) >= 565 and os_.work_ceiling_ea(True) == 2080 and os_.work_ceiling_ea(False) == 1920

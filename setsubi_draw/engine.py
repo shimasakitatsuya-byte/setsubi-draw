@@ -251,9 +251,11 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
     cond._fire_hint = ("FH", hint) if hint else None
     judg = requirements.judge(cond, floor, floor_area, hot)
     opt = design.Options.from_conditions(cond, judg)
-    ac_diff = []
+    ac_diff, shop_ac = [], ""
     if owner_std.is_trial(cond) and opt.ac_units:
         opt.ac_units, ac_diff = owner_std.standard_ac(opt.ac_units, {r.name: r.area_m2 for r in plan.rooms}, opt.small, opt.warm)
+        opt.ac_units, shop_ac = owner_std.shop_ac_count(opt.ac_units, [r for r in plan.rooms if r.use == "shop"],
+                                                        opt.warm and getattr(cond, "drawing_mode", "") == modes.PRACTICE, opt.warm)
     plan.sp_layout = getattr(cond, "sp_layout", "") or rules.SP_LAYOUT
     plan.sp_layout_explicit = bool(getattr(cond, "sp_layout", ""))   # 明示指定なら売場もその並べ方（北見は柱割り）
     for r in plan.rooms:
@@ -279,6 +281,8 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
     R.mode = mode
     R.warnings += air_notes
     store_in = plan.store_inlets = store_air.store_inlet_list(plan, designs, cond)
+    if shop_ac:
+        R.warnings.append(shop_ac)
     if ac_diff:
         R.warnings.append("空調の能力は、意匠図の型番ではなく TRIAL の過去の機器表の値（能力÷面積）にしました: "
                           + "・".join(f"{n} {a:g}→{b:g}kW" for n, a, b in ac_diff)
@@ -842,8 +846,13 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
             src_nm = (fs[2] if len(fs) > 2 else "消火管の受け口") if fs else f"消火ポンプ（{pump_room.name}）"
             # 流水検知装置1個の警戒区域は3,000m2以下。超えるときは防火区画ごとに系統を分ける
             sp_a = sum(plan.rooms[i].area_m2 for i in {t.room_id for t in ts} if i >= 0)
-            lim = modes.SP_ZONE_MAX if getattr(cond, "drawing_mode", "") == modes.PRACTICE and owner_std.is_trial(cond) else rules.SP_ZONE_MAX
-            parts = _pack_zones(plan, _by_compartment(plan, ts), lim) if sysk == "SP" and sp_a > lim else [ts]
+            lim, parts = rules.SP_ZONE_MAX, [ts]
+            if sysk == "SP" and sp_a > lim:
+                parts = _pack_zones(plan, _by_compartment(plan, ts), lim)
+                if getattr(cond, "drawing_mode", "") == modes.PRACTICE and owner_std.is_trial(cond):
+                    lims, want = modes.sp_zone_limits(sp_a, lim)
+                    tries = ((l_, _pack_zones(plan, _by_compartment(plan, ts), l_)) for l_ in lims)
+                    lim, parts = next(((l_, g_) for l_, g_ in tries if len(g_) <= want), (lim, parts))
             for k, g in enumerate(parts):
                 # 1系統の中でも、管は防火区画ごとに引く（枝管ごとに区画の壁を貫通させない）
                 sub = _by_compartment(plan, g) if len(parts) > 1 else [g]
@@ -856,7 +865,7 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
                                   + "・".join(f"{a:,.0f}m2" for a in za) + f"。1個の警戒区域は {lim:,}m2 以下）。各系統の最も遠い枝管の先に末端試験弁を設けます。")
                 if max(za) > rules.SP_ZONE_MAX:
                     R.warnings.append(f"落としどころ版: 流水検知装置1個の警戒区域が、消防本部の審査基準の目安 {rules.SP_ZONE_MAX:,}m2 を超えます（最大 {max(za):,.0f}m2）。"
-                                      "苫小牧錦岡の設備図（店舗(1)＋倉庫・通路で約4,000m2）に合わせた数で、所轄消防の了解が要ります。")
+                                      "過去の設備図（苫小牧錦岡は店舗(1)＋倉庫・通路で約4,000m2、富田林は約3,150m2）に合わせた数で、所轄消防の了解が要ります。")
             elif sysk == "SP" and sp_a > rules.SP_ZONE_MAX:
                 R.warnings.append(f"SP の警戒区域が {sp_a:,.0f}m2 で {rules.SP_ZONE_MAX:,}m2 を超えます。流水検知装置を増やして系統を分けてください。")
             R.warnings.append(f"{sysk} は{src_nm}を起点としました。消火水槽と加圧送水装置はこの区画の外にあるので、建物全体の消火設備の図で、受け口の口径と圧力、流水検知装置の置き場所を確かめてください。" if fs else
