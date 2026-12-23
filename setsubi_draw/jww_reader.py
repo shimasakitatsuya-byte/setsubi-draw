@@ -444,6 +444,9 @@ def build_dxf(doc: JwwDoc, dx: float = 0.0, dy: float = 0.0, color: int | None =
             else:
                 maj = (rad * math.cos(tilt), rad * math.sin(tilt))
                 s, t = (0, 2 * math.pi) if full else (a0, a0 + da)
+                if abs(flat) > 1:   # DXF は短径/長径≦1。縦長の楕円は長軸を90°回して描く（上熊本 A-10）
+                    maj = (-rad * flat * math.sin(tilt), rad * flat * math.cos(tilt))
+                    flat, s, t = 1 / flat, s - math.pi / 2, t - math.pi / 2
                 msp.add_ellipse((cx, cy), maj, flat, s, t, dxfattribs=a)
         elif e.kind in ("text", "dimtext"):
             if e.text:

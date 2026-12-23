@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 from shapely.ops import unary_union
 from shapely.geometry import Point, LineString
 
-from . import owner_std, store_air
+from . import laws, owner_std, selfcheck, store_air
 from . import io_input, analyze, design, router, sizing, rules, requirements
 from .conditions import BuildingConditions, FloorInfo
 from .model import Plan, Route, Terminal
@@ -148,7 +148,9 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
             r = min(plan.rooms, key=lambda r: r.poly.distance(p_))
             if r.poly.distance(p_) > 600:
                 raise ValueError(f"fixture_points の ({x}, {y}, {k}) がどの室にも入りません")
-            byr[r.id].append(_FI(k, p_.x, p_.y, "図面"))
+            byr[r.id]
+            if k != "none":
+                byr[r.id].append(_FI(k, p_.x, p_.y, "図面"))
         for r in plan.rooms:
             if r.id in byr:
                 r.fixtures = byr[r.id]
@@ -324,9 +326,12 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
         R.warnings.append(f"外気の取入口は排気口から水平に{rules.AIR_INTAKE_CLEAR / 1000:.0f}m以上、屋外機から{rules.OUTDOOR_UNIT_CLEAR / 1000:.1f}m以上離れた外壁へ移しました（排気の吸い戻しと熱風を防ぐ）: "
                           + "・".join(dict.fromkeys(moved)) + "。")
     for d in designs:
-        for v in getattr(d, "vent_units", None) or []:
-            if v.get("wall"):
-                R.sources.setdefault((round(v["x"]), round(v["y"])), []).append(f"EA {v['label']}（壁付 {v['m3h']:.0f}m3/h）")
+        wall = [v for v in getattr(d, "vent_units", None) or [] if v.get("wall")]
+        for i, v in enumerate(wall):
+            # 設計側で並べた同じ換気扇は、文字が重ならないように最後の1台だけに風量を書く
+            same = v.get("assumed") and i < len(wall) - 1 and v["m3h"] == wall[-1]["m3h"]
+            R.sources.setdefault((round(v["x"]), round(v["y"])), []).append(
+                f"EA {v['label']}" if same else f"EA {v['label']}（壁付 {'各 ' if v.get('assumed') and i else ''}{v['m3h']:.0f}m3/h）")
 
     # ---------------- 売場の壁付給気ファン（ダクトなし）: 室の外壁部分に等間隔
     for d in designs:
@@ -376,12 +381,16 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
         load = router.accumulate(parent, cells, ts)
         mins = router.accumulate(parent, cells, [type(t)(t.system, t.x, t.y, t.room_id, t.min_size) for t in ts], "max")
         nv = router.accumulate(parent, cells, [type(t)(t.system, t.x, t.y, t.room_id, 1) for t in ts]) if sysk == "V" else {}
+        main100 = sysk == "D" and owner_std.is_trial(cond) and cond.floors_above == 1
+        nd = router.accumulate(parent, cells, [type(t)(t.system, t.x, t.y, t.room_id, 1) for t in ts]) if main100 else {}
 
         def label(c, sysk=sysk, load=load, mins=mins):
             L, m = load.get(c, 0), int(mins.get(c, 0))
             if sysk in ("CW", "HW"):
                 return f"{sysk} {sizing.water_size(L, fv and sysk == 'CW', max(m, 15))[0]}A"
             if sysk == "D":
+                if main100 and nd.get(c, 0) >= 2:
+                    m = max(m, owner_std.DRAIN_MAIN_MIN)
                 a, s = sizing.drain_size(L, max(m, 40))
                 return f"D {a}A {s}"
             if sysk == "V":
@@ -401,7 +410,8 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
         if owner_std.is_trial(cond):
             # TRIAL標準: 14L 貯湯式を各作業室・サラダ・休憩室に1台、精肉・惣菜は瞬間式を追加（郡山八山田 機械-02）
             hot_rooms = sorted({d.room.name for d in designs if d.room.name and (d.room.use == "workroom" or
-                                any(k in d.room.name for k in owner_std.EH_ROOMS))})
+                                any(k in d.room.name for k in owner_std.EH_ROOMS))
+                                and (d.room.fixtures or not getattr(d.room, "fixtures_given", False))})
             R.local_instant = [(nm, v) for nm in hot_rooms for k, v in owner_std.EH_INSTANT.items() if k in nm]
         R.warnings.append("給湯は局所式（各室に電気温水器・瞬間湯沸器）とし、中央式の給湯配管は作図していません。"
                           "対象室: " + "・".join(hot_rooms))
@@ -465,10 +475,11 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
                 gx, gy = float(_gp[0][0]), float(_gp[0][1])
             dist = min(math.hypot(gx - t.x, gy - t.y) for t in rt) if _gp else math.hypot(gx - last.x, gy - last.y)
             gname = "＋".join(dict.fromkeys(plan.rooms[x].name for x in grp))
-            name = f"GT グリース阻集器（{gname}）"
+            lit = owner_std.gt_liter(gname) if owner_std.is_trial(cond) else None
+            name = f"GT グリース阻集器{f' {lit}L' if lit else ''}（{gname}）"
             _route_pipe("D", (gx, gy), rt, False, name)
             out.append(Terminal("D", gx, gy, rid, sum(t.load for t in rt), "GT出口", max(t.min_size for t in rt)))
-            notes.append(f"{gname}（最終器具から{dist / 1000:.1f}m）")
+            notes.append(f"{gname}（{f'{lit}L・' if lit else ''}最終器具から{dist / 1000:.1f}m）")
             if dist > rules.GT_MAX_DIST * 1000:
                 R.warnings.append(f"[{room.name}] グリース阻集器が最終の排水器具から{dist / 1000:.1f}mで、"
                                   f"{rules.GT_MAX_DIST:.0f}mを超えています。位置を確認してください。")
@@ -503,7 +514,7 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
                 if gt_out and food_ids:     # 油脂系統と一般系統は別々にまとめる（汚水を阻集器に通さない）
                     cl = _cluster([t for t in ts if t.room_id in food_ids], rules.PERIM_CLUSTER * 1000) + \
                         _cluster([t for t in ts if t.room_id not in food_ids], rules.PERIM_CLUSTER * 1000)
-                elif owner_std.is_trial(cond) and not getattr(cond, "beam_sleeves", None):
+                elif owner_std.is_trial(cond) and (not getattr(cond, "beam_sleeves", None) or getattr(cond, "beam_sleeves_proposed", False)):
                     cl = _by_room(plan, ts, rules.PERIM_CLUSTER * 1000)
                 else:
                     cl = _cluster(ts, rules.PERIM_CLUSTER * 1000)
@@ -859,8 +870,8 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
         R.warnings.append("施主標準: 指定なし（一般の物販店舗として設計）。TRIALの店舗なら建物条件に owner_standard=\"trial\" を入れてください。")
     _given_items(R, cond)
     if owner_std.is_trial(cond) and opt.ventilation:
-        store_air.place(R, plan, designs)
-    _place_extinguishers(R, plan)
+        store_air.place(R, plan, designs, getattr(cond, "supply_fans", None))
+    _place_extinguishers(R, plan, cond)
     if owner_std.is_trial(cond):
         _trial_kitchen_extinguishers(R, plan)
     if getattr(cond, "cold_region", False):
@@ -872,6 +883,8 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
     for d in designs:
         for w in d.warnings:
             R.warnings.append(f"[{d.room.name or '室' + str(d.room.id)}] {w}")
+    selfcheck.run(R, cond)
+    laws.run(R, cond)
     return R
 
 
@@ -1474,7 +1487,7 @@ def _trial_kitchen_extinguishers(R, plan):
                       "消防の指示で全部を強化液とした店もあります（名古屋秋葉: 延べ面積/100/2 本以上）。所轄に確認してください。")
 
 
-def _place_extinguishers(R, plan):
+def _place_extinguishers(R, plan, cond):
     """消火器（消防法施行規則6条6項: 防火対象物の各部分から歩行距離20m以下）。
     歩行距離を直線距離 rules.EXT_RADIUS に読み替え、床の各部分を覆うよう貪欲法で置き、最寄りの壁際へ寄せる。"""
     import numpy as np
@@ -1491,7 +1504,8 @@ def _place_extinguishers(R, plan):
     P = np.c_[X[m], Y[m]]
     if not len(P):
         return
-    rad = rules.EXT_RADIUS * 1000
+    rad_m = owner_std.EXT_RADIUS if owner_std.is_trial(cond) else rules.EXT_RADIUS
+    rad = rad_m * 1000
     todo = np.ones(len(P), bool)
     chosen = []
     while todo.any():
@@ -1512,7 +1526,7 @@ def _place_extinguishers(R, plan):
         R.sources.setdefault((round(x), round(y)), []).append("消火器 ABC10型")
     R.extinguishers = out
     R.warnings.append(f"消火器（ABC10型）{len(out)} 本を、床の各部分から歩行距離20m以下（消防法施行規則6条6項）となるよう"
-                      f"直線距離 {rules.EXT_RADIUS:.0f}m の範囲で配置しました（棚・壁の回り込みで歩行距離が延びる所は追加）。")
+                      f"直線距離 {rad_m:.0f}m の範囲で配置しました（棚・壁の回り込みで歩行距離が延びる所は追加）。")
 
 
 def _downspouts(cond, plan):

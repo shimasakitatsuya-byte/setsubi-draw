@@ -55,6 +55,7 @@ class FloorInfo:
     # ゴンドラ（陳列棚）レイアウトのレイヤ（JWW "G-L"）: 売場のSPを通路に沿って並べる
     gondola_layers: list = field(default_factory=list)
     # 防火区画線のレイヤ（JWW "G-L"）: レイヤ名のない図面で「防火区画」の文字が載る層（草津矢橋 A-10: 1-7）
+    #   "-1-F" のように頭に - を付けた層は、名前が「区画ライン」でも読まない（防煙垂壁の線が混ざる図面。上熊本 A-10）
     fire_layers: list = field(default_factory=list)
     # 壁として読むレイヤ（JWW "G-L"。":solid" で点線種も壁、":ortho" で水平・垂直線だけ）。CLI の --wall-layers より後
     #   郡山八山田 A-101: 外壁の一部が寸法線(1-1)・AW(7-4)・構造(1-2)に、プレハブ冷蔵庫が点線種(2-1)で描かれている
@@ -63,6 +64,7 @@ class FloorInfo:
     #   指定があれば自動認識した室と建物外形をこれに置き換える（名古屋秋葉 A-10）
     room_polys: list = field(default_factory=list)
     # 図面から読んだ器具の位置 [[x, y, 種類]]（種類は rules.FIXTURES のキー）。器具のある室は推定配置をしない
+    #   種類 "none" は「図面に器具がない室」の印（大きさからの推定もしない。上熊本 休憩室2）
     fixture_points: list = field(default_factory=list)
     # 冷ケース（ショーケース）の排水: ピット掘込図（JWW）とその排水点の層・円の半径
     #   例 {"path": "A-22.jww", "layer": "3-1", "radius": 100}（排水点は小円。平面図と共通の文字で位置合わせ）
@@ -78,7 +80,13 @@ class BuildingConditions:
     height_m: float = 0.0                # 建物高さ [m]
     structure: str = "fireproof"         # fireproof(耐火) / quasi(準耐火) / other
     interior_finish: bool = True         # 内装を難燃材料以上で仕上げ（令11条2項の倍読み）
+    site_area: float = 0.0               # 敷地面積 [m2]（法規の確認表。消防用水・開発許可）
+    zoning: str = ""                     # 用途地域・地区（例 "準工業地域・法22条区域"）
+    gas_supply: str = ""                 # none（使わない）/ city（都市ガス）/ lpg
+    fire_zone_areas: dict = field(default_factory=dict)    # 防火区画ごとの面積 [m2]（面積表の値）
+    window_check: list = field(default_factory=list)       # 無窓階の算定 [床面積 m2, 有効な開口部 m2]
     hs_sprinkler: bool = False           # 高感度型ヘッド（r=2.6m）
+    sp_plan_radius: float = 0.0          # 設計図（消火平面図）に描かれた散水の円の半径 [m]。機器表の値と比べる点検に使う
     sp_radius: float = 0.0               # 消火設備の機器表のヘッドの有効散水半径 [m]（宮若宮田: 超高感度1種 2.8）。0=上の区分の値
     ceiling_h: float = 2.7               # 天井高 [m]
     shop_area_per_person: float = 5.0    # 物販の売場の1人あたり面積 [m2/人]（省エネ計算のスーパーの売場 5。法の上限 10、換気計算の目安 3）
@@ -116,7 +124,14 @@ class BuildingConditions:
     hoods: list = field(default_factory=list)   # 厨房図のフード寸法 [{"room": "惣菜作業室", "w": 1200, "d": 850}]: 面速0.3m/sで排気量を出す
     # 図面に機種と位置が書かれた換気扇 [{"room": 室名, "x", "y": 外壁の吐出口, "m3h": 風量, "label": 機種, "at": 吸込口 [x, y] または [[x, y], ...], "wall": 壁付（ダクトなし）}]
     #   名古屋秋葉 A-10 の層 E-8/E-9（売場の有圧換気扇・惣菜のフード系統）。ある室は計算値・標準値より優先
+    #   図面になく設計側で足した換気扇は "assumed": true（計算書に「仮定」と書く）
     vent_units: list = field(default_factory=list)
+    # 売場の給気ファン [{"room": 室名, "x", "y": 外壁の取入口, "to": [x, y] 吹出口, "m3h": 風量, "label": "FS-1", "via": [[x, y], ...]}]
+    #   図面に売場の外気の記載がない店で、1人毎時30m3 の外気を機械で入れる（上熊本 2026-12-22 ユーザー指示）
+    supply_fans: list = field(default_factory=list)
+    # 点検に使う、面積表の値 {"店舗(1)": 1557.82} と、別の図面との数の比べ [["冷ケース排水の立上り", 46, 45, "A-33"]]
+    area_check: dict = field(default_factory=dict)
+    count_check: list = field(default_factory=list)
     # 図面に機種と位置が書かれた空調 [{"room": 室名, "x", "y": 屋外機, "kw": 冷房能力, "label": 機種}]
     ac_units: list = field(default_factory=list)
     # 図面・開発図に書かれた機器と配管をそのまま写す: given_points [[x, y, 記号の文字]]、given_pipes [{"sys": "RD", "label": "RD 250A", "pts": [[x, y], ...]}]

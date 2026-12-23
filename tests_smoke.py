@@ -137,4 +137,71 @@ assert oa_ and abs(sum(t.load for rt in oa_ for t in rt.terminals) - g2_.shop_oa
 assert all(math.dist(rt.source, (0, 5000)) >= rules.AIR_INTAKE_CLEAR for rt in oa_)
 assert all(t.room_id not in (1, 2) for rt in g2_.routes.get("V", []) for t in rt.terminals)   # 作業室に通気を付けない
 assert engine._perim_min(BuildingConditions(**k_, given_pipes=[{"sys": "D", "label": "D 取付管 φ100", "pts": [[0, 0], [1, 0]]}])) == owner_std.SEWER_MAIN_MIN
+# JWW の縦長の楕円（扁平率>1。上熊本 A-10）を DXF に書けること・形が変わらないこと
+from setsubi_draw import jww_reader as jr_
+d_ = jr_.JwwDoc(version=600, scales=[1.0] * 16)
+d_.entities = [jr_.JEnt("arc", data=(10.0, 20.0, 5.0, 0.0, math.pi / 2, 0.3, 1.2, 0))]
+el_ = [e for e in jr_.build_dxf(d_).modelspace() if e.dxftype() == "ELLIPSE"][0]
+for th_, pt_ in zip((0.0, math.pi / 2), (el_.start_point, el_.end_point)):
+    u_, v_ = 5 * math.cos(th_), 6 * math.sin(th_)
+    assert math.dist((pt_.x, pt_.y), (10 + u_ * math.cos(0.3) - v_ * math.sin(0.3), 20 + u_ * math.sin(0.3) + v_ * math.cos(0.3))) < 1e-6
+# テナントの厨房のフードは、離れた作業室の分にしない（上熊本 A-11）
+h_ = store_air.hood_dims([(0, 0, "青果作業室"), (9000, 0, "ﾃﾅﾝﾄ厨房"), (9000, 500, "換気フード"), (9000, 300, "1250x1150xH600")])
+assert list(h_) == ["テナント厨房"]
+# fixture_points の "none" = 図面に器具がない室（推定の器具・配管を付けない。上熊本 休憩室2）
+F3_ = FloorInfo(name="1F", level=1, path="samples/sample_office.dxf",
+                room_polys=[{"name": "売場", "poly": [[0, 0], [60000, 0], [60000, 60000], [0, 60000]]},
+                            {"name": "休憩室2", "poly": [[60000, 0], [70000, 0], [70000, 60000], [60000, 60000]]}])
+for none_ in (False, True):
+    F3_.fixture_points = [[65000, 5000, "none"]] if none_ else []
+    g3_ = engine.run_building(BuildingConditions(fire_use="4", total_area=4200, owner_standard="trial", floors_above=1, floors=[F3_])).floors[0]
+    assert any(t.room_id == 1 for rt in g3_.routes.get("CW", []) for t in rt.terminals) != none_
+# fire_layers の "-1-F" は、名前が「区画ライン」の層でも防火区画として読まない（上熊本 A-10 は防煙垂壁が混ざる）
+from setsubi_draw import io_input as io_
+_doc = jr_.JwwDoc(version=600, scales=[1.0] * 16)
+_doc.layer_names = {}
+_read, _ents = jr_.read, jr_.entities_mm
+_sq = [((0, 0), (9000, 0)), ((9000, 0), (9000, 9000)), ((9000, 9000), (0, 9000)), ((0, 9000), (0, 0))]
+try:
+    jr_.read = lambda *a, **k: _doc
+    jr_.entities_mm = lambda *a, **k: iter([jr_.JEnt("line", data=(*a_, *b_), group=1, layer=3) for a_, b_ in _sq]
+                                           + [jr_.JEnt("line", data=(0, 4000, 9000, 4000), group=1, layer=15)])
+    n_ = [len(io_.load_jww("x.jww", ["1-3"], None, f_).fire_lines) for f_ in (["1-F"], ["1-F", "-1-F"])]
+finally:
+    jr_.read, jr_.entities_mm = _read, _ents
+assert n_ == [1, 0], n_
+# 売場の給気ファンと自動の点検: 釣り合わない・区画を通る・面積が合わないときに分かること（上熊本 試行2）
+F4_ = FloorInfo(name="1F", level=1, path="samples/sample_office.dxf",
+                room_polys=[{"name": "売場", "poly": [[0, 0], [60000, 0], [60000, 60000], [0, 60000]]},
+                            {"name": "倉庫", "poly": [[60000, 0], [70000, 0], [70000, 60000], [60000, 60000]]}],
+                fire_polylines=[[[60000, 0], [60000, 60000]]])
+k4_ = dict(fire_use="4", total_area=4200, owner_standard="trial", floors_above=1, floors=[F4_], area_check={"売場": 3600, "倉庫": 700},
+           supply_fans=[{"room": "売場", "x": 70000, "y": 30000, "to": [58000, 30000], "m3h": 22000, "label": "FS-1"}])
+def _chk(**k):
+    r_ = engine.run_building(BuildingConditions(**k4_, **k)).floors[0]
+    return r_, {b: d for a, b, c, d in r_.checks}
+r4_, c4_ = _chk()
+assert r4_.shop_oa_m3h == 22000 and any(p.system == "OA" for p in r4_.penetrations)
+assert c4_["給気と排気の釣り合い"] == "×" and c4_["売場 の面積"] == "○" and c4_["倉庫 の面積"] == "×"
+c5r_, c5_ = _chk(vent_units=[{"room": "売場", "x": 0, "y": 5000 + 3000 * i, "m3h": 2700, "label": f"EF-{i}", "wall": True, "assumed": True} for i in range(7)])
+# 売場に有圧換気扇がある TRIAL の店は、倉庫へ外気を入れず売場から送風機で送る（名古屋秋葉・上熊本）
+assert sum(n.startswith("FE 送風機") for v in c5r_.sources.values() for n in v) == 4 and [d.exhaust_m3h for d in c5r_.designs if d.room.name == "倉庫"] == [2600]
+assert c5_["給気と排気の釣り合い"] == "○" and c5_["売場の外気（1人毎時30m³の指標）"] == "○"
+# 上熊本の答えで決めた値: 作業室の空調の能力とグリース阻集器の容量
+from setsubi_draw import owner_std as os_
+assert os_.gt_liter("精肉作業室") == 65 and os_.gt_liter("寿司作業室＋鮮魚作業室") == 80 and os_.gt_liter("惣菜作業室") == 100
+assert os_.ac_kw("精肉作業室", 66.4) == 14.0 and os_.ac_kw("鮮魚作業室", 47.1) == 12.5 and os_.ac_kw("寿司作業室", 23.6) == 5.6
+# ヘッドの水平距離（施行令12条2項2号イ・施行規則13条の2第3項）: 標準型は表の値、高感度型は X・r
+from setsubi_draw import rules as ru_
+assert [ru_.sp_distance(*a_) for a_ in (("fireproof", False), ("other", False), ("fireproof", True), ("other", True), ("fireproof", True, 2.8), ("other", True, 2.8))] \
+    == [2.3, 2.1, 2.6, 2.34, 2.8, 2.52]
+# 法規の確認表: 高感度型の個数、桝の間隔（下水道法施行令8条8号）、消防用水・無窓階のしきい値
+from types import SimpleNamespace as NS_
+from setsubi_draw import laws as la_
+assert [ru_.sp_simultaneous("4", r_) for r_ in (0, 2.6, 2.8)] == [15, 12, 11] and ru_.sp_simultaneous("15", 2.6) == 8
+_net = lambda segs_, pits_: NS_(routes={"D": [NS_(terminals=[], segments=segs_)]}, sources={p_: ["屋外桝"] for p_ in pits_})
+assert la_.drain_spacing(_net([((0, 0), (30000, 0), "D 150A 1/100")], [(0, 0), (30000, 0)])) == [(30.0, 18.0)]
+assert la_.drain_spacing(_net([((0, 0), (30000, 0), "D 150A 1/100")], [(0, 0), (15000, 0), (30000, 0)])) == []
+l5_ = {a_: d_ for a_, _, _, d_ in la_.run(c5r_, BuildingConditions(**dict(k4_, site_area=25000, window_check=[4200, 139])))}
+assert l5_["消防法施行規則 5条の5"] == "×" and l5_["消防法施行令 27条"] == "対象外" and all(a_.split(" ")[0].split("・")[0] in la_.LAWS for a_ in l5_)
 print("OK")

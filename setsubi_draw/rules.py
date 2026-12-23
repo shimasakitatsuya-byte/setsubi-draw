@@ -195,6 +195,8 @@ VENT_MIN = 30
 DUCT_V_MAIN = 6.0     # 主ダクト風速 [m/s]（低速ダクト, 事務所）
 DUCT_V_BRANCH = 4.0   # 枝ダクト風速 [m/s]
 SPIRAL_D = [100, 125, 150, 175, 200, 250, 300, 350, 400, 450, 500, 550, 600]
+OA_ENTHALPY_DIFF = 28.0   # 夏の外気35℃50%と室内26℃50%の比エンタルピー差 [kJ/kg]（湿り空気の式からの目安。設計外気条件は地域の値で確認）★
+REFRIGERANT_LEN_CHECK = 50   # 冷媒管がこれより長ければ機種の許容長を確かめる [m] ★
 DUCT_MAX_H = 400      # 矩形ダクト最大高さ [mm]（天井内納まり）★
 SMOKING_DOOR_V = 0.2           # 喫煙室の出入口の気流 [m/s]（健康増進法施行規則の技術的基準）
 SMOKING_DOOR_M2 = 1.6         # 喫煙室の出入口の開口 [m2]（0.8×2.0m と仮定）★
@@ -205,9 +207,27 @@ MAKEUP_TERMINAL_MAX_M3H = 850   # 厨房フードの補給空気の給気口 1�
 TERMINAL_MAX_M3H = 300  # 吹出口/吸込口 1個あたりの最大風量 [m3/h]
 
 # ---------------------------------------------------------------- 消防（スプリンクラー）
-# 消防法施行規則 第13条の2 第4項: 天井の各部分から1のヘッドまでの水平距離
-#   耐火建築物 2.3m（高感度型 2.6m）、その他 2.1m、ラック式倉庫等 2.5m 等
-SP_RADIUS = {"fireproof": 2.3, "fireproof_hs": 2.6, "other": 2.1}
+# 天井の各部分から1のヘッドまでの水平距離（消防法17条 → 施行令12条2項2号イ → 施行規則13条の2第3項）
+#   標準型は表の値: 耐火建築物 2.3m、それ以外 2.1m
+#   高感度型（感度種別1種・有効散水半径 2.6 以上）は R = X・r（r はヘッドの有効散水半径、X は耐火 1.0・それ以外 0.9）
+SP_RADIUS = {"fireproof": 2.3, "other": 2.1}
+SP_X = {"fireproof": 1.0, "other": 0.9}
+SP_HS_RADIUS = 2.6            # 機器表に有効散水半径がないときの高感度型の値（規則13条の2第2項の下限）
+
+
+def sp_distance(structure: str, hs: bool, head_r: float = 0.0) -> float:
+    """1のヘッドまでの水平距離の上限 [m]。head_r は機器表のヘッドの有効散水半径（0=記載なし）。"""
+    k = "fireproof" if structure == "fireproof" else "other"
+    if not hs and head_r < SP_HS_RADIUS:
+        return min(SP_RADIUS[k], head_r or SP_RADIUS[k])
+    return round(SP_X[k] * (head_r or SP_HS_RADIUS), 2)
+def sp_simultaneous(fire_use: str, hs_r: float = 0.0, floors: int = 1) -> int:
+    """水源の計算に使うヘッドの個数（規則13条の6第1項1号）。hs_r は高感度型の有効散水半径（0=標準型）。
+    (4)項と11階以上は 15（2.6m以上 12・2.8m以上 11）、その他の10階以下は 10（8・7）。"""
+    a, b, c = (15, 12, 11) if str(fire_use).startswith("4") or floors >= 11 else (10, 8, 7)
+    return c if hs_r >= 2.8 else b if hs_r >= SP_HS_RADIUS else a
+
+
 # 消防法施行規則 第13条 第3項: ヘッド設置を要しない部分（便所・浴室・階段等）
 # 最下階の埋設排水: 土被り（床仕上げ〜管頂）と管底深さの目安 [m] ★
 BURIED_COVER = 0.3

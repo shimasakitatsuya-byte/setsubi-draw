@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import math
+import re
 
 from shapely.geometry import Point, LineString
 from shapely.ops import substring
@@ -335,7 +336,15 @@ def drain(R, plan, outlets, grease=None, label="汚水・雑排水", sewer_depth
         R.sources.setdefault((round(p[0]), round(p[1])), []).append("屋外桝")
     R.sources.setdefault((round(pD[0]), round(pD[1])), []).append(f"最終桝（{label}）")
     if site.get("sewer"):
-        segs.append((pD, tuple(site["sewer"]), "D 接続"))
+        # 接続管にも桝を管径の120倍以内ごとに置く（下水道法施行令8条8号）
+        size = max((int(m.group(1)) for *_, lab in segs if "圧送" not in lab for m in [re.search(r"(\d+)A", lab)] if m), default=rules.PERIM_MIN)
+        q0, q1 = pD, tuple(site["sewer"])
+        n_c = max(1, math.ceil(math.dist(q0, q1) / (size * 120)))
+        mids = [(q0[0] + (q1[0] - q0[0]) * i / n_c, q0[1] + (q1[1] - q0[1]) * i / n_c) for i in range(n_c + 1)]
+        segs += [(a, b, f"D {size}A 接続") for a, b in zip(mids[:-1], mids[1:])]
+        for p in mids[1:-1]:
+            R.sources.setdefault((round(p[0]), round(p[1])), []).append("屋外桝")
+            pits.append(p)
         R.sources.setdefault(tuple(round(v) for v in site["sewer"]), []).append(
             "合併浄化槽（配置図）" if septic else "公設汚水桝（配置図）")
     R.routes.setdefault("D", []).append(Route("D", pD, [], segs))

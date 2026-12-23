@@ -26,7 +26,8 @@ def hood_dims(texts):
     「換気フード」の近くの「幅x奥行xH高さ」を組にし、最も近い作業室の室名に割り当てる。
     辺の比が 5 を超えるものは桁の誤記とみて長い辺を 1/10 にし、typo=True とする（名古屋秋葉 A-12 の 650x5500 は 650x550）。"""
     nz = [(x, y, unicodedata.normalize("NFKC", t).strip()) for x, y, t in texts]
-    rooms = [(x, y, t) for x, y, t in nz if t.endswith("作業室")]
+    # テナントの「厨房」も室名として数える（数えないと、そのフードが離れた作業室の分になる。上熊本 ベーカリー厨房）
+    rooms = [(x, y, t) for x, y, t in nz if t.endswith(("作業室", "厨房"))]
     marks = [(x, y) for x, y, t in nz if "換気フード" in t or t == "排気フード"]
     dims = [(x, y, m) for x, y, t in nz for m in [_DIM.search(t)] if m]
     out = {}
@@ -90,7 +91,35 @@ def _shared(room, others):
     return best
 
 
-def place(R, plan, designs):
+def _supply_fans(R, plan, designs, fans):
+    """売場の給気ファン（建物条件 supply_fans）を R に加え、必要量と比べる。"""
+    from . import sizing
+    ids = {r.name: r.id for r in plan.rooms}
+    for f in fans:
+        if f["room"] not in ids:
+            raise ValueError(f"supply_fans の室名 {f['room']} が図にありません")
+        t = Terminal("OA", f["to"][0], f["to"][1], ids[f["room"]], f["m3h"], f.get("label", "FS") + " 給気ファン")
+        pts = [(f["x"], f["y"])] + [tuple(p) for p in f.get("via", [])] + [tuple(f["to"])]
+        lab = "OA " + sizing.duct_size(f["m3h"], True)
+        R.routes.setdefault("OA", []).append(Route("OA", pts[0], [t], [(a, b, lab) for a, b in zip(pts[:-1], pts[1:])]))
+    Q = sum(f["m3h"] for f in fans)
+    R.shop_oa_m3h = Q
+    by = {}
+    for f in fans:
+        by.setdefault(f["room"], []).append(f["m3h"])
+    R.warnings.append(f"売場に給気ファン {len(fans)} 台（計 {Q:.0f} m3/h）を設けました: "
+                      + "・".join(f"{k} {len(v)}台 {sum(v):.0f}" for k, v in by.items())
+                      + "。取入口はフィルター・ウェザーカバー・防虫網付きとし、火災信号で止めます。CO2 濃度で台数や風量を絞れるようにすると、冷暖房の無駄が減ります。")
+    for d in designs:
+        if d.room.use == "shop" and sum(by.get(d.room.name, [0])) < d.vent_req_m3h - 1:
+            R.warnings.append(f"[{d.room.name}] 給気ファン {sum(by.get(d.room.name, [0])):.0f} m3/h は必要な外気 {d.vent_req_m3h:.0f} m3/h より少ない。")
+        if d.room.use == "shop":
+            d.warnings = [w for w in d.warnings if not w.startswith("売場には換気扇・ダクトを設けません")]
+            if not d.exhaust_m3h:
+                d.exhaust_basis = f"給気ファン {sum(by.get(d.room.name, [0])):.0f} m3/h を入れ、隣の売場の排気扇とバックヤードのパスへ流す"
+
+
+def place(R, plan, designs, supply_fans=None):
     """パス・売場の給気口・天井内換気・エアー搬送ファンを R に加える。"""
     put = lambda p, s: R.sources.setdefault((round(p.x), round(p.y)), []).append(s)
     ext = plan.outline.exterior
@@ -116,9 +145,27 @@ def place(R, plan, designs):
                           "（TRIAL標準。草津矢橋・郡山八山田・宮田・名古屋秋葉の換気設備図）。防火区画を通るパスは防火ダンパー付きとします。")
     if alone:
         R.warnings.append("売場・通路に接していないためパスを置けない室: " + "・".join(alone) + "。給気の取り方を決めてください。")
+    # ---- 売場 → 倉庫の送風機
+    for d in designs:
+        if not getattr(d, "transfer", None):
+            continue
+        n_t, q_t = d.transfer
+        walls = [(d.room.poly.exterior.intersection(r.poly.buffer(400)), r) for r in plan.rooms if r.use == "shop"]
+        walls = [(max(getattr(g, "geoms", [g]), key=lambda k: k.length), r) for g, r in walls if g.length > 600]
+        if not walls:
+            R.warnings.append(f"[{d.room.name}] 売場に接していないため、売場から送る送風機の位置を決められません。")
+            continue
+        ln, shop = max(walls, key=lambda w: w[0].length)
+        fd = any(l.distance(ln) < 600 for l in getattr(plan, "fire_lines", None) or [])
+        for i in range(n_t):
+            put(ln.interpolate((i + 0.5) / n_t, normalized=True), f"FE 送風機 {q_t:.0f}m3/h（{shop.name}→{d.room.name}）" + ("・防火ダンパー付" if fd else ""))
+        R.warnings.append(f"[{d.room.name}] 外からの給気ファンではなく、{shop.name}の空気を送風機 {n_t} 台（各 {q_t:.0f} m3/h）で送り、壁の有圧換気扇 "
+                          f"{d.exhaust_m3h:.0f} m3/h で出します（TRIAL標準。名古屋秋葉・上熊本の換気設備図）。" + ("防火区画を通るので防火ダンパー付きとします。" if fd else ""))
     # ---- 売場の給気口
     fans = [(v["x"], v["y"], v["m3h"]) for d in designs if d.room.use == "shop" for v in getattr(d, "vent_units", None) or [] if v.get("wall")]
-    if fans:
+    if supply_fans:
+        _supply_fans(R, plan, designs, supply_fans)
+    elif fans:
         q_toilet = sum(d.exhaust_m3h for d in designs if d.room.use == "toilet" and "客用" in (d.room.name or ""))
         Q = sum(f[2] for f in fans) + q_toilet + q_pass
         n = max(1, math.ceil(Q / owner_std.SHOP_OA_M3H))
@@ -165,6 +212,16 @@ def place(R, plan, designs):
                                   "（名古屋秋葉の設備図の給気は 16,860 m3/h で、令20条の2 の1人毎時20m3 に見合う量）。")
             if len(sel) < n:
                 R.warnings.append(f"売場の給気口は {n} か所要りますが、排気口・屋外機から離して置ける所が {len(sel)} か所しかありません。給気ファンの併用を検討してください。")
+    # ---- カゴ付SUS排水桝 DT-1（魚の身・ごみを受ける）: 鮮魚・寿司・生ごみ庫の床排水（伊勢崎・郡山八山田・宮田の設備図で共通）
+    n = 0
+    for r in plan.rooms:
+        if any(k in (r.name or "") for k in owner_std.DT_ROOMS) and r.use not in owner_std.SP_SKIP_USES:
+            for f in r.fixtures:
+                if f.kind == "sump":
+                    put(Point(f.x, f.y), "DT-1 カゴ付SUS排水桝")
+                    n += 1
+    if n:
+        R.warnings.append(f"鮮魚・寿司・生ごみ庫の床排水 {n} か所は、カゴ付SUS排水桝 DT-1 としました（TRIAL標準。伊勢崎・郡山八山田・宮田）。")
     # ---- 作業室の天井内換気
     k = 0
     for d in designs:

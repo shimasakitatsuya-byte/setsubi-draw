@@ -6,7 +6,7 @@ import re
 from dataclasses import dataclass, field
 
 from shapely.geometry import Point
-from shapely.ops import unary_union
+from shapely.ops import nearest_points, unary_union
 
 from .model import Plan, Room, Terminal
 from . import rules
@@ -14,13 +14,13 @@ from . import rules
 
 @dataclass
 class Options:
-    building: str = "fireproof"       # 耐火建築物: fireproof / fireproof_hs / other
+    building: str = "fireproof"       # 耐火建築物: fireproof / other
     sprinkler: bool = True            # スプリンクラー設置対象か（消防法施行令12条の判定は設計者）
     vent_n3: bool = False             # 法28条3項の特殊建築物＝劇場・集会場等（令20条の2 N≦3）
     shop_n: float = rules.SHOP_N_DEFAULT      # 物販の売場の1人あたり面積 [m2/人]
     shop_window_vent: bool = False    # 売場に換気上有効な開口（床面積の1/20以上）がある
     sushi_hood_m3h: float = 0.0       # 寿司作業室のフード排気（図面にある店だけ）
-    sp_radius: float = 0.0            # ヘッドの有効散水半径 [m] の指定（0=building の区分の値）
+    sp_radius: float = 0.0            # 1のヘッドまでの水平距離 [m]（rules.sp_distance。0=標準型の値）
     kitchen_kw: float = 20.0          # 厨房の火気使用器具 燃料消費量 [kW]
     hood_coef: int = rules.FIRE_ROOM_COEF
     ceiling_h: float = 2.7            # 天井高 [m]
@@ -45,10 +45,9 @@ class Options:
 
     @classmethod
     def from_conditions(cls, c, judg):
-        b = "fireproof_hs" if (c.structure == "fireproof" and c.hs_sprinkler) else \
-            "fireproof" if c.structure == "fireproof" else "other"
+        b = "fireproof" if c.structure == "fireproof" else "other"
         return cls(building=b, sprinkler=judg["SP"].required, vent_n3=c.vent_n3,
-                   shop_n=c.shop_area_per_person, shop_window_vent=c.shop_window_vent, sushi_hood_m3h=c.sushi_hood_m3h, sp_radius=c.sp_radius,
+                   shop_n=c.shop_area_per_person, shop_window_vent=c.shop_window_vent, sushi_hood_m3h=c.sushi_hood_m3h, sp_radius=rules.sp_distance(c.structure, c.hs_sprinkler, c.sp_radius),
                    kitchen_kw=c.kitchen_kw, hood_coef=c.hood_coef, ceiling_h=c.ceiling_h,
                    shop_ceiling_h=getattr(c, "shop_ceiling_h", 0.0),
                    hot_water=judg["HW"].required and getattr(c, "hot_water", "auto") != "local", hydrant=judg["FH"].required, smoke=judg["SE"].required,
@@ -93,6 +92,7 @@ class RoomDesign:
     shop_fans: int = 0                # 売場の壁付給気ファンの台数（ダクトなし）
     shop_fan_m3h: float = 0.0
     pass_m3h: float = 0.0             # 売場・通路からのパスで補う風量（TRIAL標準）
+    transfer: tuple | None = None     # 売場から送風機で送る (台数, 1台の風量)（倉庫。TRIAL標準）
     smoke_m3min: float = 0.0
     warnings: list = field(default_factory=list)
 
@@ -144,6 +144,18 @@ def _fill_sp(room, r_mm, pts):
         g = max(rest.geoms, key=lambda g: g.area) if hasattr(rest, "geoms") else rest
         c = g.representative_point()
         pts.append((c.x, c.y))
+    # 壁際に残る細い帯も、0.3m2 以上なら警戒する（ヘッドは壁から 0.5m 離す。上熊本 倉庫の外壁際）
+    inner = room.poly.buffer(-500)
+    for _ in range(20):
+        rest = room.poly.difference(unary_union([Point(p).buffer(r_mm, 32) for p in pts]))
+        g = max(getattr(rest, "geoms", [rest]), key=lambda g: g.area)
+        if g.area < 3e5 or inner.is_empty:
+            break
+        c = g.centroid
+        q = c if inner.contains(c) else nearest_points(inner, c)[0]
+        if any(math.dist((q.x, q.y), p) < 500 for p in pts):
+            break
+        pts.append((q.x, q.y))
     return pts
 
 
@@ -229,7 +241,7 @@ def _sp_rect(room: Room, r_mm: float, pitch: float):
 def _snap_inside(room, pts, margin=300.0):
     """格子の外周で室の外（斜めの外壁の外など）に出たヘッドを、室内の壁から margin の位置へ寄せる
     （宮田 試行1: 斜めの外壁の外 0.2m にヘッドが出て、配管がつながらなかった）。"""
-    from shapely.ops import nearest_points
+
     inner = room.poly.buffer(-margin)
     if inner.is_empty:
         return pts
@@ -290,6 +302,7 @@ def design_rooms(plan: Plan, opt: Options):
     designs: list[RoomDesign] = []
     terms: dict[str, list[Terminal]] = {k: [] for k in rules.SYSTEMS}
     h = opt.ceiling_h
+    rooms_use = {r.name: r.use for r in plan.rooms}
     for room in plan.rooms:
         d = RoomDesign(room)
         A = room.area_m2
@@ -397,6 +410,13 @@ def design_rooms(plan: Plan, opt: Options):
                 d.exhaust_basis = (f"寿司作業室のフード排気 {hood:.0f} m3/h（建物条件 sushi_hood_m3h）"
                                    f"＋室の換気 → {d.exhaust_m3h:.0f} m3/h")
                 trial_sa = math.ceil(hood * owner_std.SOZAI_MAKEUP_RATIO / 10) * 10
+            elif u == "storage" and A >= 100 and any(v.get("wall") and rooms_use.get(v["room"]) == "shop" for v in opt.vent_units):
+                n_t = max(1, round(A / owner_std.STORE_TRANSFER_AREA))
+                d.exhaust_m3h = owner_std.STORE_TRANSFER_EA
+                d.transfer = (n_t, owner_std.STORE_TRANSFER_M3H)
+                trial_sa = 0
+                d.exhaust_basis = (f"TRIAL標準: 売場から送風機 {n_t}台 × {owner_std.STORE_TRANSFER_M3H} m3/h で送り、壁の有圧換気扇で "
+                                   f"{owner_std.STORE_TRANSFER_EA} m3/h を出す（名古屋秋葉・上熊本。残りは作業室・便所の排気へ回る）")
             elif u == "storage" and A >= 100:
                 n_fs = max(1, math.ceil(A / owner_std.STORE_FS_AREA))
                 d.exhaust_m3h = 0
@@ -468,11 +488,11 @@ def design_rooms(plan: Plan, opt: Options):
         if vu and opt.ventilation:
             q = sum(v["m3h"] for v in vu)
             d.exhaust_m3h = q
-            d.exhaust_basis = "平面図に記載の機種: " + "・".join(f"{v['label']} {v['m3h']:.0f} m3/h" for v in vu)
+            d.exhaust_basis = ("設計側で足した換気扇（仮定）: " if all(v.get("assumed") for v in vu) else "平面図に記載の機種: ") + "・".join(f"{v['label']} {v['m3h']:.0f} m3/h" for v in vu)
             d.vent_units = vu
             if u == "shop":
                 d.warnings = [w for w in d.warnings if not w.startswith("売場に")]
-                d.warnings.append(f"売場は平面図の記載どおり壁付の有圧換気扇 {len(vu)} 台（計 {q:.0f} m3/h）で排気します"
+                d.warnings.append(("売場の給気と釣り合わせるため、壁付の" if all(v.get("assumed") for v in vu) else "売場は平面図の記載どおり壁付の") + f"有圧換気扇 {len(vu)} 台（計 {q:.0f} m3/h）で排気します"
                                   f"（この室の必要換気量 {d.vent_req_m3h:.0f} m3/h: {d.vent_basis}）。"
                                   + ("" if opt.owner == owner_std.TRIAL else "給気の取入口は図面に記載がないため作図していません。排気と同じ量の給気口・給気ファンが要ります。"))
             elif sa and u == "workroom" and "惣菜" in (room.name or ""):
@@ -492,7 +512,7 @@ def design_rooms(plan: Plan, opt: Options):
             d.warnings.append(f"喫煙室は出入口で室内へ向かう気流 0.2m/s 以上が要ります。開口を {rules.SMOKING_DOOR_M2:.1f}m2（幅0.8×高さ2.0m、仮定）とすると "
                               f"{need:.0f} m3/h で、排気 {d.exhaust_m3h:.0f} m3/h は" + ("足りません（開口を "
                               f"{d.exhaust_m3h / 3600 / rules.SMOKING_DOOR_V:.1f}m2 以下に絞るか、風量を上げる）。" if d.exhaust_m3h < need else "足ります。"))
-        if opt.owner == owner_std.TRIAL and not vt and opt.ventilation and u in ("workroom", "office", "rest") and "喫煙" not in (room.name or ""):
+        if opt.owner == owner_std.TRIAL and not vt and opt.ventilation and u in ("workroom", "office", "rest", "meeting") and "喫煙" not in (room.name or ""):
             # 惣菜のフード分だけ給気ファンで入れ、残りは売場・通路からのパスで補う（室は負圧）
             hood_sa = sa if "惣菜" in (room.name or "") or trial_sa is not None else 0
             d.pass_m3h = max(0.0, d.exhaust_m3h - hood_sa)
@@ -533,6 +553,10 @@ def design_rooms(plan: Plan, opt: Options):
             unit = next(c for c in rules.INDOOR_UNIT_KW if c >= kw / n - 1e-6) if kw / n <= rules.INDOOR_UNIT_KW[-1] else rules.INDOOR_UNIT_KW[-1]
             if is_store:
                 unit = rules.SHOP_PAC_KW
+            t_kw = owner_std.ac_kw(room.name, A) if opt.owner == owner_std.TRIAL and not is_store else None
+            if t_kw:
+                n, unit = 1, t_kw
+                d.warnings.append(f"空調の能力 {t_kw:g}kW は、TRIALの過去の機器表の能力÷面積から決めた目安です（負荷計算ではありません）。")
             au = [a for a in opt.ac_units if a["room"] == room.name]
             if opt.ac_units and not au:
                 d.warnings = [w for w in d.warnings if not w.startswith("売場の空調は空冷パッケージ")]
@@ -577,6 +601,8 @@ def design_rooms(plan: Plan, opt: Options):
         # 器具が物理的に置けない小さな区画（壁の欠けで切れた断片。1.1m2 の「女子トイレ」等）には推定で器具を置かない
         need_est = (u in ("pantry", "workroom", "kitchen") and not room.fixtures and A >= 3.0) or \
             (u == "toilet" and A >= 1.2 and not any(f.kind in ("wc_fv", "wc_tank", "urinal") for f in room.fixtures))
+        if getattr(room, "fixtures_given", False) and not room.fixtures:
+            need_est = False          # fixture_points の "none" = 図面に器具がない室
         if need_est:
             room.fixtures = room.fixtures + [f for f in _estimate_fixtures(room)
                                              if not (f.kind == "lav" and any(g.kind == "lav" for g in room.fixtures))]
@@ -584,7 +610,7 @@ def design_rooms(plan: Plan, opt: Options):
                 d.warnings.append("衛生器具が図面から読めないため、室の大きさから推定しました（" +
                                   "・".join(sorted({rules.FIXTURES[f.kind][0] for f in room.fixtures})) +
                                   f" 計{len(room.fixtures)}台）。器具配置を確認してください。")
-        if opt.store_rules and not room.fixtures:
+        if opt.store_rules and not room.fixtures and not getattr(room, "fixtures_given", False):
             # 物販店舗のバックヤード（ドリームホープ館 機械-09・12）: 休憩室は流し（流し台は建築工事、水栓・排水は本工事）、
             # 生ごみ庫はステンレスのバスケット桝 DT（床排水）と散水用の水栓。どちらも北側（バックヤード）の屋外桝へ出る
             from .model import FixtureInsert
