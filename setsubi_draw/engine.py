@@ -967,7 +967,7 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
         R.warnings.append("施主標準: 指定なし（一般の物販店舗として設計）。TRIALの店舗なら建物条件に owner_standard=\"trial\" を入れてください。")
     _given_items(R, cond)
     if owner_std.is_trial(cond) and opt.ventilation:
-        store_air.place(R, plan, designs, getattr(cond, "supply_fans", None), opt.small, mode == modes.PRACTICE)
+        store_air.place(R, plan, designs, getattr(cond, "supply_fans", None), opt.small, mode == modes.PRACTICE, getattr(cond, "shop_inlet_avoid", None))
     if owner_std.is_trial(cond) and getattr(cond, "cold_region", False):
         _cold_heaters(R, plan)
     _place_extinguishers(R, plan, cond)
@@ -1212,7 +1212,9 @@ def _add_kitchen(R, plan, ksh, terms, opt):
     if _tg:
         from shapely.ops import unary_union as _uu2
         _zone = _uu2(_tg)
-    if ksh.get("transform"):
+    if ksh.get("points"):
+        tf = (0, 0.0, 0.0, 1.0)          # 接続点を平面図の座標で指定した図は、位置合わせをしない（下で差し替える）
+    elif ksh.get("transform"):
         # 位置合わせの指定 [回転(90°単位), dx, dy]: 厨房図の向き・縮尺が平面図と違い自動で合わない図面用
         # （GR大野城: マルゼン図は平面図に対し90°回転。平面図に貼り込まれた厨房機器の線と端点の40%が一致する値）
         _r, _dx, _dy = ksh["transform"][:3]
@@ -1227,7 +1229,7 @@ def _add_kitchen(R, plan, ksh, terms, opt):
     len0 = {k: len(v) for k, v in terms.items()}
     # 位置合わせの検証: 接続点の大半が指定の室（＋1.5m）に入らなければ、合わせ違いとして使わない
     tgt = [r.poly.buffer(1500) for r in plan.rooms if labels and any(r.name.startswith(x) for x in labels)]
-    if tgt and ks.connections:
+    if tgt and ks.connections and not ksh.get("points"):
         inside = sum(any(g.contains(Point(*align.apply((c.x * k, -c.y * k), tf))) for g in tgt)
                      for c in ks.connections)
         if inside < 0.6 * len(ks.connections):

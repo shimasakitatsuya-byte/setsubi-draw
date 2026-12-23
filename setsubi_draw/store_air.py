@@ -216,7 +216,7 @@ def trim_shop_exhaust(plan, designs, warnings, small=False):
                     "花巻・今宿も2台）。風量は給気口の合計と釣り合う量です。")
 
 
-def place(R, plan, designs, supply_fans=None, small=False, practice=False):
+def place(R, plan, designs, supply_fans=None, small=False, practice=False, inlet_avoid=None):
     """パス・売場の給気口・天井内換気・エアー搬送ファンを R に加える。"""
     put = lambda p, s: R.sources.setdefault((round(p.x), round(p.y)), []).append(s)
     ext = plan.outline.exterior
@@ -344,8 +344,10 @@ def place(R, plan, designs, supply_fans=None, small=False, practice=False):
         avoid = [rt.source for k in ("EA", "V") for rt in R.routes.get(k, [])] + [f[:2] for f in fans] + hot
         units = [k for k, v in R.sources.items() if "屋外機" in v]
         shops = [d.room for d in designs if d.room.use == "shop"]
+        shut = inlet_avoid or []
         ok = lambda p: (any(r.poly.distance(p) < 600 for r in shops) and all(math.dist((p.x, p.y), a) >= rules.AIR_INTAKE_CLEAR for a in avoid)
-                        and all(math.dist((p.x, p.y), a) >= rules.OUTDOOR_UNIT_CLEAR for a in units))
+                        and all(math.dist((p.x, p.y), a) >= rules.OUTDOOR_UNIT_CLEAR for a in units)
+                        and not any(min(b[0], b[2]) <= p.x <= max(b[0], b[2]) and min(b[1], b[3]) <= p.y <= max(b[1], b[3]) for b in shut))
         best = None                       # 1つの外壁の面で、排気扇から離れて取れる所が最も長い面
         cs = list(plan.outline.simplify(300).exterior.coords)
         for a, b in zip(cs[:-1], cs[1:]):
