@@ -513,7 +513,14 @@ from setsubi_draw import selfcheck as sc14_, rules as ru14_, symbols as sy14_
 from setsubi_draw.model import Route as Rt14_
 assert sc14_._case_run(Rt14_("D", (0, 0), [], [((0, 0), (0, 30000), "D 冷ケース"), ((0, 30000), (40000, 30000), "D 冷ケース"), ((0, 30000), (-5000, 30000), "D 冷ケース")])) == 70000
 assert {"SA", "RA"} <= set(ru14_.SYSTEMS) and {"SA", "RA"} <= set(sy14_.LINE_STYLE) and {"SA", "RA"} <= set(ru14_.MATERIALS)
-
+# 意匠図に描かれたヘッド（桂川土居 A-10）: 落としどころ版は描かれた所だけ、法令順守版は描かれていない室と届かない所に足す
+rs14_ = [Room(id=0, poly=box(0, 0, 9000, 3000), name="休憩室", use="rest"), Room(id=1, poly=box(9000, 0, 12000, 3000), name="事務室", use="office")]
+for law_ in (True, False):
+    ds14_, tm14_ = design.design_rooms(Ns_(rooms=rs14_), design.Options(owner="trial", law=law_, sp_radius=2.8, sp_points=[(1500, 1500), (-400, 1500)],
+                                                                        ventilation=False, air_conditioning=False))
+    xy14_ = {(round(t_.x), round(t_.y)) for t_ in tm14_["SP"]}
+    assert {(1500, 1500), (-400, 1500)} <= xy14_ and all(t_.radius == 2800 for t_ in tm14_["SP"]), xy14_
+    assert (ds14_[0].sp_heads > 2 and ds14_[1].sp_heads >= 1) if law_ else [d_.sp_heads for d_ in ds14_] == [2, 0], (law_, [d_.sp_heads for d_ in ds14_])
 # 天理嘉幡の答え合わせ: 温暖地の大きい店の換気・空調の値（答えの機器表と同じになるか）
 assert [mo_.warm_shop_air(a_) for a_ in (4261.2, 4208.8, 5992.8, 1487.0)] == [2850, 2810, None, None]
 assert [os_.ac_kw(n_, a_, warm=True) for n_, a_ in (("精肉作業室", 51.45), ("惣菜作業室", 56.38), ("事務室", 34.8), ("事務室", 24.7), ("鮮魚作業室", 50.95), ("精肉作業室", 66.4), ("テナント事務室", 7.8))] \
@@ -536,6 +543,9 @@ assert len(f13_) == 6 and sum(abs(x_ - 56000) < 5 for x_, _ in f13_) == 4 and su
 assert len(pl13_.warm_inlets) == 5 and min(math.dist(a_, b_) for a_ in pl13_.warm_inlets for b_ in f13_) >= 3000
 st13_ = sa12_.store_inlet_list(pl13_, [Ns_(room=rm13_[3], exhaust_m3h=10040), Ns_(room=rm13_[0], exhaust_m3h=17100)], c13_)
 assert [q_ for *_, q_ in st13_] == [4070] * 4 and all(abs(y_ - 30000) < 5 and math.dist((x_, y_), (-43000, 33000)) >= 3000 for x_, y_, _ in st13_), st13_
+#   倉庫の給気口は、建物条件で避ける範囲（冷凍機の置場など。桂川土居）にも置かない
+sv13_ = sa12_._store_spots(pl13_, dataclasses.replace(c13_, shop_inlet_avoid=[[-45000, 29500, -32000, 36000]]))
+assert len(sv13_) == 4 and all(x_ > -32000 and abs(y_ - 30000) < 5 for x_, y_ in sv13_), sv13_
 #   給気口の並びの下に屋外機があっても、別の壁へ移さずに知らせる（答えも地上の屋外機の上に並ぶ）
 ds13_ = [Ns_(room=r_, exhaust_m3h=0, vent_req_m3h=0, warnings=[], exhaust_basis="", vent_units=[]) for r_ in rm13_]
 ds13_[1].vent_units = [v_ for v_ in op13_.vent_units]

@@ -44,6 +44,7 @@ class Options:
     vent_units: list = field(default_factory=list)   # 図面の換気扇（建物条件 vent_units）
     ac_units: list = field(default_factory=list)     # 図面の空調機（建物条件 ac_units）
     aux_points: list = field(default_factory=list)   # 図面の補助散水栓
+    sp_points: list = field(default_factory=list)    # 図面のスプリンクラーのヘッド（建物条件 sp_points）
     store_inlets: bool = False        # 作業室・惣菜の外気を倉庫の給気口から取る（建物条件 store_inlets）
     store_transfer: bool = True       # 倉庫（100m2以上）の換気扇・送風機を置く（TRIAL標準。おいらせの答えにはない）
     law: bool = False                 # 法令順守版（建物条件 drawing_mode。modes.py）
@@ -66,6 +67,7 @@ class Options:
                    kitchen_fuel=(getattr(c, "kitchen_fuel", "gas") or "gas").lower(),
                    vent_units=list(getattr(c, "vent_units", None) or []), ac_units=list(getattr(c, "ac_units", None) or []), ac_assumed=bool(getattr(c, "ac_units_note", "")),
                    aux_points=list(getattr(c, "aux_points", None) or []),
+                   sp_points=[tuple(p[:2]) for p in getattr(c, "sp_points", None) or []],
                    law=getattr(c, "drawing_mode", "") == "law",
                    warm=owner_std.is_warm_large(c),
                    small=owner_std.is_trial(c) and owner_std.is_small(c.total_area),
@@ -324,6 +326,7 @@ def design_rooms(plan: Plan, opt: Options):
     terms: dict[str, list[Terminal]] = {k: [] for k in rules.SYSTEMS}
     h = opt.ceiling_h
     rooms_use = {r.name: r.use for r in plan.rooms}
+    sp_drawn = _assign_sp(plan, opt.sp_points)
     for room in plan.rooms:
         d = RoomDesign(room)
         A = room.area_m2
@@ -768,7 +771,16 @@ def design_rooms(plan: Plan, opt: Options):
                 sp_inc = True
         if sp_exc and opt.sprinkler:
             d.warnings.append("SPヘッドを設けない（消防法施行規則13条3項: 機械室その他これらに類する室）。補助散水栓で包含。")
-        if opt.sprinkler and not sp_exc and (sp_inc or cold_sp or (u not in rules.SP_EXEMPT_USES and unk_ok and in_scope)):
+        drawn = sp_drawn.get(room.id, [])
+        if opt.sprinkler and drawn:
+            r = (opt.sp_radius or rules.SP_RADIUS[opt.building]) * 1000
+            d.sp_heads = len(drawn)
+            d.warnings.append(f"スプリンクラーのヘッドは、意匠図に描かれた位置に置きました（{len(drawn)}個。建物条件 sp_points）。")
+            for (x, y) in drawn:
+                terms["SP"].append(Terminal("SP", x, y, room.id, 1, "SPヘッド", radius=r))
+        elif opt.sprinkler and opt.sp_points and not opt.law:
+            d.warnings.append("意匠図にスプリンクラーのヘッドが描かれていない室なので、設けません（補助散水栓で包含。建物条件 sp_points）。")
+        elif opt.sprinkler and not sp_exc and (sp_inc or cold_sp or (u not in rules.SP_EXEMPT_USES and unk_ok and in_scope)):
             if cold_sp and opt.cold_region:
                 d.warnings.append("寒冷地のためプレファブ冷蔵・冷凍庫にもSPヘッドを設けます（庫内は凍結するので乾式・予作動式"
                                   "または不凍液充填の配管とする。所轄消防と協議）。")
@@ -822,7 +834,7 @@ def design_rooms(plan: Plan, opt: Options):
     if opt.hydrant:
         terms["FH"] = _place_hydrants(plan, rules.FH_RADIUS[opt.hydrant_type] * 1000)
     if opt.sprinkler and opt.law:
-        _fill_sp_gaps(plan, designs, terms)
+        _fill_sp_gaps(plan, designs, terms, drawn=bool(opt.sp_points))
     # ---- 補助散水栓（規則13条の6第4項）: SPヘッドを設けない部分をSP配管から包含
     if opt.sprinkler and opt.sp_aux:
         covered = {t.room_id for t in terms["SP"]}
@@ -882,8 +894,19 @@ def _estimate_fixtures(room):
                           "推定") for i, k in enumerate(kinds)]
 
 
-def _fill_sp_gaps(plan, designs, terms):
-    """法令順守版: 柱の通り芯に合わせた並べ方で散水が届かない所（0.3m2以上。selfcheck と同じ基準）に、ヘッドを足す。"""
+def _assign_sp(plan, points):
+    """意匠図に描かれたヘッドを室ごとに分ける {室の id: [(x, y)]}。室の外（ポーチの庇の下など）の物は、いちばん近い室に付ける。"""
+    out = {}
+    for x, y in points:
+        p = Point(x, y)
+        room = min(plan.rooms, key=lambda r: r.poly.distance(p), default=None)
+        if room is not None:
+            out.setdefault(room.id, []).append((x, y))
+    return out
+
+
+def _fill_sp_gaps(plan, designs, terms, drawn=False):
+    """法令順守版: 意匠図のヘッドや柱の通り芯に合わせた並べ方で散水が届かない所（0.3m2以上。selfcheck と同じ基準）に、ヘッドを足す。"""
     heads = [t for t in terms["SP"] if t.label != "補助散水栓"]
     if not heads:
         return
@@ -910,7 +933,7 @@ def _fill_sp_gaps(plan, designs, terms):
             cover, gap, n = cover.union(c), gap.difference(c), n + 1
         if n:
             d.sp_heads += n
-            d.warnings.append(f"法令順守版: 柱の通り芯に合わせた並べ方では散水が届かない所があるため、ヘッドを {n} 個足しました（消防法施行令12条2項2号・施行規則13条の2の水平距離）。")
+            d.warnings.append(f"法令順守版: {'意匠図のヘッド' if drawn else '柱の通り芯に合わせた並べ方'}では散水が届かない所があるため、ヘッドを {n} 個足しました（消防法施行令12条2項2号・施行規則13条の2の水平距離）。")
 
 
 def _place_hydrants(plan: Plan, r_mm: float, area=None, fixed=()):

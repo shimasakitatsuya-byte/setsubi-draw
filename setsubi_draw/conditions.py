@@ -155,6 +155,10 @@ class BuildingConditions:
     detail_views: list = field(default_factory=list)   # 拡大図の範囲 [{name, box:[x0,y0,x1,y1], floor?}]。系統ごとにPNGを追加で描く
     store_transfer: bool | None = None  # TRIAL の倉庫（100m2以上）に送風機・換気扇を置く。False=倉庫の専用の換気を設けない。None=自動（寒冷地で売場に排気扇がある店は設けない。おいらせ・花巻）
     elec_points: list = field(default_factory=list)   # 屋外のキュービクル・発電機のそばの消火器の位置 [[x, y, 名前]]（花巻 機械-10）
+    # 意匠図に描かれたスプリンクラーのヘッドの位置 [[x, y], ...]（平面図座標 mm）。円の半径は sp_plan_radius に入れる。
+    #   描かれた位置は設備図と合った（富田林 A-10 は425個、機械図は426個）ので、柱割りの計算より優先する。
+    #   落としどころ版は描かれた所だけ、法令順守版は描かれていない室と届かない所に足す（桂川土居 A-10 は412個）
+    sp_points: list = field(default_factory=list)
     aux_points: list = field(default_factory=list)   # 図面の補助散水栓の位置 [[x, y]]。先に置き、足りない範囲だけ追加する
     drain_start_depth: float = 0.0     # 屋外排水の起点の管底深さ [m]（設計GLから。基礎梁の下を通す・構内の地盤が設計GLより低い等。0=標準）
     drain_start_note: str = ""         # その理由
@@ -182,7 +186,7 @@ class BuildingConditions:
     roof_condensers: list = field(default_factory=list)
     # 給気の取入口の位置 {室名: [x, y]}（図面に描かれている店）。なければ室に近い側面の外壁
     oa_inlets: dict = field(default_factory=dict)
-    # 売場の給気口を付けない範囲 [[x0, y0, x1, y1], ...]（平面図座標 mm）: 正面のポーチ・看板の壁・ガラス面など（立面図で確かめる）
+    # 売場と倉庫（自動のとき）の給気口を付けない範囲 [[x0, y0, x1, y1], ...]（平面図座標 mm）: 正面のポーチ・看板の壁・ガラス面・冷凍機の置場など（立面図で確かめる）
     shop_inlet_avoid: list = field(default_factory=list)
     # 意匠図の配置図・立面図に印がある、売場の給気口の位置 [[x, y], ...] と、作業室の天井内の有圧換気扇の位置 [[x, y], ...]（平面図座標 mm）。
     #   指定があれば過去の店の並びの代わりにこの位置を使う。給気口の数が計算の数と違うときは警告して自動の位置に戻す（関片倉 A-10 配置図）
