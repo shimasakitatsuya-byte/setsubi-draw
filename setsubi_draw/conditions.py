@@ -117,6 +117,7 @@ class BuildingConditions:
     # 平面詳細図・機器表など（JWW）: 「ＧＴ」「グリストラップ」の記載があれば GT を図面どおり室内型にする
     detail_plans: list = field(default_factory=list)
     gt_indoor: bool = False            # GTを作業室ごとの室内型にする（平面詳細図に室内の「ＧＴ」の記載がある等。草津矢橋 A-11,12）
+    gt_outdoor: bool = False           # GTを屋外1台にまとめる（図面で屋外と分かったとき。大田・吉岡・利府）。TRIAL・寒冷地・改修の室内の標準や gt_indoor より優先
     kitchen_fuel: str = "gas"          # 厨房の熱源 gas / electric（電気厨房は令20条の3の火気使用室に当たらない。グロッサリア館 機械-08「ガスの使用はない」）
     # A/B/C工事区分表を出す（テナント出店）。施主の一括発注（市の改修等）は False＝全て本工事。
     # None（未指定）: TRIAL標準の新築は施主（TRIAL）自らの発注なので、TRIAL の関連工事区分表の「本工事／別途」で書く（宮田 A-02〜04）。それ以外は A/B/C
