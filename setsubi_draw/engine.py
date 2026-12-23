@@ -228,11 +228,13 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
             plan.site["assumed"], plan.site["sewer_assumed"] = cond.site_assumed, True
             if owner_std.is_trial(cond) and (cond.site_points or {}).get("meter"):
                 finish_notes.append("量水器の位置は仮定です。" + owner_std.METER_HINT)
+            if owner_std.is_trial(cond) and (cond.site_points or {}).get("sewer") and not getattr(cond, "septic", False):
+                finish_notes.append("公共桝の位置は仮定です。" + owner_std.SEWER_HINT)
         for k, v in sp_.items():
             if k != "meter_via":                 # 引込み管の経路の点の列は位置ではない
                 plan.site[k] = tuple(v)
         finish_notes.append("放流先・引込み位置を建物条件の指定で設定: " + "・".join(
-            {"sewer": "浄化槽" if getattr(cond, "septic", False) else "公設汚水桝", "meter": "量水器", "rain": "雨水の放流先", "main": "給水本管", "meter_via": "給水引込みの経路"}.get(k, k) for k in sp_))
+            {"sewer": "浄化槽" if getattr(cond, "septic", False) else "公設汚水桝", "meter": "量水器", "rain": "雨水の放流先", "main": "給水本管", "meter_via": "給水引込みの経路", "sewer_via": "公共桝までの汚水管の経路"}.get(k, k) for k in sp_))
     plan.sewer_offset, plan.rain_offset = getattr(cond, "sewer_offset", 0), getattr(cond, "rain_offset", 0)
     plan.shop_ceiling_h = getattr(cond, "shop_ceiling_h", 0)
     plan.septic = bool(getattr(cond, "septic", False))
@@ -249,7 +251,7 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
     opt = design.Options.from_conditions(cond, judg)
     ac_diff = []
     if owner_std.is_trial(cond) and opt.ac_units:
-        opt.ac_units, ac_diff = owner_std.standard_ac(opt.ac_units, {r.name: r.area_m2 for r in plan.rooms}, opt.small)
+        opt.ac_units, ac_diff = owner_std.standard_ac(opt.ac_units, {r.name: r.area_m2 for r in plan.rooms}, opt.small, opt.warm)
     plan.sp_layout = getattr(cond, "sp_layout", "") or rules.SP_LAYOUT
     plan.sp_layout_explicit = bool(getattr(cond, "sp_layout", ""))   # 明示指定なら売場もその並べ方（北見は柱割り）
     for r in plan.rooms:
@@ -257,17 +259,23 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
         if hs:
             r.hood_spec = hs
     hood_note = _detail_hoods(cond, plan, opt) if owner_std.is_trial(cond) else []
+    if cond.grid_lines:
+        plan.grid_lines = (sorted(cond.grid_lines["x"]), sorted(cond.grid_lines["y"]))
+    mode = modes.check(cond)
+    air_notes = store_air.warm_layout(plan, cond, opt, mode) if owner_std.is_trial(cond) else []
     designs, terms = design.design_rooms(plan, opt)
     R = Result(plan, designs, floor, judg)
-    mode = R.mode = modes.check(cond)
+    R.mode = mode
+    R.warnings += air_notes
+    store_in = plan.store_inlets = store_air.store_inlet_list(plan, designs, cond)
     if ac_diff:
         R.warnings.append("空調の能力は、意匠図の型番ではなく TRIAL の過去の機器表の値（能力÷面積）にしました: "
                           + "・".join(f"{n} {a:g}→{b:g}kW" for n, a, b in ac_diff)
                           + "（苫小牧錦岡では、意匠図の型番より設備図の能力が小さく、過去の店の値と合った）。型番のままにするときは design_model を外してください。")
     if mode == modes.LAW and owner_std.is_trial(cond) and opt.ventilation and not getattr(cond, "supply_fans", None):
-        store_air.fill_shop_exhaust(plan, designs, terms, opt, R.warnings, sum(p[2] for p in cond.store_inlets))
+        store_air.fill_shop_exhaust(plan, designs, terms, opt, R.warnings, sum(p[2] for p in store_in))
     if mode == modes.PRACTICE and owner_std.is_trial(cond):
-        store_air.trim_shop_exhaust(plan, designs, R.warnings, opt.small, opt.cold_region, sum(p[2] for p in cond.store_inlets))
+        store_air.trim_shop_exhaust(plan, designs, R.warnings, opt.small, opt.cold_region, sum(p[2] for p in store_in))
     R.warnings += hood_note
     R.warnings += finish_notes
     for ksh in cond.kitchen_sheets:
@@ -480,7 +488,10 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
             R.local_instant = [(nm, v) for nm in eh_all for k, v in owner_std.EH_INSTANT.items() if k in nm]
         R.warnings.append("給湯は局所式（各室に電気温水器・瞬間湯沸器）とし、中央式の給湯配管は作図していません。"
                           "対象室: " + "・".join(hot_rooms))
-        if owner_std.is_trial(cond) and not opt.small:
+        drawn = {k_["room"] for k_ in cond.kitchen_sheets for p_ in k_.get("points") or [] if len(p_) > 4 and owner_std.EH_DRAWN in str(p_[4])}
+        if owner_std.is_trial(cond) and not opt.small and drawn:
+            hot_rooms = [nm for nm in hot_rooms if nm in drawn or "作業室" not in nm]
+        elif owner_std.is_trial(cond) and not opt.small:
             hot_rooms = [nm for nm in hot_rooms for _ in range(next((n for k, n in owner_std.EH_COUNT.items() if k in nm), 1))]
         R.local_heaters = hot_rooms     # 材料拾い表に電気温水器を各室1台で計上（台数・容量は平面詳細図・厨房機器表で確認）
     ev = [r for r in plan.rooms if r.use in ("eave", "void")]
@@ -556,7 +567,7 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
         if notes:
             R.warnings.append("油脂を含む排水はグリース阻集器（床埋込型）を経由させました: " + "・".join(notes) +
                               "。阻集器は最終の排水器具から3m以内とし、容量は SHASE-S217 により器具・使用状況から選定"
-                              "。")
+                              "。" + (owner_std.GT_NOTE if owner_std.is_trial(cond) else ""))
         return out
 
     tank_room = next((r for r in plan.rooms if "受水槽" in (r.name or "")), None)
@@ -979,7 +990,7 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
     _given_items(R, cond)
     if owner_std.is_trial(cond) and opt.ventilation:
         store_air.place(R, plan, designs, getattr(cond, "supply_fans", None), opt.small, mode == modes.PRACTICE, getattr(cond, "shop_inlet_avoid", None),
-                        getattr(cond, "store_inlets", None))
+                        store_in, opt.warm, cond)
     if owner_std.is_trial(cond) and getattr(cond, "cold_region", False):
         _cold_heaters(R, plan)
     _place_extinguishers(R, plan, cond)
@@ -1081,7 +1092,9 @@ def _gt_outdoor(cond, plan, food_ids, R) -> bool:
     if getattr(cond, "cold_region", False) or (getattr(cond, "renovation", False) and not getattr(cond, "raised_floor", False)):
         return False
     if owner_std.is_trial(cond):
-        if food_ids:
+        if food_ids and getattr(cond, "gt_points", None):
+            R.warnings.append(f"GT は建物条件で指定した {len(cond.gt_points)} か所（gt_points）に、作業室ごとの室内型で置きました。")
+        elif food_ids:
             R.warnings.append("GT は図面に記載がないため、TRIAL の標準で作業室ごとの室内型としました（2026-12-23 決定）。"
                               "図面で屋外の1台と分かったら、建物条件に gt_outdoor=true を入れてください。")
         return owner_std.GT_MODE == "outdoor"
@@ -1125,7 +1138,7 @@ def _split_kitchen_sheet(ksh):
     ドリームホープ館 機械-25〜28: 惣菜・寿司・鮮魚は1つの図、産直は別の図 → 1回の位置合わせでは産直が合わなかった。"""
     path = ksh.get("path", "")
     labels = [x for x in ksh.get("room", "").split(",") if x]
-    if len(labels) < 2 or not (path.lower().endswith(".jww") or open(path, "rb").read(8) == b"JwwData."):
+    if not path or len(labels) < 2 or not (path.lower().endswith(".jww") or open(path, "rb").read(8) == b"JwwData."):
         return [ksh]
     from . import kitchen_jww
     cen = kitchen_jww.room_centers(path, labels)
@@ -1151,9 +1164,13 @@ def _add_kitchen(R, plan, ksh, terms, opt):
     import pymupdf
     from . import kitchen_reader as kr, align
     from .model import Terminal
-    path = ksh["path"]
+    path = ksh.get("path", "")
     part = []
-    if path.lower().endswith(".jww") or open(path, "rb").read(8) == b"JwwData.":
+    if ksh.get("points") and not path:
+        # 厨房図がまだ届いていない店: 平面図に描かれた給排水の印から拾った接続点だけで描く（天理嘉幡 A-10・A-11,12）
+        from types import SimpleNamespace
+        path, ks, k, page = "（未着。平面図の印から）", SimpleNamespace(connections=[]), 1.0, 0
+    elif path.lower().endswith(".jww") or open(path, "rb").read(8) == b"JwwData.":
         # JWW の厨房図: 文字がそのまま読めるので注記と引出線から接続点を取る（kitchen_jww）
         from . import kitchen_jww
         ks, segs, _box = kitchen_jww.read(path, near=ksh.get("_near"))
@@ -1369,8 +1386,20 @@ def _by_room(plan, ts, dmax):
             by[j] = by[j] + by.pop(i)
     out = []
     for g in by.values():
-        out += _cluster(g, dmax * 2)
+        out += [q for c in _cluster(g, dmax * 2) for q in _split_long(c, rules.PERIM_SPAN * 1000)]
     return out + _cluster(wet, dmax)
+
+
+def _split_long(ts, span):
+    """器具の並びが span [mm] より長い群を、まん中に近い広いすき間で分ける（分けた群は、それぞれ最寄りの外壁へ出す）。"""
+    k = max("xy", key=lambda a: max(getattr(t, a) for t in ts) - min(getattr(t, a) for t in ts))
+    v = sorted(ts, key=lambda t: getattr(t, k))
+    p = [getattr(t, k) for t in v]
+    if p[-1] - p[0] <= span:
+        return [ts]
+    mid = (p[0] + p[-1]) / 2
+    i = max(range(1, len(p)), key=lambda i: p[i] - p[i - 1] - 0.25 * abs((p[i] + p[i - 1]) / 2 - mid))
+    return _split_long(v[:i], span) + _split_long(v[i:], span)
 
 
 def _detail_hoods(cond, plan, opt):
@@ -1757,7 +1786,8 @@ def _place_extinguishers(R, plan, cond):
     rooms = [r for r in plan.rooms if r.use not in ("outdoor", "eave", "void")]
     if not rooms:
         return
-    out = _extinguisher_points(rooms, rules.EXT_WALK_PLAN * 1000)
+    walk = rules.EXT_WALK_PLAN_WARM if owner_std.is_warm_large(cond) and modes.check(cond) != modes.LAW else rules.EXT_WALK_PLAN
+    out = _extinguisher_points(rooms, walk * 1000)
     if not out:
         return
     for x, y in out:
@@ -1772,7 +1802,7 @@ def _place_extinguishers(R, plan, cond):
     if n_e:
         R.warnings.append(f"屋外の設備（" + "・".join(dict.fromkeys(p[2] if len(p) > 2 else "電気設備" for p in cond.elec_points)) + f"）のそばに消火器 {n_e} 本を置きました（花巻・今宿の消火器の図にならう。要否と種類は所轄に確認）。")
     R.warnings.append(f"消火器（ABC10型）{len(out) - n_e} 本を、床の各部分から歩行距離20m以下（消防法施行規則6条6項）となるよう"
-                      f"配置しました。図の上で縦横に歩く距離を {rules.EXT_WALK_PLAN:g}m 以内とし、残りの {rules.EXT_WALK - rules.EXT_WALK_PLAN:g}m を棚・壁の回り込みの余裕に見ています"
+                      f"配置しました。図の上で縦横に歩く距離を {walk:g}m 以内とし、残りの {rules.EXT_WALK - walk:g}m を棚・壁の回り込みの余裕に見ています"
                       "（扉の位置は計算に入れていないので、回り込みが長い室は実際の動線で確かめて追加）。")
 
 
