@@ -170,6 +170,8 @@ class BuildingConditions:
     roof_condensers: list = field(default_factory=list)
     # 給気の取入口の位置 {室名: [x, y]}（図面に描かれている店）。なければ室に近い側面の外壁
     oa_inlets: dict = field(default_factory=dict)
+    # 売場の給気口を付けない範囲 [[x0, y0, x1, y1], ...]（平面図座標 mm）: 正面のポーチ・看板の壁・ガラス面など（立面図で確かめる）
+    shop_inlet_avoid: list = field(default_factory=list)
     # 関連工事区分表が TRIAL の標準と違う項目 [[区分, 項目名のパターン, 理由]]。上から順に当てる（今宿 A-02〜04: 空調は本工事、屋外排水は別途）
     kubun: list = field(default_factory=list)
     ac_units_note: str = ""            # ac_units の位置と能力が図面の記載でないときの根拠

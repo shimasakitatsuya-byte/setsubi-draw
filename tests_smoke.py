@@ -1,5 +1,5 @@
 """スモークテスト: python tests_smoke.py"""
-import os, sys, subprocess, tempfile
+import dataclasses, os, sys, subprocess, tempfile
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from setsubi_draw import engine, output, requirements
 from setsubi_draw.conditions import BuildingConditions, FloorInfo
@@ -278,6 +278,12 @@ r7_ = engine.run_building(c7_).floors[0]
 assert c7_.frost_depth == c7_.water_depth == 1.2 and [(n, t_) for n, t_, _, _ in r7_.pit_table] == [(1, 2), (2, "sewer")]
 assert any(abs(rt.source[0] - 82000) < 300 and abs(rt.source[1] - 5000) < 1 for rt in r7_.routes["EA"])
 assert all(-1 <= t_.x <= 60000 for rt in r7_.routes["OA"] for t_ in rt.terminals if t_.label == "給気口")
+# 富田林: 給気口を正面のポーチ・看板の壁に付けない（建物条件 shop_inlet_avoid）
+in7_ = lambda r_: [rt.source for rt in r_.routes["OA"] for t_ in rt.terminals if t_.label == "給気口"]
+x7_, y7_ = zip(*in7_(r7_))
+av7_ = [min(x7_) - 100, min(y7_) - 100, max(x7_) + 100, max(y7_) + 100]
+i7_ = in7_(engine.run_building(dataclasses.replace(c7_, shop_inlet_avoid=[av7_])).floors[0])
+assert len(i7_) == len(x7_) and not any(av7_[0] <= x_ <= av7_[2] and av7_[1] <= y_ <= av7_[3] for x_, y_ in i7_), i7_
 # 花巻の答えで決めた値（おいらせの機器表とも同じ）: 客用便所・居室の換気、換気扇のない室、排水桝、流水検知装置のまとめ方
 assert (os_.ach_m3h("客用トイレ(女)", 17.1, 2.4)[0], os_.ach_m3h("客用トイレ(男)", 17.0, 2.4)[0]) == (650, 650)
 assert [os_.rate_m3h(n_, a_)[0] for n_, a_ in (("休憩室", 54.2), ("休憩室", 53.9), ("事務室", 37.0), ("事務室", 35.5), ("テナント事務室", 7.6))] == [220, 220, 190, 190, 70]
