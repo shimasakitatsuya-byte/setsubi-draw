@@ -191,4 +191,17 @@ assert c5_["給気と排気の釣り合い"] == "○" and c5_["売場の外気�
 from setsubi_draw import owner_std as os_
 assert os_.gt_liter("精肉作業室") == 65 and os_.gt_liter("寿司作業室＋鮮魚作業室") == 80 and os_.gt_liter("惣菜作業室") == 100
 assert os_.ac_kw("精肉作業室", 66.4) == 14.0 and os_.ac_kw("鮮魚作業室", 47.1) == 12.5 and os_.ac_kw("寿司作業室", 23.6) == 5.6
+# ヘッドの水平距離（施行令12条2項2号イ・施行規則13条の2第3項）: 標準型は表の値、高感度型は X・r
+from setsubi_draw import rules as ru_
+assert [ru_.sp_distance(*a_) for a_ in (("fireproof", False), ("other", False), ("fireproof", True), ("other", True), ("fireproof", True, 2.8), ("other", True, 2.8))] \
+    == [2.3, 2.1, 2.6, 2.34, 2.8, 2.52]
+# 法規の確認表: 高感度型の個数、桝の間隔（下水道法施行令8条8号）、消防用水・無窓階のしきい値
+from types import SimpleNamespace as NS_
+from setsubi_draw import laws as la_
+assert [ru_.sp_simultaneous("4", r_) for r_ in (0, 2.6, 2.8)] == [15, 12, 11] and ru_.sp_simultaneous("15", 2.6) == 8
+_net = lambda segs_, pits_: NS_(routes={"D": [NS_(terminals=[], segments=segs_)]}, sources={p_: ["屋外桝"] for p_ in pits_})
+assert la_.drain_spacing(_net([((0, 0), (30000, 0), "D 150A 1/100")], [(0, 0), (30000, 0)])) == [(30.0, 18.0)]
+assert la_.drain_spacing(_net([((0, 0), (30000, 0), "D 150A 1/100")], [(0, 0), (15000, 0), (30000, 0)])) == []
+l5_ = {a_: d_ for a_, _, _, d_ in la_.run(c5r_, BuildingConditions(**dict(k4_, site_area=25000, window_check=[4200, 139])))}
+assert l5_["消防法施行規則 5条の5"] == "×" and l5_["消防法施行令 27条"] == "対象外" and all(a_.split(" ")[0].split("・")[0] in la_.LAWS for a_ in l5_)
 print("OK")

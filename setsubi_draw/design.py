@@ -14,13 +14,13 @@ from . import rules
 
 @dataclass
 class Options:
-    building: str = "fireproof"       # 耐火建築物: fireproof / fireproof_hs / other
+    building: str = "fireproof"       # 耐火建築物: fireproof / other
     sprinkler: bool = True            # スプリンクラー設置対象か（消防法施行令12条の判定は設計者）
     vent_n3: bool = False             # 法28条3項の特殊建築物＝劇場・集会場等（令20条の2 N≦3）
     shop_n: float = rules.SHOP_N_DEFAULT      # 物販の売場の1人あたり面積 [m2/人]
     shop_window_vent: bool = False    # 売場に換気上有効な開口（床面積の1/20以上）がある
     sushi_hood_m3h: float = 0.0       # 寿司作業室のフード排気（図面にある店だけ）
-    sp_radius: float = 0.0            # ヘッドの有効散水半径 [m] の指定（0=building の区分の値）
+    sp_radius: float = 0.0            # 1のヘッドまでの水平距離 [m]（rules.sp_distance。0=標準型の値）
     kitchen_kw: float = 20.0          # 厨房の火気使用器具 燃料消費量 [kW]
     hood_coef: int = rules.FIRE_ROOM_COEF
     ceiling_h: float = 2.7            # 天井高 [m]
@@ -45,10 +45,9 @@ class Options:
 
     @classmethod
     def from_conditions(cls, c, judg):
-        b = "fireproof_hs" if (c.structure == "fireproof" and c.hs_sprinkler) else \
-            "fireproof" if c.structure == "fireproof" else "other"
+        b = "fireproof" if c.structure == "fireproof" else "other"
         return cls(building=b, sprinkler=judg["SP"].required, vent_n3=c.vent_n3,
-                   shop_n=c.shop_area_per_person, shop_window_vent=c.shop_window_vent, sushi_hood_m3h=c.sushi_hood_m3h, sp_radius=c.sp_radius,
+                   shop_n=c.shop_area_per_person, shop_window_vent=c.shop_window_vent, sushi_hood_m3h=c.sushi_hood_m3h, sp_radius=rules.sp_distance(c.structure, c.hs_sprinkler, c.sp_radius),
                    kitchen_kw=c.kitchen_kw, hood_coef=c.hood_coef, ceiling_h=c.ceiling_h,
                    shop_ceiling_h=getattr(c, "shop_ceiling_h", 0.0),
                    hot_water=judg["HW"].required and getattr(c, "hot_water", "auto") != "local", hydrant=judg["FH"].required, smoke=judg["SE"].required,

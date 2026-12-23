@@ -475,8 +475,7 @@ def _hygiene_lines(res: Result, cond) -> list:
 
 
 def report_lines(res: Result, cond) -> list:
-    sp_r = cond.sp_radius or rules.SP_RADIUS["fireproof_hs" if cond.hs_sprinkler and cond.structure == "fireproof" else
-                           "fireproof" if cond.structure == "fireproof" else "other"]
+    sp_r = rules.sp_distance(cond.structure, cond.hs_sprinkler, cond.sp_radius)
     fl = res.floor
     L = [f"## {fl.name}（平面図: `{res.plan.source_path}`）", "",
          "### 1. 必要設備の自動判定", "", "| 設備 | 判定 | 根拠 |", "|---|---|---|"]
@@ -508,13 +507,17 @@ def report_lines(res: Result, cond) -> list:
     L += [""]
     if any(d.sp_heads for d in res.designs):
         L += ["### 5. スプリンクラー（消防法施行規則13条の2）", "",
-              f"水平距離 r = {sp_r:g} m の円で天井全域を包含（正方形配置 間隔 r√2）", "", "| 室名 | ヘッド数 |", "|---|---|"]
+              f"水平距離 R = {sp_r:g} m の円で天井全域を包含（正方形配置 間隔 R√2）", "",
+              "根拠: 消防法17条1項 → 施行令12条2項2号イ → 施行規則13条の2第3項。" +
+              (f"高感度型ヘッドは R = X・r（X = {rules.SP_X['fireproof' if cond.structure == 'fireproof' else 'other']:g}、r = {cond.sp_radius or rules.SP_HS_RADIUS:g} m"
+               + ("、機器表の有効散水半径）。" if cond.sp_radius else "、機器表に記載がないので高感度型の下限）。") if cond.hs_sprinkler or cond.sp_radius >= rules.SP_HS_RADIUS else
+               "標準型ヘッドは、耐火建築物 2.3m・それ以外 2.1m。"), "", "| 室名 | ヘッド数 |", "|---|---|"]
         L += [f"| {d.room.name} | {d.sp_heads} |" for d in res.designs if d.sp_heads]
         L += ["", f"合計 {sum(d.sp_heads for d in res.designs)} 個", ""]
         # 水源・ポンプ（規則13条の6第1項・第2項, 規則14条1項11号）: 同時開放個数 × 1.6m3、× 90 L/min ★
         hs = bool(getattr(cond, "hs_sprinkler", False))
         big = str(getattr(cond, "fire_use", "")).startswith("4")
-        nh = (12 if hs else 15) if big else (8 if hs else 10)
+        nh = rules.sp_simultaneous(cond.fire_use, (cond.sp_radius or rules.SP_HS_RADIUS) if hs else 0, cond.floors_above)
         L += [f"- 水源: 同時開放 {nh} 個（{'(4)項' if big else '一般'}・{'高感度型' if hs else '標準型'}、規則13条の6第1項）"
               f" × 1.6 m³ = {nh * 1.6:.1f} m³ 以上",
               f"- 加圧送水装置: {nh} 個 × 90 L/min = {nh * 90} L/min 以上（規則14条1項11号）。"
@@ -541,6 +544,8 @@ def report_lines(res: Result, cond) -> list:
     L += ["", "### 10. 確認事項・警告", ""] + [f"- {w}" for w in res.warnings] + [""]
     from . import selfcheck
     L += selfcheck.table(res)
+    from . import laws
+    L += laws.table(res)
     return L
 
 

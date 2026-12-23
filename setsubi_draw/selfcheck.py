@@ -51,9 +51,12 @@ def run(R, cond):
     for nm, n, n0, src in getattr(cond, "count_check", None) or []:
         add("図面の食い違い", nm, f"この図 {n} / {src} {n0}", OK if n == n0 else NG)
     from . import owner_std
-    if owner_std.is_trial(cond) and R.routes.get("SP") and getattr(cond, "hs_sprinkler", False) and not getattr(cond, "sp_radius", 0):
-        add("図面の食い違い", "スプリンクラーの散水半径", "2.6m で並べた。TRIAL は 2.6m の店（草津矢橋・名古屋秋葉）と 2.8m の店（宮若宮田・上熊本）があり、"
-            "売場のヘッドの数が約3割違う。消火の機器表と平面図の円の半径を両方見て決める（上熊本は機器表 2.6m・平面図 2.8m で食い違う）", ASK)
+    # 平面図の円は設計の意図にすぎず、法の上限は機器表のヘッドの有効散水半径で決まる（上熊本: 機器表 2.6・平面図の円 2.8）
+    pr = getattr(cond, "sp_plan_radius", 0)
+    if R.routes.get("SP") and pr:
+        lim = rules.sp_distance(cond.structure, cond.hs_sprinkler, cond.sp_radius)
+        add("法規", "スプリンクラーの平面図の円の半径（施行規則13条の2第3項）", f"設計図の円 {pr:g}m / 機器表のヘッドで許される水平距離 {lim:g}m",
+            OK if pr <= lim + 1e-6 else NG)
     # ---- 空気
     if R.routes.get("OA") or R.routes.get("EA"):
         oa, ea, hot = _air_balance(R)

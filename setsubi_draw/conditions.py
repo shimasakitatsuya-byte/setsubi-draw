@@ -80,7 +80,13 @@ class BuildingConditions:
     height_m: float = 0.0                # 建物高さ [m]
     structure: str = "fireproof"         # fireproof(耐火) / quasi(準耐火) / other
     interior_finish: bool = True         # 内装を難燃材料以上で仕上げ（令11条2項の倍読み）
+    site_area: float = 0.0               # 敷地面積 [m2]（法規の確認表。消防用水・開発許可）
+    zoning: str = ""                     # 用途地域・地区（例 "準工業地域・法22条区域"）
+    gas_supply: str = ""                 # none（使わない）/ city（都市ガス）/ lpg
+    fire_zone_areas: dict = field(default_factory=dict)    # 防火区画ごとの面積 [m2]（面積表の値）
+    window_check: list = field(default_factory=list)       # 無窓階の算定 [床面積 m2, 有効な開口部 m2]
     hs_sprinkler: bool = False           # 高感度型ヘッド（r=2.6m）
+    sp_plan_radius: float = 0.0          # 設計図（消火平面図）に描かれた散水の円の半径 [m]。機器表の値と比べる点検に使う
     sp_radius: float = 0.0               # 消火設備の機器表のヘッドの有効散水半径 [m]（宮若宮田: 超高感度1種 2.8）。0=上の区分の値
     ceiling_h: float = 2.7               # 天井高 [m]
     shop_area_per_person: float = 5.0    # 物販の売場の1人あたり面積 [m2/人]（省エネ計算のスーパーの売場 5。法の上限 10、換気計算の目安 3）
