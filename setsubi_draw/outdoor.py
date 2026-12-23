@@ -270,6 +270,7 @@ def drain(R, plan, outlets, grease=None, label="汚水・雑排水", sewer_depth
     # ---- 深さの照合: 起点の管底 + 勾配×延長 が公設桝の管底より深くなる出口は、ポンプで圧送する
     # 起点の管底: 標準 0.6m。寒冷地は管の上端が凍結深度より深くなるよう 凍結深度＋0.15m（100A管＋余裕）
     start = max(rules.PIT_START_DEPTH, (frost_depth or 0) + 0.15, start_depth or 0)
+    R.sewer_profile = (start, S)       # 自動の点検で、屋外の管の途中の深さを出すのに使う
     if start_depth and start_note:
         notes.append(f"屋外排水の起点の管底は設計GL-{start:.2f}m としました（{start_note}）。")
     # 浄化槽（大型の合併浄化槽）は原水ポンプ槽を内蔵するので、流入の深さで建物側の汚水ポンプを決めない

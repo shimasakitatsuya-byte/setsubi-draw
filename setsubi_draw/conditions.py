@@ -167,6 +167,9 @@ class BuildingConditions:
     # 外壁から屋外の汚水管・雨水桝までの離れ [m]。0=標準（rules.PERIM_OFFSET・RAIN_OFFSET）。敷地境界が近い店で狭める（今宿 1通側は約1.0〜1.9m）
     sewer_offset: float = 0.0
     rain_offset: float = 0.0
+    # 設計GLより低い荷受場・トラックヤード [{"name": "荷受場", "box": [x0, y0, x1, y1], "gl": -0.85}]（平面図座標 mm、gl は床の高さ m）。
+    #   屋外の汚水管がその床下を通るとき、管底の深さが足りるかを点検する（下関長府 A-09 GL-850）
+    low_yards: list = field(default_factory=list)
     site_assumed: str = ""             # site_points の位置が仮定のときの根拠（図には「仮」と書く）
     # 図面の指定のグリース阻集器の容量 [L]（関連工事区分表・特記。今宿 A-02 は 50L）。0=TRIALの実績の表
     gt_liter: float = 0.0
@@ -241,6 +244,9 @@ class BuildingConditions:
     spec_pages: list = field(default_factory=list)
 
     def __post_init__(self):
+        for y in self.low_yards:
+            if len(y.get("box") or []) != 4 or not -5 < y.get("gl", 0) < 0:
+                raise ValueError('low_yards は {"name": "荷受場", "box": [x0, y0, x1, y1], "gl": -0.85} の形で、gl は設計GLからの高さをメートル（下が負）で入れてください')
         if not 0 <= self.drain_under_beam < 5 or not 0 <= self.drain_under_beam_gap < 2:
             raise ValueError("drain_under_beam（基礎梁の下端の深さ）と drain_under_beam_gap はメートルで入れてください（例: 下端 GL-350 は 0.35）")
         if self.grid_lines and any(len(self.grid_lines.get(k) or []) < 3 for k in "xy"):

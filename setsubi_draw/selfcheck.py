@@ -8,8 +8,9 @@
 from __future__ import annotations
 
 import math
+import re
 
-from shapely.geometry import LineString, Point
+from shapely.geometry import LineString, Point, box
 from shapely.ops import unary_union
 
 from . import rules
@@ -58,6 +59,52 @@ def _case_run(rt):
                 dist[q] = dist[p] + d
                 todo.append(q)
     return max(dist.values())
+
+
+def _low_yard_sewers(R, yards):
+    """設計GLより低い荷受場の床下を通る、屋外の汚水管の深さ。[(名前, いちばん浅い管底 m, 必要な管底 m, その点から最終桝までの延長 m)]"""
+    prof = getattr(R, "sewer_profile", None)
+    if not prof or not yards:
+        return []
+    start, S = prof
+    segs = [s for rt in R.routes.get("D", []) if any(n.startswith("最終桝") for n in R.sources.get((round(rt.source[0]), round(rt.source[1])), []))
+            for s in rt.segments if "圧送" not in s[2] and "接続" not in s[2]]
+    if not segs:
+        return []
+    key = lambda p: (round(p[0]), round(p[1]))
+    root = next(key(rt.source) for rt in R.routes["D"] if any(n.startswith("最終桝") for n in R.sources.get(key(rt.source), [])))
+    adj = {}
+    for a, b, lab in segs:
+        adj.setdefault(key(a), []).append((key(b), lab))
+        adj.setdefault(key(b), []).append((key(a), lab))
+    # 最終桝から上流へたどり、下流側の点・上流側の点・最終桝までの延長を並べる
+    order, seen, todo = [], {root}, [(root, 0.0)]
+    while todo:
+        p, d = todo.pop()
+        for q, lab in adj.get(p, []):
+            if q not in seen:
+                seen.add(q)
+                L = math.dist(p, q)
+                order.append((p, q, d, L, lab))
+                todo.append((q, d + L))
+    up = {}                                # 点 → そこより上流のいちばん長い管の延長 [mm]
+    for p, q, d, L, lab in reversed(order):
+        up[p] = max(up.get(p, 0.0), up.get(q, 0.0) + L)
+    out = []
+    for y in yards:
+        area = box(*y["box"])
+        hit = []
+        for p, q, d, L, lab in order:
+            x = LineString([q, p]).intersection(area)
+            if x.is_empty or x.length < 100:
+                continue
+            s = min(math.dist(q, c) for c in x.coords)       # 上流側の端から、荷受場に入る点まで（ここがいちばん浅い）
+            size = int(re.search(r"(\d+)A", lab).group(1)) / 1000
+            hit.append((start + S * (up.get(q, 0.0) + s) / 1000, -y["gl"] + rules.YARD_COVER + size, (d + L - s) / 1000))
+        if hit:
+            v, need, rest = min(hit, key=lambda h: h[0] - h[1])
+            out.append((y.get("name", "荷受場"), v, need, rest))
+    return out
 
 
 def run(R, cond):
@@ -166,6 +213,11 @@ def run(R, cond):
                 f"孔の管底から床スラブの下まで使える高さ 約{rise:.2f}m（1階の床を設計GL+{CASE_FL}m と見て）。1/100 で入る長さは約{rise * 100:.0f}mまで。"
                 + (f"超える系統: 孔まで {'・'.join(f'{m}m' for m in over)}。梁の下を通す、孔を深くする・近くに足す（構造設計者の承認が要る）などが要る" if over else f"最も長い系統 {far[0]}m"),
                 ASK if over else OK)
+    # ---- 設計GLより低い荷受場の床下を通る汚水管（下関長府: 荷受場 GL-0.85m に対し、管底が約 GL-1.0m で床のすぐ下になった）
+    for nm, v, need, rest in _low_yard_sewers(R, getattr(cond, "low_yards", None)):
+        ok = v >= need - 0.005
+        add("自然法則", f"{nm}の床下を通る汚水管の深さ", f"管底 GL-{v:.2f}m / 必要 GL-{need:.2f}m 以下（床から管の上端まで {rules.YARD_COVER:g}m とする場合）"
+            + ("" if ok else f"。この枝を下げると、最終桝の管底は GL-{need + R.sewer_profile[1] * rest:.2f}m 以下になる"), OK if ok else NG)
     # ---- 図面の桝リストの管底（建物条件 sewer_pits の inv）から出した勾配
     pi = {p["no"]: p for p in getattr(cond, "sewer_pits", None) or []}
     bad, n_seg = [], 0

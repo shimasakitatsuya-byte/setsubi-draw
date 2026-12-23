@@ -365,6 +365,24 @@ assert sum("エアー搬送" in n for _, n in nm9_) == 3 and any("屋根の冷�
 assert any("屋根の冷凍機" in t.label for rt in r9_.routes["CW"] for t in rt.terminals)
 assert [d_ for _, b_, c_, d_ in r9_.checks if b_.startswith("図面の桝リスト") and "桝1→2 逆勾配" in c_] == ["×"]
 assert r9_.pit_table[0][3] < r9_.pit_table[1][3]
+# 下関長府: 荷受場（GL-0.85m）の床下を通る汚水管の深さの点検と、隣の掃除用具庫に掃除流しが描かれた店の客用トイレ
+from setsubi_draw import selfcheck as sc_
+sg12_ = [((0, 0), (0, 30000), "D 150A 1/100"), ((0, 30000), (40000, 30000), "D 150A 1/100"), ((40000, 30000), (40000, 0), "D 150A 1/100"), ((40000, 0), (45000, 0), "D 150A 接続")]
+R12_ = lambda st_: NS_(sewer_profile=(st_, 0.01), routes={"D": [NS_(source=(40000, 0), segments=sg12_)]}, sources={(40000, 0): ["最終桝（汚水）"]})
+yd12_ = [{"name": "荷受場", "box": [10000, 25000, 20000, 35000], "gl": -0.85}]
+(n12_, v12_, q12_, d12_), = sc_._low_yard_sewers(R12_(0.5), yd12_)
+assert (n12_, round(v12_, 3), round(q12_, 3), round(d12_, 3)) == ("荷受場", 0.9, 1.55, 60.0), (v12_, q12_, d12_)
+assert not sc_._low_yard_sewers(R12_(0.5), [dict(yd12_[0], box=[10000, 0, 20000, 10000])]) and not sc_._low_yard_sewers(R12_(0.5), [])
+try:
+    BuildingConditions(low_yards=[{"box": [0, 0, 1, 1], "gl": -850}])
+    raise AssertionError("low_yards の単位の誤りを見逃した")
+except ValueError:
+    pass
+rp12_ = [dict(q_, name={"青果冷蔵庫": "客用トイレ(男)", "風除室": "掃除用具庫"}.get(q_["name"], q_["name"])) for q_ in F9_.room_polys]
+for mp_, want_ in (([[25000, 43000, "mop"]], ["掃除用具庫"]), ([], ["客用トイレ(男)"])):
+    f12_ = dataclasses.replace(F9_, room_polys=rp12_, fixture_points=[[8000, 43000, "sump"], [16000, 43000, "urinal"]] + mp_)
+    r12_ = engine.run_building(BuildingConditions(**{**k9_, "floors": [f12_], "sewer_pits": []})).floors[0]
+    assert [q_.name for q_ in r12_.plan.rooms if q_.name != "店舗" and any(x_.kind == "mop" for x_ in q_.fixtures)] == want_, mp_
 # 図面の種類（drawing_mode）: 法令順守版は足りない所を足し、落としどころ版は図面のまま残して印を付ける。空ならこれまでどおり
 from setsubi_draw import modes as mo_
 assert [mo_.shop_inlets(a_, u_) for a_, u_ in ((4184.6, 2810), (5992.8, 3010), (3775.5, 3200), (3633.3, 3200), (1487.0, 2250), (4245.2, 3200))] == [(6, 2810), (8, 3010), (5, 3200), (5, 3200), (3, 2250), (5, 3550)]      # 過去の店の答えの数
