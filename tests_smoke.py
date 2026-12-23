@@ -206,7 +206,7 @@ assert sum(n.startswith("FE 送風機") for v in c5r_.sources.values() for n in 
 assert c5_["給気と排気の釣り合い"] == "○" and c5_["売場の外気（1人毎時30m³の指標）"] == "○"
 # 上熊本の答えで決めた値: 作業室の空調の能力とグリース阻集器の容量
 from setsubi_draw import owner_std as os_
-assert os_.gt_liter("精肉作業室") == 65 and os_.gt_liter("寿司作業室＋鮮魚作業室") == 84 and os_.gt_liter("惣菜作業室") == 104
+assert os_.gt_liter("精肉作業室") == 65 and os_.gt_liter("寿司作業室＋鮮魚作業室") == 80 and os_.gt_liter("惣菜作業室") == 100
 assert os_.ac_kw("精肉作業室", 66.4) == 14.0 and os_.ac_kw("鮮魚作業室", 47.1) == 12.5 and os_.ac_kw("寿司作業室", 23.6) == 4.0 and os_.ac_kw("生ごみ庫", 18.4) == 5.6
 # ヘッドの水平距離（施行令12条2項2号イ・施行規則13条の2第3項）: 標準型は表の値、高感度型は X・r
 from setsubi_draw import rules as ru_
@@ -309,7 +309,7 @@ assert chk8_(r8_) == ["○"] and chk8_(engine.run_building(BuildingConditions(**
 nm8_ = [n for v in r8_.sources.values() for n in v]
 col8_ = [t for rt in r8_.routes["D"] for t in rt.terminals if "冷蔵庫" in (t.label or "")]
 assert len(col8_) == 2 and any({"GT出口", "冷蔵庫の排水立上り"} <= {t.label for t in rt.terminals} for rt in r8_.routes["D"]), [(rt.source, [t.label for t in rt.terminals]) for rt in r8_.routes["D"]]
-assert any("GT" in n and "84L" in n for n in nm8_) and any("公設汚水桝" in n and "仮" in n for n in nm8_) and "量水器（位置は仮）" in nm8_ and r8_.ac_package_main
+assert any("GT" in n and "80L" in n for n in nm8_) and any("公設汚水桝" in n and "仮" in n for n in nm8_) and "量水器（位置は仮）" in nm8_ and r8_.ac_package_main
 # GT の置き方: TRIAL は指定がなければ室内（2026-12-23 決定）、TRIAL 以外は屋外1台、図面の指定（gt_outdoor・gt_indoor）が標準より優先
 def _gt_o(**kw):
     return engine._gt_outdoor(BuildingConditions(**kw), NS(texts=[], other_texts=[], rooms=[]), {0}, NS(warnings=[]))
@@ -463,4 +463,71 @@ from setsubi_draw.outdoor import _inside_site
 class _P: site_boundary = [(0, 0), (10000, 0), (10000, 10000), (0, 10000)]
 assert _inside_site(_P, (9000, 9000), (10800, 10800))[0] <= 9700
 assert _inside_site(_P, (5000, 5000), (6000, 6000)) == (6000, 6000)
+# 天理嘉幡: 汚水管は隣地をよける点（sewer_via）を通って公共桝へ、厨房図が未着の店は接続点だけで描く、作図に使わない方の平面図の「製氷機」は数えない
+R12_ = Ns_(routes={}, sources={}, warnings=[])
+pl12_ = Ns_(outline=bx_(0, 0, 50000, 30000), rooms=[], texts=[], other_texts=[], site={"sewer": (-60000, -20000), "sewer_via": ((-5000, 15000), (-5000, -20000))})
+od_.drain(R12_, pl12_, [((0, 15000), 20)], pit_gap=13.0)
+con12_ = [(a_, b_) for rt in R12_.routes["D"] for a_, b_, l_ in rt.segments if "接続" in l_]
+assert con12_[0][0][1] == con12_[0][1][1] == 15000 and con12_[-1][1] == (-60000, -20000) and any(b_ == (-5000, -20000) for _, b_ in con12_), con12_
+assert max(math.dist(a_, b_) for a_, b_ in con12_) <= 13000 and all(a_[0] == b_[0] or a_[1] == b_[1] for a_, b_ in con12_)
+ro12_ = next(r_ for r_ in r7_.plan.rooms if r_.use == "workroom")
+p12_ = ro12_.poly.representative_point()
+r12_ = engine.run_building(dataclasses.replace(c7_, kitchen_sheets=[{"room": ro12_.name, "points": [["CW", 15, p12_.x, p12_.y, "シンク"], ["D", 50, p12_.x, p12_.y - 200, "シンク"]]}])).floors[0]
+assert [k_["n"] for k_ in r12_.kitchens] == [{"CW": 1, "HW": 0, "D": 1}], r12_.kitchens
+# 意匠図に売場の換気扇の印がない店: 台数は減らさず、計算書に「図面の記載どおり」と書かない
+from setsubi_draw import store_air as sa12_
+for um_, say_ in ((True, "仮定した"), (False, "印のとおり")):
+    d12_ = Ns_(room=Ns_(use="shop", name="店舗(2)", area_m2=4261), exhaust_m3h=14400, exhaust_basis="", warnings=[],
+               vent_units=[{"room": "店舗(2)", "x": 0, "y": i_ * 5000, "m3h": 2400, "wall": True, "design_model": True, **({"unmarked": True} if um_ else {})} for i_ in range(6)])
+    w12_ = []
+    sa12_.trim_shop_exhaust(pl12_, [d12_], w12_)
+    assert len(d12_.vent_units) == 6 and say_ in w12_[0] and ("仮定" in d12_.exhaust_basis) == um_, (w12_, d12_.exhaust_basis)
+# 長い通路の床排水は1か所に集めず、20m以内ごとに分けて出す
+sp12_ = engine._split_long([Ns_(x=0, y=y_) for y_ in (-22300, -20200, -14600, -9000, -7500, -3400, 1600, 6000, 10800, 15800, 17700, 23750)], 20000)
+assert len(sp12_) >= 3 and sum(map(len, sp12_)) == 12 and all(max(t_.y for t_ in g_) - min(t_.y for t_ in g_) <= 20000 for g_ in sp12_), [[t_.y for t_ in g_] for g_ in sp12_]
+# 喫煙室: 法令順守版は、出入口の気流 0.2m/s に足りる風量まで増やす
+for law_, q12_ in ((True, 1160), (False, 800)):
+    ds12_, tm12_ = design.design_rooms(Ns_(rooms=[Room(id=0, poly=box(0, 0, 2000, 2000), name="喫煙室", use="rest")]),
+                                       design.Options(sprinkler=False, owner="trial", law=law_, vent_units=[{"room": "喫煙室", "x": 0, "y": 0, "m3h": 800, "label": "F"}]))
+    assert round(ds12_[0].exhaust_m3h) == q12_ == round(sum(t_.load for t_ in tm12_["EA"])), (law_, ds12_[0].exhaust_m3h)
+# 天理嘉幡の答え合わせ: 温暖地の大きい店の換気・空調の値（答えの機器表と同じになるか）
+assert [mo_.warm_shop_air(a_) for a_ in (4261.2, 4208.8, 5992.8, 1487.0)] == [2850, 2810, None, None]
+assert [os_.ac_kw(n_, a_, warm=True) for n_, a_ in (("精肉作業室", 51.45), ("惣菜作業室", 56.38), ("事務室", 34.8), ("事務室", 24.7), ("鮮魚作業室", 50.95), ("精肉作業室", 66.4), ("テナント事務室", 7.8))] \
+    == [12.5, 12.5, 14.0, 7.1, 12.5, 14.0, 3.6]
+assert os_.ac_kw("惣菜作業室", 56.38) == 14.0 and os_.work_ceiling_ea(True) == 2080 and os_.work_ceiling_ea(False) == 1920
+assert os_.ach_m3h("客用トイレ(女)", 17.1, 2.5, warm=True) == (430, 10)
+warm_ = BuildingConditions(fire_use="4", total_area=5598, owner_standard="trial")
+assert os_.is_warm_large(warm_) and not os_.is_warm_large(dataclasses.replace(warm_, cold_region=True)) and not os_.is_warm_large(dataclasses.replace(warm_, total_area=2000))
+# 意匠図に換気扇の印がない温暖地の大きい店: 排気扇6台・売場の給気口5か所・倉庫の給気口4か所を、過去の2店と同じ並びで置く
+rm13_ = [Room(id=0, poly=box(-18000, -21000, 11000, 30000), name="店舗(1)", use="shop"), Room(id=1, poly=box(11000, -29000, 56000, 30000), name="店舗(2)", use="shop"),
+         Room(id=2, poly=box(-3000, -29000, 11000, -21000), name="風除室", use="corridor"), Room(id=3, poly=box(-30000, -29000, -18000, 8000), name="惣菜作業室", use="workroom"),
+         Room(id=4, poly=box(-45000, 8000, -18000, 30000), name="倉庫", use="storage")]
+from shapely.ops import unary_union as uu_
+pl13_ = Ns_(rooms=rm13_, outline=uu_([r_.poly.buffer(1) for r_ in rm13_]))
+op13_ = design.Options(sprinkler=False, owner="trial", warm=True)
+c13_ = dataclasses.replace(warm_, elec_points=[[-43000, 33000, "発電機"]])
+no13_ = sa12_.warm_layout(pl13_, c13_, op13_, "practice")
+f13_ = [(v_["x"], v_["y"]) for v_ in op13_.vent_units]
+assert len(f13_) == 6 and sum(abs(x_ - 56000) < 5 for x_, _ in f13_) == 4 and sum(abs(y_ - 30000) < 5 for _, y_ in f13_) == 2 and op13_.store_inlets and no13_, f13_
+assert len(pl13_.warm_inlets) == 5 and min(math.dist(a_, b_) for a_ in pl13_.warm_inlets for b_ in f13_) >= 3000
+st13_ = sa12_.store_inlet_list(pl13_, [Ns_(room=rm13_[3], exhaust_m3h=10040), Ns_(room=rm13_[0], exhaust_m3h=17100)], c13_)
+assert [q_ for *_, q_ in st13_] == [4070] * 4 and all(abs(y_ - 30000) < 5 and math.dist((x_, y_), (-43000, 33000)) >= 3000 for x_, y_, _ in st13_), st13_
+#   給気口の並びの下に屋外機があっても、別の壁へ移さずに知らせる（答えも地上の屋外機の上に並ぶ）
+ds13_ = [Ns_(room=r_, exhaust_m3h=0, vent_req_m3h=0, warnings=[], exhaust_basis="", vent_units=[]) for r_ in rm13_]
+ds13_[1].vent_units = [v_ for v_ in op13_.vent_units]
+ds13_[1].exhaust_m3h = sum(v_["m3h"] for v_ in op13_.vent_units)
+R13_ = Ns_(routes={}, warnings=[], sources={(round(pl13_.warm_inlets[2][0]) + 900, round(pl13_.warm_inlets[2][1])): ["屋外機"]})
+sa12_.place(R13_, pl13_, ds13_, practice=True, store_inlets=st13_, warm=True, cond=c13_)
+in13_ = [rt_.source for rt_ in R13_.routes["OA"] if rt_.terminals[0].label == "給気口"]
+assert len(in13_) == 5 and all(abs(x_ - 56000) < 5 for x_, _ in in13_) and any("屋外機のすぐ上" in w_ for w_ in R13_.warnings), in13_
+#   付けないと決めた店（[]）、法令順守版、寒冷地には付けない
+for cc_, md_, wm_ in ((dataclasses.replace(c13_, store_inlets=[]), "practice", True), (c13_, "law", True), (c13_, "practice", False)):
+    oo_ = design.Options(sprinkler=False, owner="trial", warm=wm_)
+    sa12_.warm_layout(pl13_, cc_, oo_, md_)
+    assert not oo_.store_inlets and sa12_.store_inlet_list(pl13_, [], dataclasses.replace(cc_, store_inlets=[])) == [], (md_, wm_)
+try:
+    BuildingConditions(grid_lines={"x": [0, 1]})
+    raise SystemExit("grid_lines の検査が効いていない")
+except ValueError:
+    pass
 print("OK")

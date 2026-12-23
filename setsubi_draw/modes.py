@@ -49,6 +49,22 @@ SP_ZONE_MAX = 4100
 SP_HEADS_MIN = 12
 
 
+# 温暖地の大きい店の売場の換気（落としどころ版）。富田林・天理嘉幡の2店とも、次の式で機器表と10m3/h単位まで合う
+#   排気扇1台 = 1人20m3/h の量 ÷ 6台、給気口1か所 = 売場側の排気（FE-1〜4: 排気扇＋客用トイレ・便房）÷ 5か所
+#   倉庫の給気口1か所 = 残りの排気（FE-5〜17・FEK）÷ 4か所。売場がもっと広い上熊本（5,993m2・給気口8か所）には当てない
+WARM_FANS = 6
+WARM_AREA_MAX = 4500.0
+STORE_INLET_N = 4
+
+
+def warm_shop_air(area_m2):
+    """温暖地の大きい店の、売場の有圧換気扇1台の風量 [m3/h]。範囲の外は None。"""
+    import math
+    if not 3000 <= area_m2 <= WARM_AREA_MAX:
+        return None
+    return math.ceil(SHOP_OA_PER_PERSON * area_m2 / SHOP_PEOPLE_M2 / WARM_FANS / 10) * 10
+
+
 def merge_shop_fans(cond_cold, small):
     """落としどころ版で、売場の有圧換気扇を2台にまとめる店か。"""
     return bool(cond_cold or small)
