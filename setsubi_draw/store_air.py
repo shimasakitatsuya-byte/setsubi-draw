@@ -253,6 +253,13 @@ def warm_layout(plan, cond, opt, mode):
     q = modes.warm_shop_air(sum(r.area_m2 for r in shops))
     names = {r.name for r in shops}
     marked = [v for v in opt.vent_units if v.get("wall") and v["room"] in names]
+    plan.desiccant = mode == modes.PRACTICE and _has_desiccant(plan, cond, marked)
+    if plan.desiccant:
+        if cond.store_inlets:
+            out.append("デシカント空調のある店ですが、建物条件 store_inlets に倉庫の給気口があるので、そのとおりに置きます。竣工で中止になった例があります（須恵旅石）。")
+        opt.store_inlets, opt.store_transfer, plan.store_auto = bool(cond.store_inlets), False, False
+        return out + ["落としどころ版: 外気を取り入れるデシカント空調があるため、売場の給気口は1か所とし、倉庫の給気口・作業室の天井内の換気扇・売場から倉庫への送風機は置きませんでした"
+                      "（須恵旅石の竣工図。途中の図では給気口5・倉庫4・天井内3だったが、竣工で中止になった。1店だけの根拠なので、換気の機器表で確かめてください）。"]
     e = _shop_end(plan) if q else None
     if e and e[0].length >= 45000 and e[1].length >= 14000:
         end, side, corner, _ = e
@@ -272,6 +279,15 @@ def warm_layout(plan, cond, opt, mode):
     opt.store_inlets = bool(cond.store_inlets) or (cond.store_inlets is None and mode == modes.PRACTICE and bool(_store_spots(plan, cond)))
     plan.store_auto = opt.store_inlets and not cond.store_inlets
     return out
+
+
+def _has_desiccant(plan, cond, marked):
+    """外気を取り入れるデシカント空調があり、売場の換気をそれに任せている店か（売場の有圧換気扇の印が1台以下）。"""
+    given = getattr(cond, "desiccant", None)
+    if given is not None:
+        return given
+    texts = [t.text for t in list(getattr(plan, "texts", [])) + list(getattr(plan, "other_texts", []))]
+    return len(marked) == 1 and any("デシカント" in unicodedata.normalize("NFKC", t) for t in texts)
 
 
 def _store_spots(plan, cond, avoid=()):
@@ -324,6 +340,16 @@ def trim_shop_exhaust(plan, designs, warnings, small=False, cold=False, store_in
     風量は、給気口の合計と建物全体の排気が釣り合うように決める。仮定で足した換気扇（assumed）と、風量まで図面にある店は触らない。"""
     shops = [d for d in designs if d.room.use == "shop"]
     old = [v for d in shops for v in getattr(d, "vent_units", None) or [] if v.get("wall")]
+    if getattr(plan, "desiccant", False) and old and all(v.get("design_model") for v in old):
+        # 1台の風量は、台数が減ってもほかの店と同じ6台割りの値（須恵旅石: 途中の図は 3,150×6、竣工は 3,150×1）
+        q = modes.shop_fan_m3h(sum(d.room.area_m2 for d in shops))
+        for d in shops:
+            if any(v.get("wall") for v in getattr(d, "vent_units", None) or []):
+                d.vent_units = [dict(v, m3h=q) if v.get("wall") else v for v in d.vent_units]
+                d.exhaust_m3h = sum(v["m3h"] for v in d.vent_units)
+                d.exhaust_basis = "落としどころ版: 意匠図の印の台数のまま、1台の風量はほかの店と同じ式（1人毎時20m3 の量÷6）"
+        warnings.append(f"落としどころ版: 売場の有圧換気扇は意匠図の印のとおり {len(old)} 台、1台 {q:.0f} m3/h（1人毎時20m3 の量÷6）としました。残りの換気はデシカント空調が受け持つ前提です。")
+        return
     if len(old) <= modes.SHOP_FANS or not all(v.get("design_model") for v in old):
         return
     merge = modes.merge_shop_fans(cold, small)
@@ -449,7 +475,8 @@ def place(R, plan, designs, supply_fans=None, small=False, practice=False, inlet
         cand = [g.interpolate(i / 20, normalized=True) for i in range(1, 20)] if g is not None and g.length >= 1500 else []
         return [c for c in cand if gap(c, intake) >= rules.AIR_INTAKE_CLEAR]
 
-    works = [d.room for d in designs if d.room.use == "workroom" and "検収" not in (d.room.name or "")]
+    desic = getattr(plan, "desiccant", False)
+    works = [] if desic else [d.room for d in designs if d.room.use == "workroom" and "検収" not in (d.room.name or "")]
     ea = {}                       # 位置 → 風量（店の大きさで変わる）
     if small and works:
         # 小型店: 作業室に近い倉庫・冷蔵庫・作業室の外壁に2台、離れたもう1つの倉庫の外壁に1台。正面（客用出入口）の外壁は避ける
@@ -466,7 +493,7 @@ def place(R, plan, designs, supply_fans=None, small=False, practice=False, inlet
                 p = max(cand, key=lambda c: min(gap(c, busy + hot), 12000))
                 hot.append((p.x, p.y))
                 ea[hot[-1]] = q
-    given = [] if small else [ext.interpolate(ext.project(Point(p[0], p[1]))) for p in getattr(cond, "work_ceiling_fans", None) or []]
+    given = [] if small or desic else [ext.interpolate(ext.project(Point(p[0], p[1]))) for p in getattr(cond, "work_ceiling_fans", None) or []]
     hot += [(p.x, p.y) for p in given]          # 図面に印がある位置（関片倉 A-10）
     for r in [] if small or given else works:
         cand = wall_points(r)
@@ -521,7 +548,11 @@ def place(R, plan, designs, supply_fans=None, small=False, practice=False, inlet
             if by_fan:                         # 給気口は売場側の排気（FE-1〜4: 排気扇＋客用トイレ・便房）と釣り合う
                 unit = round((sum(f[2] for f in fans) + wc) / n / 10) * 10
             side = sum(f[2] for f in fans) + wc
-            guided = bool(store_inlets) and not by_fan and n * unit > 1.5 * side
+            if desic:                          # 売場の外気はデシカント空調が入れるので、給気口は排気扇の分の1か所だけ
+                n, unit = 1, math.ceil(side / 10) * 10
+                R.warnings.append(f"落としどころ版: 売場の給気口は、売場側の排気（排気扇＋客用トイレ・便房 {side:.0f} m3/h）と釣り合う {unit} m3/h × 1 か所としました。"
+                                  "ほかの外気はデシカント空調から入ります。")
+            guided = not desic and bool(store_inlets) and not by_fan and n * unit > 1.5 * side
             if guided:                         # 作業室の外気を倉庫から入れ、排気扇が少ない店: 売場の給気口は売場側の排気の分しか入らない（須恵旅石 A-09 は排気扇1台＋デシカント空調）
                 n = max(1, math.ceil(side / unit))
                 unit = math.ceil(side / n / 10) * 10
@@ -529,7 +560,7 @@ def place(R, plan, designs, supply_fans=None, small=False, practice=False, inlet
                                   f"（排気扇＋客用トイレ・便房 {side:.0f} m3/h）と釣り合う {unit} m3/h × {n} か所としました。1人毎時20m3 の量は入りません。"
                                   "外気を取り入れる空調（デシカント空調など）がある店は、その外気の風量を機器表で確かめてください。")
             Q = n * unit
-            if not guided:
+            if not guided and not desic:
                 R.warnings.append(f"落としどころ版: 売場の給気口は、排気の合計ではなく1人毎時20m3（{modes.SHOP_OA_PER_PERSON * A_ / modes.SHOP_PEOPLE_M2:.0f} m3/h）から決め、{unit:.0f} m3/h × {n} か所としました"
                               + (f"（数は秋葉・上熊本・おいらせ・花巻・今宿・苫小牧錦岡と同じ決め方。1か所の風量は、売場の排気扇と客用トイレ・便房 {wc:.0f} m3/h の合計÷{n}。富田林 3,580・天理嘉幡 3,620 と合う）。" if by_fan else
                                  "（秋葉・上熊本・おいらせ・花巻・今宿・苫小牧錦岡の6店の数と同じ決め方）。")
@@ -591,6 +622,9 @@ def place(R, plan, designs, supply_fans=None, small=False, practice=False, inlet
                 base = min(base + q_hot, sum(f[2] for f in fans) + wc)
                 R.store_inlet_hot = q_hot
             R.shop_oa_m3h, R.shop_oa_max = (min(base, Q), Q) if practice else (base, Q)
+            if desic and base > Q:
+                R.desiccant_need = base - Q
+                R.warnings.append(f"建物の排気と釣り合わせるには、デシカント空調から外気が {base - Q:.0f} m3/h 以上入る必要があります。風量は図面に見当たらないため、デシカント空調の機器表で確かめてください（要確認）。")
             R.warnings.append(f"売場の排気扇から3m以上離れた外壁に、給気口 {len(sel)} か所（各 {Q / n:.0f} m3/h、{a}×{a}・フィルター付き・外部はウェザーカバー、{owner_std.shop_oa_height(getattr(plan, 'shop_ceiling_h', 0))}）を並べました。"
                               + (f"量は、売場側の排気（排気扇＋客用トイレ・便房）{base:.0f} m3/h です。作業室の排気と天井内の換気扇の分は、倉庫の給気口から入ります" if practice and store_inlets else
                                  f"量は、建物全体の排気 {q_out:.0f}−給気ファン {q_in:.0f} ＝ {base:.0f} m3/h、作業室の天井内の換気扇 {q_hot:.0f} m3/h が動く暑い時は {base + q_hot - n_stop * (extra[0]['m3h'] if extra else 0):.0f} m3/h です")

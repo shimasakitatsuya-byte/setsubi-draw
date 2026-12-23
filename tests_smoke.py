@@ -575,6 +575,41 @@ for cc_, md_, wm_ in ((dataclasses.replace(c13_, store_inlets=[]), "practice", T
     oo_ = design.Options(sprinkler=False, owner="trial", warm=wm_)
     sa12_.warm_layout(pl13_, cc_, oo_, md_)
     assert not oo_.store_inlets and sa12_.store_inlet_list(pl13_, [], dataclasses.replace(cc_, store_inlets=[])) == [], (md_, wm_)
+# 須恵旅石: 外気を取り入れるデシカント空調がある店（売場の換気扇の印が1台）は、売場の給気口1か所だけ。倉庫の給気口・天井内の換気扇・送風機は置かない
+def des_(texts, fans, **k):
+    pl = Ns_(rooms=rm13_, outline=pl13_.outline, texts=[Ns_(text=t_, x=0, y=0) for t_ in texts], other_texts=[])
+    op = design.Options(sprinkler=False, owner="trial", warm=True)
+    op.vent_units = [{"room": "店舗(2)", "x": 40000 + 6000 * i_, "y": 30000, "m3h": 3700, "wall": True, "design_model": True, "label": "有圧換気扇"} for i_ in range(fans)]
+    return pl, op, sa12_.warm_layout(pl, dataclasses.replace(c13_, **k), op, k.get("drawing_mode") or "practice")
+pl15_, op15_, no15_ = des_(["ﾃﾞｼｶﾝﾄ空調機"], 1)
+assert pl15_.desiccant and not op15_.store_inlets and not op15_.store_transfer and no15_
+assert [des_(t_, n_, **k_)[0].desiccant for t_, n_, k_ in ((["デシカント"], 5, {}), (["冷凍機"], 1, {}), (["デシカント"], 1, {"desiccant": False}), ([], 1, {"desiccant": True}),
+                                                          (["デシカント"], 1, {"drawing_mode": "law"}))] == [False, False, False, True, False]
+ds15_ = [Ns_(room=r_, exhaust_m3h=0, vent_req_m3h=0, warnings=[], exhaust_basis="", vent_units=[]) for r_ in rm13_]
+ds15_[1].vent_units, ds15_[1].exhaust_m3h, ds15_[3].exhaust_m3h = op15_.vent_units, 3700, 2000
+w15_ = []
+sa12_.trim_shop_exhaust(pl15_, ds15_, w15_)
+q15_ = mo_.shop_fan_m3h(sum(r_.area_m2 for r_ in rm13_[:2]))
+assert ds15_[1].exhaust_m3h == q15_ < 3700 and w15_
+R15_ = Ns_(routes={}, warnings=[], sources={})
+sa12_.place(R15_, pl15_, ds15_, practice=True, store_inlets=[], warm=True, cond=c13_)
+assert [rt_.terminals[0].load for rt_ in R15_.routes["OA"]] == [q15_] and not any("天井内 有圧換気扇" in n_ for v_ in R15_.sources.values() for n_ in v_)
+assert R15_.desiccant_need == 2000, R15_.desiccant_need
+# 須恵旅石: 冷ケースの横主管が長く、基礎梁の孔では落差が足りない系統だけを梁の下に通し、屋外の管の深さにも入れる
+from setsubi_draw import rules as ru16_, selfcheck as sc16_
+from setsubi_draw.model import Route as Rt16_
+c16_ = lambda **k_: BuildingConditions(fire_use="4", beam_sleeves=[[0, 0], [0, 9000]], drain_start_depth=0.42, **k_)
+R16_ = lambda: Ns_(routes={"D": [Rt16_("D", (0, 0), [], [((0, 0), (86000, 0), "D 冷ケース 100A 1/100 床下")]), Rt16_("D", (0, 9000), [], [((0, 9000), (20000, 9000), "D 冷ケース 100A 1/100 床下")])]},
+                  sources={}, warnings=[])
+assert [(a_, round(m_), round(v_, 2)) for a_, m_, v_ in sc16_.case_under_beam(R16_(), c16_())] == [((0, 0), 86, 0.97)]
+r16_ = R16_()
+assert engine._case_under_beam(r16_, c16_(drain_under_beam=1.0)) == [((0, 0), 1.0 + 0.10 + 0.114)] and any("梁下通し 100A" in n_ for v_ in r16_.sources.values() for n_ in v_)
+assert "drain_under_beam にない" in (engine._case_under_beam(r16_, c16_()) and r16_.warnings[-1])
+def dr16_(**k_):
+    r_ = Ns_(routes={}, sources={}, warnings=[])
+    od_.drain(r_, Ns_(outline=box(0, 0, 100000, 60000), texts=[], other_texts=[], site={"sewer": [104000, 30000]}), [((0, 30000), 20), ((100000, 10000), 20)], **k_)
+    return float(re.search(r"最終桝の管底は GL-([0-9.]+)m", " ".join(r_.warnings)).group(1))
+assert abs(dr16_(deep=[((0, 30000), ru16_.PIT_START_DEPTH + 1.0)]) - dr16_() - 1.0) < 0.02 and dr16_(deep=[((100000, 10000), ru16_.PIT_START_DEPTH + 0.05)]) == dr16_()
 # 東水巻: 隣の区画との界壁には、排水の出口も竪樋も置かない。図面の竪樋は少なくても位置を残す
 from shapely.geometry import LineString as LS14_
 from setsubi_draw import outdoor as od14_
