@@ -241,6 +241,15 @@ assert [d_ for a_, b_, _, d_ in r6_.checks if b_ == "給気と排気の釣り合
 n6_ = sum(n.startswith("EA 作業室天井内") for v in r6_.sources.values() for n in v)
 assert n6_ and abs(r6_.shop_oa_m3h - sum(q6_.values())) < 1 and abs(r6_.shop_oa_max - r6_.shop_oa_m3h - n6_ * os_.WORK_CEILING_EA) < 1
 assert len({p for p, v in r6_.sources.items() if "外壁貫通" in v}) == 3
+# 汚水桝: 構造図の基礎梁の孔のうち、管が前を通る孔に桝を置く（1m以内の孔は1つ、管の先の孔には置かない、設備側で提案した孔は数えない）
+from setsubi_draw import outdoor as od_
+from shapely.geometry import LinearRing
+rg9_ = od_.Ring(LinearRing([(0, 0), (60000, 0), (60000, 40000), (0, 40000)]))
+sp9_ = od_._spare_holes(rg9_, [(10000, 0), (18000, 0), (18900, 0), (25000, 0), (39500, 0), (50000, 0)], [10000, 40000])
+assert sp9_ == [18000, 25000, 50000], sp9_
+pit9_ = lambda h_: {(round(x_), round(y_)) for x_, y_ in od_.gravity_net(None, rg9_, 40000, [(10000, 5)], trunk=True, min_size=150, pit_gap=13.0, holes=h_)[1]}
+assert pit9_(None) == {(10000, 0), (20000, 0), (30000, 0)} and pit9_(sp9_) == {(10000, 0), (18000, 0), (25000, 0), (32500, 0)}, (pit9_(None), pit9_(sp9_))
+assert engine._given_holes(BuildingConditions(fire_use="4", beam_sleeves=[[1, 2]])) == [(1, 2)] and engine._given_holes(BuildingConditions(fire_use="4", beam_sleeves=[[1, 2]], beam_sleeves_proposed=True)) == []
 # 花巻 A-09: 図面の汚水桝のつながりのとおりに引く。給水の深さは図面と寒冷地の標準の深い方。吐出口が荷捌きの外側の外壁ならそこまで引く
 F7_ = FloorInfo(name="1F", level=1, path="samples/sample_office.dxf",
                 room_polys=[{"name": "売場", "poly": [[0, 0], [60000, 0], [60000, 30000], [0, 30000]]},

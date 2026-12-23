@@ -145,15 +145,28 @@ def _trunk_dirs(rg, sink, outlets, obstacles=None):
     return out
 
 
-def gravity_net(R, rg, sink, outlets, label_prefix="D", trunk=False, obstacles=None, min_size=None, pit_gap=0.0):
+def _spare_holes(rg, holes, used):
+    """排水の出口にしていない基礎梁の孔の、外周上の位置。PIT_HOLE_MERGE 以内に並ぶ孔は1つの桝で受け、出口の桝のすぐ脇の孔は
+    その桝で受ける（苫小牧錦岡: 構造図 S-21 で 0.8〜0.9m 間隔の孔2つに、機械-04 の桝は1つ）。"""
+    near = lambda a, b: min((a - b) % rg.L, (b - a) % rg.L) <= rules.PIT_HOLE_MERGE * 1000
+    out = []
+    for s in sorted(rg.proj(h) for h in holes):
+        if not any(near(s, u) for u in list(used) + out):
+            out.append(s)
+    return out
+
+
+def gravity_net(R, rg, sink, outlets, label_prefix="D", trunk=False, obstacles=None, min_size=None, pit_gap=0.0, holes=None):
     """outlets = [(s, w)] を弧に沿って sink（位置 s）へ自然流下で集める。区間ごとに負荷を積み上げて管径を決める。
     trunk=True なら、出口ごとの最短の向きではなく、外周の管の総延長が最小になる向き（1本の幹線）で流す。
+    holes = 出口にしていない基礎梁の孔の位置 [s]。管がその前を通る孔にだけ桝を置く（管は延ばさない）。
     戻り値: (区間リスト, 桝座標リスト, 最大延長[m])"""
     segs, pits = [], []
     if not outlets:
         return segs, pits, 0.0
     dirs = _trunk_dirs(rg, sink, outlets, obstacles) if trunk else [(s, w, *rg.fwd(s, sink)) for s, w in outlets]
-    brk = sorted({s for s, _ in outlets} | {sink} | set(rg.verts))
+    holes = set(holes or [])
+    brk = sorted({s for s, _ in outlets} | {sink} | set(rg.verts) | holes)
     brk = brk + [brk[0] + rg.L]
     maxlen = max(d for _, _, _, d in dirs) / 1000
     for a, b in zip(brk[:-1], brk[1:]):
@@ -176,12 +189,14 @@ def gravity_net(R, rg, sink, outlets, label_prefix="D", trunk=False, obstacles=N
             segs.append((p, q, f"{label_prefix} {size}A {slope}"))
         pa, pb = (a, b) if fw_any else (b, a)
         pits += _pits_on(rg, pa % rg.L, pb % rg.L, fw_any, size, pit_gap)
+        if pa % rg.L in holes:          # 上流側の端が孔（管の末端の先の孔には置かない）
+            pits.append(rg.pt(pa))
     pits += [rg.pt(s) for s, _ in outlets]
     return segs, pits, maxlen
 
 
 def drain(R, plan, outlets, grease=None, label="汚水・雑排水", sewer_depth=None, frost_depth=0.0, septic=False, slope=0.0,
-          existing=False, trunk=False, extra=None, perim_min=None, start_depth=0.0, start_note="", pit_gap=0.0):
+          existing=False, trunk=False, extra=None, perim_min=None, start_depth=0.0, start_note="", pit_gap=0.0, holes=None):
     """平屋の屋外排水。outlets / grease = [((x, y) 外壁の出口, 負荷DFU)]。
     grease（油脂を含む作業室の雑排水）は作業室の近くの屋外GTに集め、GTの出口を汚水系に合流させる。"""
     S = slope or rules.OUT_SLOPE          # 屋外汚水管の勾配（配置図の注記があればその値。郡山八山田 1.7/100）
@@ -308,7 +323,13 @@ def drain(R, plan, outlets, grease=None, label="汚水・雑排水", sewer_depth
         far = [(s, w) for s, w in pos if rg.fwd(s, sD)[1] > lmax]
     obst = [(t.x, t.y) for t in list(plan.texts) + list(getattr(plan, "other_texts", []))
             if any(k in t.text for k in ("隣地境界", "冷凍機置場", "室外機置場", "キュービクル"))]
-    g0, p0, mlen = gravity_net(R, rg, sD, near, trunk=trunk, obstacles=obst, min_size=perim_min, pit_gap=pit_gap)
+    spare = _spare_holes(rg, holes or [], [s for s, _ in pos] + [sD])
+    g0, p0, mlen = gravity_net(R, rg, sD, near, trunk=trunk, obstacles=obst, min_size=perim_min, pit_gap=pit_gap, holes=spare)
+    on_hole = [q for q in (rg.pt(s) for s in spare) if any(math.dist(q, p) < 1 for p in p0)]
+    if on_hole:
+        notes.append(f"構造図の基礎梁の孔のうち、排水の出口にしなかった孔でも、屋外の管がその前を通る {len(on_hole)} か所に桝を置きました"
+                     "（過去の店の設備図は孔ごとに桝がある）。つなぐ排水（通路・冷蔵庫の床排水、冷ケースの主管など）は決めていないので、"
+                     "孔の用途を構造図・設備図で確かめ、使わない孔の桝は消してください。")
     if perim_min and perim_min < rules.PERIM_MIN_STORE:
         notes.append(f"屋外の汚水主管は {perim_min}A 以上・勾配1/100 としました（取付管・公共桝が 150A より細いため、負荷 "
                      f"{sum(w for _, w in pos):.0f} DFU で足りる口径まで下げた。名古屋秋葉 機械-03 と同じ）。")
