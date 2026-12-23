@@ -135,6 +135,21 @@ def run(R, cond):
         x = [p for d in D for r in RD for p in [d.intersection(r)] if not p.is_empty]
         c = {(round(p.centroid.x / 1000), round(p.centroid.y / 1000)) for p in x}
         add("自然法則", "汚水管と雨水管の平面での交差", f"{len(c)} か所。重力で流す管どうしなので管底の高さで上下を決める", ASK if c else OK)
+    # ---- 図面の桝リストの管底（建物条件 sewer_pits の inv）から出した勾配
+    pi = {p["no"]: p for p in getattr(cond, "sewer_pits", None) or []}
+    bad, n_seg = [], 0
+    for no, p in pi.items():
+        t = pi.get(p["to"])
+        a, b = p.get("inv"), t.get("inv") if t else (-cond.sewer_depth if cond.sewer_depth else None)
+        q = t["xy"] if t else (cond.site_points or {}).get("sewer")
+        if a is None or b is None or not q:
+            continue
+        n_seg += 1
+        L_, d_ = math.dist(p["xy"], q[:2]), (a - b) * 1000
+        if d_ < L_ / 100 - 5:                    # 桝リストは 10mm 単位なので 5mm の丸めは見逃す
+            bad.append(f"桝{no}→{p['to']} " + (f"逆勾配（{-d_:.0f}mm 上がる）" if d_ < 0 else f"約1/{L_ / d_:.0f}" if d_ > 0 else "勾配なし"))
+    if n_seg:
+        add("自然法則", "図面の桝リストの管底の勾配（1/100以上。下水道法施行令8条5号）", f"{n_seg} 区間のうち足りない所: " + ("・".join(bad) or "なし"), NG if bad else OK)
     # ---- 給水の埋設管と汚水管の交差: 給水が汚水より下だと、汚水が漏れたときに給水が汚れるおそれがある（図面の桝の管底が分かる店だけ）
     dep = {n: v for n, _, _, v in getattr(R, "pit_table", None) or []}
     pits = {p["no"]: p for p in getattr(cond, "sewer_pits", None) or []}
