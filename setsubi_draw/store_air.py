@@ -216,8 +216,13 @@ def trim_shop_exhaust(plan, designs, warnings, small=False, cold=False, store_in
         d.exhaust_m3h = sum(v["m3h"] for v in d.vent_units)
         d.exhaust_basis = (f"落としどころ版: 意匠図の印 {len(old)} か所のうち {len(d.vent_units)} 台（寒冷地と小型店の過去4店は売場の有圧換気扇が2台）" if merge else
                            f"落としどころ版: 意匠図の印のとおり {len(d.vent_units)} 台（温暖地の大きい店は減らない。富田林・名古屋秋葉）")
+    guess = all(v.get("unmarked") for v in old)          # 意匠図に印がなく、台数と位置を過去の店から仮定した店（天理嘉幡）
+    if not merge and guess:
+        for d in shops:
+            if getattr(d, "vent_units", None):
+                d.exhaust_basis = f"落としどころ版: 意匠図に印がないため、過去の温暖地の大きい店（富田林・名古屋秋葉）と同じ {len(d.vent_units)} 台と仮定"
     if not merge:
-        warnings.append(f"落としどころ版: 売場の有圧換気扇は、意匠図の印のとおり {len(keep)} 台（各 {q:.0f} m3/h）としました。風量は給気口の合計と釣り合う量です。"
+        warnings.append(f"落としどころ版: 売場の有圧換気扇は、{'意匠図に印がないため、過去の店の台数から仮定した' if guess else '意匠図の印のとおり'} {len(keep)} 台（各 {q:.0f} m3/h）としました。風量は給気口の合計と釣り合う量です。"
                         "温暖地の大きい店は台数が減りません（名古屋秋葉6台、富田林は意匠図5台に対し設備図6台）。1台増えることもあるので、換気の機器表で確かめてください。")
         return
     warnings.append(f"落としどころ版: 売場の有圧換気扇は、意匠図の印 {len(old)} か所ではなく {len(keep)} 台（各 {q:.0f} m3/h）としました（おいらせ・苫小牧錦岡とも、意匠図の6か所が設備図で2台になった。"

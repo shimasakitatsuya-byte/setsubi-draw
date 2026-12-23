@@ -232,7 +232,7 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
             if k != "meter_via":                 # 引込み管の経路の点の列は位置ではない
                 plan.site[k] = tuple(v)
         finish_notes.append("放流先・引込み位置を建物条件の指定で設定: " + "・".join(
-            {"sewer": "浄化槽" if getattr(cond, "septic", False) else "公設汚水桝", "meter": "量水器", "rain": "雨水の放流先", "main": "給水本管", "meter_via": "給水引込みの経路"}.get(k, k) for k in sp_))
+            {"sewer": "浄化槽" if getattr(cond, "septic", False) else "公設汚水桝", "meter": "量水器", "rain": "雨水の放流先", "main": "給水本管", "meter_via": "給水引込みの経路", "sewer_via": "公共桝までの汚水管の経路"}.get(k, k) for k in sp_))
     plan.sewer_offset, plan.rain_offset = getattr(cond, "sewer_offset", 0), getattr(cond, "rain_offset", 0)
     plan.shop_ceiling_h = getattr(cond, "shop_ceiling_h", 0)
     plan.septic = bool(getattr(cond, "septic", False))
@@ -1081,7 +1081,9 @@ def _gt_outdoor(cond, plan, food_ids, R) -> bool:
     if getattr(cond, "cold_region", False) or (getattr(cond, "renovation", False) and not getattr(cond, "raised_floor", False)):
         return False
     if owner_std.is_trial(cond):
-        if food_ids:
+        if food_ids and getattr(cond, "gt_points", None):
+            R.warnings.append(f"GT は建物条件で指定した {len(cond.gt_points)} か所（gt_points）に、作業室ごとの室内型で置きました。")
+        elif food_ids:
             R.warnings.append("GT は図面に記載がないため、TRIAL の標準で作業室ごとの室内型としました（2026-12-23 決定）。"
                               "図面で屋外の1台と分かったら、建物条件に gt_outdoor=true を入れてください。")
         return owner_std.GT_MODE == "outdoor"
@@ -1125,7 +1127,7 @@ def _split_kitchen_sheet(ksh):
     ドリームホープ館 機械-25〜28: 惣菜・寿司・鮮魚は1つの図、産直は別の図 → 1回の位置合わせでは産直が合わなかった。"""
     path = ksh.get("path", "")
     labels = [x for x in ksh.get("room", "").split(",") if x]
-    if len(labels) < 2 or not (path.lower().endswith(".jww") or open(path, "rb").read(8) == b"JwwData."):
+    if not path or len(labels) < 2 or not (path.lower().endswith(".jww") or open(path, "rb").read(8) == b"JwwData."):
         return [ksh]
     from . import kitchen_jww
     cen = kitchen_jww.room_centers(path, labels)
@@ -1151,9 +1153,13 @@ def _add_kitchen(R, plan, ksh, terms, opt):
     import pymupdf
     from . import kitchen_reader as kr, align
     from .model import Terminal
-    path = ksh["path"]
+    path = ksh.get("path", "")
     part = []
-    if path.lower().endswith(".jww") or open(path, "rb").read(8) == b"JwwData.":
+    if ksh.get("points") and not path:
+        # 厨房図がまだ届いていない店: 平面図に描かれた給排水の印から拾った接続点だけで描く（天理嘉幡 A-10・A-11,12）
+        from types import SimpleNamespace
+        path, ks, k, page = "（未着。平面図の印から）", SimpleNamespace(connections=[]), 1.0, 0
+    elif path.lower().endswith(".jww") or open(path, "rb").read(8) == b"JwwData.":
         # JWW の厨房図: 文字がそのまま読めるので注記と引出線から接続点を取る（kitchen_jww）
         from . import kitchen_jww
         ks, segs, _box = kitchen_jww.read(path, near=ksh.get("_near"))
@@ -1369,8 +1375,20 @@ def _by_room(plan, ts, dmax):
             by[j] = by[j] + by.pop(i)
     out = []
     for g in by.values():
-        out += _cluster(g, dmax * 2)
+        out += [q for c in _cluster(g, dmax * 2) for q in _split_long(c, rules.PERIM_SPAN * 1000)]
     return out + _cluster(wet, dmax)
+
+
+def _split_long(ts, span):
+    """器具の並びが span [mm] より長い群を、まん中に近い広いすき間で分ける（分けた群は、それぞれ最寄りの外壁へ出す）。"""
+    k = max("xy", key=lambda a: max(getattr(t, a) for t in ts) - min(getattr(t, a) for t in ts))
+    v = sorted(ts, key=lambda t: getattr(t, k))
+    p = [getattr(t, k) for t in v]
+    if p[-1] - p[0] <= span:
+        return [ts]
+    mid = (p[0] + p[-1]) / 2
+    i = max(range(1, len(p)), key=lambda i: p[i] - p[i - 1] - 0.25 * abs((p[i] + p[i - 1]) / 2 - mid))
+    return _split_long(v[:i], span) + _split_long(v[i:], span)
 
 
 def _detail_hoods(cond, plan, opt):

@@ -531,7 +531,7 @@ def design_rooms(plan: Plan, opt: Options):
         if vu and opt.ventilation:
             q = sum(v["m3h"] for v in vu)
             d.exhaust_m3h = q
-            d.exhaust_basis = ("設計側で足した換気扇（仮定）: " if all(v.get("assumed") for v in vu) else "平面図に記載の機種: ") + "・".join(f"{v['label']} {v['m3h']:.0f} m3/h" for v in vu)
+            d.exhaust_basis = ("設計側で足した換気扇（仮定）: " if all(v.get("assumed") or v.get("unmarked") for v in vu) else "平面図に記載の機種: ") + "・".join(f"{v['label']} {v['m3h']:.0f} m3/h" for v in vu)
             d.vent_units = vu
             if opt.owner == owner_std.TRIAL and u == "workroom" and any(v.get("hood") for v in vu) \
                     and all(v.get("hood") for v in vu if not v.get("wall")):       # 図に天井扇の記載がある室（名古屋秋葉）には足さない
@@ -541,7 +541,7 @@ def design_rooms(plan: Plan, opt: Options):
                 d.exhaust_basis += f"・一般換気 {owner_std.VENT_ACH_WORK}回/h {gen_m3h} m3/h"
             if u == "shop":
                 d.warnings = [w for w in d.warnings if not w.startswith("売場に")]
-                d.warnings.append(("売場の給気と釣り合わせるため、壁付の" if all(v.get("assumed") for v in vu) else "売場は平面図の記載どおり壁付の") + f"有圧換気扇 {len(vu)} 台（計 {q:.0f} m3/h）で排気します"
+                d.warnings.append(("売場の給気と釣り合わせるため、壁付の" if all(v.get("assumed") or v.get("unmarked") for v in vu) else "売場は平面図の記載どおり壁付の") + f"有圧換気扇 {len(vu)} 台（計 {q:.0f} m3/h）で排気します"
                                   f"（この室の必要換気量 {d.vent_req_m3h:.0f} m3/h: {d.vent_basis}）。"
                                   + ("" if opt.owner == owner_std.TRIAL else "給気の取入口は図面に記載がないため作図していません。排気と同じ量の給気口・給気ファンが要ります。"))
             elif sa and u == "workroom" and "惣菜" in (room.name or ""):
@@ -559,6 +559,13 @@ def design_rooms(plan: Plan, opt: Options):
             # 喫煙室は出入口から室内へ 0.2m/s 以上の気流が要る（健康増進法）。給気口は設けず、出入口から吸い込む
             sa = 0
             need = rules.SMOKING_DOOR_M2 * rules.SMOKING_DOOR_V * 3600
+            if opt.law and 0 < d.exhaust_m3h < need:          # 法令順守版は、足りない分だけ排気を増やす（富田林では条件に手で入れていた）
+                up = math.ceil(need / 10) * 10
+                if vu:
+                    k_up = up / d.exhaust_m3h
+                    vu = d.vent_units = [dict(v, m3h=v["m3h"] * k_up) for v in vu]
+                d.exhaust_basis += f"・法令順守版で {d.exhaust_m3h:.0f}→{up} m3/h に増やした（出入口の気流 0.2m/s）"
+                d.exhaust_m3h = up
             d.warnings.append(f"喫煙室は出入口で室内へ向かう気流 0.2m/s 以上が要ります。開口を {rules.SMOKING_DOOR_M2:.1f}m2（幅0.8×高さ2.0m、仮定）とすると "
                               f"{need:.0f} m3/h で、排気 {d.exhaust_m3h:.0f} m3/h は" + ("足りません（開口を "
                               f"{d.exhaust_m3h / 3600 / rules.SMOKING_DOOR_V:.1f}m2 以下に絞るか、風量を上げる）。" if d.exhaust_m3h < need else "足ります。"))

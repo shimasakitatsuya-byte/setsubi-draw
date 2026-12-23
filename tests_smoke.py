@@ -448,4 +448,31 @@ try:
     raise AssertionError("倉庫の外壁にない給気口を受け入れた")
 except ValueError:
     pass
+# 天理嘉幡: 汚水管は隣地をよける点（sewer_via）を通って公共桝へ、厨房図が未着の店は接続点だけで描く、作図に使わない方の平面図の「製氷機」は数えない
+R12_ = Ns_(routes={}, sources={}, warnings=[])
+pl12_ = Ns_(outline=bx_(0, 0, 50000, 30000), rooms=[], texts=[], other_texts=[], site={"sewer": (-60000, -20000), "sewer_via": ((-5000, 15000), (-5000, -20000))})
+od_.drain(R12_, pl12_, [((0, 15000), 20)], pit_gap=13.0)
+con12_ = [(a_, b_) for rt in R12_.routes["D"] for a_, b_, l_ in rt.segments if "接続" in l_]
+assert con12_[0][0][1] == con12_[0][1][1] == 15000 and con12_[-1][1] == (-60000, -20000) and any(b_ == (-5000, -20000) for _, b_ in con12_), con12_
+assert max(math.dist(a_, b_) for a_, b_ in con12_) <= 13000 and all(a_[0] == b_[0] or a_[1] == b_[1] for a_, b_ in con12_)
+ro12_ = next(r_ for r_ in r7_.plan.rooms if r_.use == "workroom")
+p12_ = ro12_.poly.representative_point()
+r12_ = engine.run_building(dataclasses.replace(c7_, kitchen_sheets=[{"room": ro12_.name, "points": [["CW", 15, p12_.x, p12_.y, "シンク"], ["D", 50, p12_.x, p12_.y - 200, "シンク"]]}])).floors[0]
+assert [k_["n"] for k_ in r12_.kitchens] == [{"CW": 1, "HW": 0, "D": 1}], r12_.kitchens
+# 意匠図に売場の換気扇の印がない店: 台数は減らさず、計算書に「図面の記載どおり」と書かない
+from setsubi_draw import store_air as sa12_
+for um_, say_ in ((True, "仮定した"), (False, "印のとおり")):
+    d12_ = Ns_(room=Ns_(use="shop", name="店舗(2)", area_m2=4261), exhaust_m3h=14400, exhaust_basis="", warnings=[],
+               vent_units=[{"room": "店舗(2)", "x": 0, "y": i_ * 5000, "m3h": 2400, "wall": True, "design_model": True, **({"unmarked": True} if um_ else {})} for i_ in range(6)])
+    w12_ = []
+    sa12_.trim_shop_exhaust(pl12_, [d12_], w12_)
+    assert len(d12_.vent_units) == 6 and say_ in w12_[0] and ("仮定" in d12_.exhaust_basis) == um_, (w12_, d12_.exhaust_basis)
+# 長い通路の床排水は1か所に集めず、20m以内ごとに分けて出す
+sp12_ = engine._split_long([Ns_(x=0, y=y_) for y_ in (-22300, -20200, -14600, -9000, -7500, -3400, 1600, 6000, 10800, 15800, 17700, 23750)], 20000)
+assert len(sp12_) >= 3 and sum(map(len, sp12_)) == 12 and all(max(t_.y for t_ in g_) - min(t_.y for t_ in g_) <= 20000 for g_ in sp12_), [[t_.y for t_ in g_] for g_ in sp12_]
+# 喫煙室: 法令順守版は、出入口の気流 0.2m/s に足りる風量まで増やす
+for law_, q12_ in ((True, 1160), (False, 800)):
+    ds12_, tm12_ = design.design_rooms(Ns_(rooms=[Room(id=0, poly=box(0, 0, 2000, 2000), name="喫煙室", use="rest")]),
+                                       design.Options(sprinkler=False, owner="trial", law=law_, vent_units=[{"room": "喫煙室", "x": 0, "y": 0, "m3h": 800, "label": "F"}]))
+    assert round(ds12_[0].exhaust_m3h) == q12_ == round(sum(t_.load for t_ in tm12_["EA"])), (law_, ds12_[0].exhaust_m3h)
 print("OK")
