@@ -19,6 +19,11 @@ from . import rules, sizing
 from .model import Route
 
 
+def _off(plan, key, default):
+    """外壁からの離れ [m]。建物条件（敷地境界が近い店）があればそれを使う。"""
+    return getattr(plan, key, 0) or default
+
+
 def ring_of(plan, offset_m):
     """外壁から offset_m 外側の外周線（1m未満の凹凸はならす）。"""
     from shapely.validation import make_valid
@@ -182,7 +187,7 @@ def drain(R, plan, outlets, grease=None, label="汚水・雑排水", sewer_depth
     S = slope or rules.OUT_SLOPE          # 屋外汚水管の勾配（配置図の注記があればその値。郡山八山田 1.7/100）
     if not outlets and not grease:
         return
-    rg = Ring(ring_of(plan, rules.PERIM_OFFSET))
+    rg = Ring(ring_of(plan, _off(plan, "sewer_offset", rules.PERIM_OFFSET)))
     notes = []
     site = getattr(plan, "site", None) or {}
     road = [t for t in list(plan.texts) + list(getattr(plan, "other_texts", [])) if "道路境界" in t.text]
@@ -231,7 +236,7 @@ def drain(R, plan, outlets, grease=None, label="汚水・雑排水", sewer_depth
                          "作業室のまとまりごとに阻集器を分ける案も検討してください。")
     # ---- 放流先
     if site.get("sewer"):
-        sD = rg.proj(site["sewer"]); why = "浄化槽（配置図）" if septic else "公設汚水桝（配置図）"
+        sD = rg.proj(site["sewer"]); why = "浄化槽（配置図）" if septic else f"公設汚水桝（仮。{site['assumed']}）" if site.get("assumed") else "公設汚水桝（配置図）"
     elif road:
         rx = sum(t.x for t in road) / len(road); ry = sum(t.y for t in road) / len(road)
         sD = rg.proj((rx, ry)); why = "道路境界線側の最終桝"
@@ -346,7 +351,7 @@ def drain(R, plan, outlets, grease=None, label="汚水・雑排水", sewer_depth
             R.sources.setdefault((round(p[0]), round(p[1])), []).append("屋外桝")
             pits.append(p)
         R.sources.setdefault(tuple(round(v) for v in site["sewer"]), []).append(
-            "合併浄化槽（配置図）" if septic else "公設汚水桝（配置図）")
+            "合併浄化槽（配置図）" if septic else "公設汚水桝（位置は仮）" if site.get("assumed") else "公設汚水桝（配置図）")
     R.routes.setdefault("D", []).append(Route("D", pD, [], segs))
     tot = sum(w for _, w in pos)
     msg = (f"{label}は平屋のため器具群ごとに最寄りの外壁から屋外へ出し（外壁貫通 {len(outlets) + len(grease or [])} 箇所、"
@@ -460,7 +465,7 @@ def rain_size(area):
 def rain(R, plan, downspouts=None, roof_area=None, outfall=None, septic=False, how=None, ditch=False, cold=False):
     """雨水: 竪樋（なければ長辺の外壁に間隔 DOWNSPOUT_SPACING で仮定）から外周の雨水管で放流先へ。
     ditch=True（TRIAL標準）: 外周管でまとめず、竪樋ごとに雨水桝を経て最寄りの側溝へ短く接続する（郡山八山田 機械-03）。"""
-    rg = Ring(ring_of(plan, rules.RAIN_OFFSET))
+    rg = Ring(ring_of(plan, _off(plan, "rain_offset", rules.RAIN_OFFSET)))
     A = roof_area or plan.outline.area / 1e6
     how = how or "屋根伏図の竪樋"
     snow = getattr(plan, "snow_drop_roof", False)
@@ -585,7 +590,7 @@ def water_entry(R, plan, meter_xy, entry_xy, cold=False, frost_depth=0.0, label=
     """給水引込み: 量水器から建物外周を地中で回し、器具群に近い引込み位置（entry_xy, 外壁上）まで。
 
     via は量水器から建物の近くまでの経路の点（建物条件 site_points.meter_via）。桝・浸透施設を避けて通すときに使う。"""
-    rg = Ring(ring_of(plan, rules.PERIM_OFFSET + 0.4))
+    rg = Ring(ring_of(plan, _off(plan, "sewer_offset", rules.PERIM_OFFSET) + (0.4 if not getattr(plan, "sewer_offset", 0) else 0.2)))
     head = [tuple(meter_xy)] + [tuple(p) for p in via]
     sm, se = rg.proj(head[-1]), rg.proj(entry_xy)
     fwd, d = rg.fwd(sm, se)

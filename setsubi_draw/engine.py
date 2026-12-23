@@ -8,6 +8,7 @@ from __future__ import annotations
 import math
 import os
 import re
+import unicodedata
 from collections import defaultdict
 from dataclasses import dataclass, field
 
@@ -221,11 +222,15 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
     sp_ = getattr(cond, "site_points", None) or {}
     if sp_ and floor.level == min(f.level for f in cond.floors):
         plan.site = dict(plan.site or {"sewer": None, "meter": None, "main": None, "rain": None, "sewer_depth": 0.0})
+        if getattr(cond, "site_assumed", ""):
+            plan.site["assumed"], plan.site["sewer_assumed"] = cond.site_assumed, True
         for k, v in sp_.items():
             if k != "meter_via":                 # 引込み管の経路の点の列は位置ではない
                 plan.site[k] = tuple(v)
         finish_notes.append("放流先・引込み位置を建物条件の指定で設定: " + "・".join(
             {"sewer": "浄化槽" if getattr(cond, "septic", False) else "公設汚水桝", "meter": "量水器", "rain": "雨水の放流先", "main": "給水本管", "meter_via": "給水引込みの経路"}.get(k, k) for k in sp_))
+    plan.sewer_offset, plan.rain_offset = getattr(cond, "sewer_offset", 0), getattr(cond, "rain_offset", 0)
+    plan.shop_ceiling_h = getattr(cond, "shop_ceiling_h", 0)
     plan.septic = bool(getattr(cond, "septic", False))
     floor_area = sum(r.area_m2 for r in plan.rooms)
     if not cond.total_area:
@@ -390,13 +395,19 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
         load = router.accumulate(parent, cells, ts)
         mins = router.accumulate(parent, cells, [type(t)(t.system, t.x, t.y, t.room_id, t.min_size) for t in ts], "max")
         nv = router.accumulate(parent, cells, [type(t)(t.system, t.x, t.y, t.room_id, 1) for t in ts]) if sysk == "V" else {}
+        # 水源からいちばん遠い末端までの長さ（枝ごと）。15A のまま長く引かない
+        far = router.accumulate(parent, cells, [type(t)(t.system, t.x, t.y, t.room_id, n) for t, n in zip(ts, router.path_lengths(grid, parent, cells))], "max") \
+            if sysk in ("CW", "HW") else {}
         main100 = sysk == "D" and owner_std.is_trial(cond) and cond.floors_above == 1
         nd = router.accumulate(parent, cells, [type(t)(t.system, t.x, t.y, t.room_id, 1) for t in ts]) if main100 else {}
 
         def label(c, sysk=sysk, load=load, mins=mins):
             L, m = load.get(c, 0), int(mins.get(c, 0))
             if sysk in ("CW", "HW"):
-                return f"{sysk} {sizing.water_size(L, fv and sysk == 'CW', max(m, 15))[0]}A"
+                a = sizing.water_size(L, fv and sysk == 'CW', max(m, 15))[0]
+                if a < 20 and far.get(c, 0) >= rules.WATER_LONG_RUN * 1000:
+                    a = 20
+                return f"{sysk} {a}A"
             if sysk == "D":
                 if main100 and nd.get(c, 0) >= 2:
                     m = max(m, owner_std.DRAIN_MAIN_MIN)
@@ -486,10 +497,12 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
                 gx, gy = float(_gp[0][0]), float(_gp[0][1])
             dist = min(math.hypot(gx - t.x, gy - t.y) for t in rt) if _gp else math.hypot(gx - last.x, gy - last.y)
             gname = "＋".join(dict.fromkeys(plan.rooms[x].name for x in grp))
-            lit = owner_std.gt_liter(gname) if owner_std.is_trial(cond) else None
+            lit = f"{cond.gt_liter:g}" if getattr(cond, "gt_liter", 0) else owner_std.gt_liter(gname) if owner_std.is_trial(cond) else None
             name = f"GT グリース阻集器{f' {lit}L' if lit else ''}（{gname}）"
             _route_pipe("D", (gx, gy), rt, False, name)
-            out.append(Terminal("D", gx, gy, rid, sum(t.load for t in rt), "GT出口", max(t.min_size for t in rt)))
+            out.append(Terminal("D", gx, gy, rid, sum(t.load for t in rt), "GT出口", max([t.min_size for t in rt] + (
+                # 阻集器へ入る横主管より出口の管を細くしない（排水は流れの方向に縮めない。今宿: 100A→75A になっていた）
+                [owner_std.DRAIN_MAIN_MIN] if len(rt) >= 2 and owner_std.is_trial(cond) and cond.floors_above == 1 else []))))
             notes.append(f"{gname}（{f'{lit}L・' if lit else ''}最終器具から{dist / 1000:.1f}m）")
             if dist > rules.GT_MAX_DIST * 1000:
                 R.warnings.append(f"[{room.name}] グリース阻集器が最終の排水器具から{dist / 1000:.1f}mで、"
@@ -533,7 +546,8 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
                 if getattr(cond, "beam_sleeves", None) and getattr(cond, "beam_sleeves_proposed", False):
                     # 構造図に孔の指定がなく「梁貫通位置・径・箇所数は設備図による」（宮若宮田 S-01）→ 設備側から孔を提案する
                     R.warnings.append(f"床下の排水は、設備側で提案した基礎梁の貫通孔（{len(cond.beam_sleeves)} か所）から外へ出しました"
-                                      "（構造図に孔の指定がなく「梁貫通位置・径・箇所数は設備図による」。孔径は梁成の1/3以下・柱面から梁成以上離す"
+                                      f"（{getattr(cond, 'beam_sleeves_note', '') or '構造図に孔の指定がなく「梁貫通位置・径・箇所数は設備図による」'}。"
+                                      "孔径は梁成の1/3以下・柱面から梁成以上離す"
                                       "・既製補強材。位置と径は構造設計者の承認が必要）。")
                 elif getattr(cond, "beam_sleeves", None):
                     R.warnings.append(f"床下の排水は、構造図で指定された基礎梁の貫通孔（{len(cond.beam_sleeves)} か所）のうち器具群に近いものから"
@@ -603,7 +617,7 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
                             # 基礎梁の孔が決まっている店は、床下の主管を屋外の桝まで描く（上熊本・おいらせ 機械-04）。室の排水が使った孔は避ける
                             free = [s for s in slv if all(math.dist(s, o[0]) > 700 for o in outs)] or slv
                             outs += [(a, w, False) for a, w in case_drain.route(R, plan, cpts, sleeves=free, riser_fl=rfl,
-                                                                              main_min=owner_std.DRAIN_MAIN_MIN)]
+                                                                              main_min=owner_std.DRAIN_MAIN_MIN, proposed=getattr(cond, "beam_sleeves_proposed", False))]
                     elif cpts:
                         outs += [(a, w, False) for a, w in case_drain.route(R, plan, cpts, sleeves=getattr(cond, "beam_sleeves", None),
                                                                           riser_fl=rfl)]
@@ -702,7 +716,7 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
                     entry = (q.x, q.y)
                     L += outdoor.water_entry(R, plan, org, entry, via=via, cold=getattr(cond, "cold_region", False),
                                              frost_depth=getattr(cond, "frost_depth", 0.0), depth=cond.water_depth,
-                                             label="受水槽・加圧給水ポンプ（屋外）" if tank_out is not None else "量水器（配置図）")
+                                             label="受水槽・加圧給水ポンプ（屋外）" if tank_out is not None else "量水器（位置は仮）" if site.get("assumed") else "量水器（配置図）")
                     _route_pipe(sysk, entry, tg, True, "給水引込み（外壁）→ 1階天井配管")
                 R.warnings.append(("給水はTRIAL標準により、" if owner_std.is_trial(cond) else "給水は物販店舗の標準（ドリームホープ館 機械-13・14）により、") + ("屋外の受水槽（加圧給水ポンプ）" if tank_out is not None else "量水器")
                                   + f"から最寄りの外壁で引き込み（屋外埋設 約{L:.0f}m）、1階の天井配管で各室へ下ろしました。"
@@ -730,7 +744,7 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
                 L = 0.0
                 for tg in tgroups:
                     entry = _outfall_clear(plan, tg)
-                    L += outdoor.water_entry(R, plan, site["meter"], entry, cold=getattr(cond, "cold_region", False),
+                    L += outdoor.water_entry(R, plan, site["meter"], entry, label="量水器（位置は仮）" if site.get("assumed") else "量水器（配置図）", cold=getattr(cond, "cold_region", False),
                                              frost_depth=getattr(cond, "frost_depth", 0.0), depth=cond.water_depth)
                     _route_pipe(sysk, entry, tg, True, "給水引込み（外壁）")
                 R.warnings.append(f"給水は量水器から建物の外周を地中（埋設、延長 約{L:.0f}m）で回し、"
@@ -855,10 +869,11 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
                                   "寿司作業室・生ごみ庫はルームエアコン、惣菜作業室は厨房用エアコン）。")
                 R.ac_package_main = True
             else:
+                R.ac_package_main = any(q[0] == "本工事" and re.search(q[1], "空調") for q in getattr(cond, "kubun", None) or [])
                 R.warnings.append(f"冷媒: TRIAL標準により室ごとの空冷パッケージとし、屋外機 {len(groups_r)} 台を"
-                                  + (f"置きました（{len(fixed_r)} 台は平面図の屋外機の位置、残りは最寄りの外壁）。" if fixed_r else
+                                  + (f"置きました（{len(fixed_r)} 台は{getattr(cond, 'ac_units_note', '') or '平面図の屋外機の位置'}" + ("、残りは最寄りの外壁）。" if len(fixed_r) < len(groups_r) else "）。") if fixed_r else
                                      "室内機に最も近い外壁上に仮置きしました（客用出入口・風除室のある正面の外壁には置かない）。" if not yard else "図面の屋外機置場に置きました。")
-                                  + owner_std.AC_NOTE + (owner_std.AC_NOTE_COLD if getattr(cond, "cold_region", False) else ""))
+                                  + (owner_std.AC_NOTE.replace("空調は別途工事。", "空調は本工事（関連工事区分表）。") if any(q[0] == "本工事" and re.search(q[1], "空調") for q in getattr(cond, "kubun", None) or []) else owner_std.AC_NOTE) + (owner_std.AC_NOTE_COLD if getattr(cond, "cold_region", False) else ""))
             R.ac_package = True
         elif cond.outdoor_unit_xy or total_kw <= rules.OUTDOOR_UNIT_MAX_KW:
             groups_r = [(p, terms["R"])]
@@ -1154,6 +1169,7 @@ def _add_kitchen(R, plan, ksh, terms, opt):
         R.warnings.append(f"厨房図 {path}: 平面図への位置合わせができませんでした。")
         return
     n = {"CW": 0, "HW": 0, "D": 0}
+    len0 = {k: len(v) for k, v in terms.items()}
     # 位置合わせの検証: 接続点の大半が指定の室（＋1.5m）に入らなければ、合わせ違いとして使わない
     tgt = [r.poly.buffer(1500) for r in plan.rooms if labels and any(r.name.startswith(x) for x in labels)]
     if tgt and ks.connections:
@@ -1171,6 +1187,13 @@ def _add_kitchen(R, plan, ksh, terms, opt):
             print("KC", c.kind, c.size, round(c.x), round(c.y), round(x), round(y), r_, c.text[:20])
         print("TF", tf)
     _out = 0
+    if ksh.get("points"):
+        # 建物条件で接続点を平面図の座標で指定（自動の読取りの代わり）
+        from .kitchen_reader import Connection
+        ks.connections = [Connection(kd, int(sz), float(x) / k, -float(y) / k, nt, indirect="間接" in nt, found_leader=True) for kd, sz, x, y, nt in ksh["points"]]
+        tf = (0, 0.0, 0.0, 1.0)
+        R.warnings.append(f"厨房図 {path.split('/')[-1]}: 接続点 {len(ks.connections)} か所は、建物条件で指定した平面図の位置を使いました"
+                          + (f"（{ksh['points_note']}）。" if ksh.get("points_note") else "。"))
     for c in ks.connections:
         x, y = align.apply((c.x * k, -c.y * k), tf)
         if ksh.get("transform") and not plan.outline.buffer(300).contains(Point(x, y)):
@@ -1187,11 +1210,15 @@ def _add_kitchen(R, plan, ksh, terms, opt):
             note = "厨房" + ("給湯" if c.kind == "HW" else "給水")
         if c.kind == "HW" and not opt.hot_water:
             continue
-        terms[c.kind].append(Terminal(c.kind, x, y, rid, load, note, c.size))
-        n[c.kind] += 1
+        m_ = re.search(r"[×xX]\s*(\d)\s*[箇ヶか個]所", unicodedata.normalize("NFKC", c.text or ""))
+        cnt = int(m_.group(1)) if m_ else 1          # 「排水 50A ×2箇所」は1つの引出線で2か所（今宿 精肉のシンク2台）。位置は1点にまとめ、負荷は数だけ入れる
+        terms[c.kind].append(Terminal(c.kind, x, y, rid, load * cnt, note + (f"（{cnt}か所）" if cnt > 1 else ""), c.size))
+        n[c.kind] += cnt
     # 厨房図の接続点が入った室では、室の大きさから推定した流し・手洗器を取り除く（二重計上を避ける）。
     # 床排水（集水桝）は厨房図に含まれない設備工事なので残す
-    got = {t.room_id for k in ("CW", "D") for t in terms[k][len(terms[k]) - n[k]:]} if (n["CW"] or n["D"]) else set()
+    new_ = {k: terms[k][len0[k]:] for k in ("CW", "D")}
+    cnt_ = lambda t: int((re.search(r"（(\d)か所）", t.label) or [0, 1])[1])
+    got = {t.room_id for v in new_.values() for t in v}
     for d in R.designs:
         if d.room.id in got and any("室の大きさから推定" in w for w in d.warnings):
             est = {rules.FIXTURES[f.kind][0] for f in d.room.fixtures if f.kind != "sump"}
@@ -1199,8 +1226,8 @@ def _add_kitchen(R, plan, ksh, terms, opt):
                 terms[k][:] = [t for t in terms[k] if not (t.room_id == d.room.id and t.label in est | {"通気"})]
             d.room.fixtures = [f for f in d.room.fixtures if f.kind == "sump"]
             d.warnings = [w for w in d.warnings if "室の大きさから推定" not in w]
-            ncw = sum(1 for t in terms["CW"][len(terms["CW"]) - n["CW"]:] if t.room_id == d.room.id) if n["CW"] else 0
-            nd_ = sum(1 for t in terms["D"][len(terms["D"]) - n["D"]:] if t.room_id == d.room.id) if n["D"] else 0
+            ncw = sum(cnt_(t) for t in new_["CW"] if t.room_id == d.room.id)
+            nd_ = sum(cnt_(t) for t in new_["D"] if t.room_id == d.room.id)
             d.warnings.append(f"厨房図の接続点（給水{ncw}・排水{nd_}）を使い、推定した流し・手洗器は外しました"
                               "（床排水の集水桝は設備工事として残す）。")
     if _out:
@@ -1229,6 +1256,14 @@ def _by_room(plan, ts, dmax):
             wet.append(t)
         else:
             by.setdefault(t.room_id, []).append(t)
+    # プレハブ冷蔵・冷凍庫のドレンだけで外壁まで長く引かない。近く（8m以内）の作業室・倉庫の排水と同じ出口にまとめる（今宿 鮮魚冷凍庫・青果冷蔵庫）
+    cold = [i for i in by if 0 <= i < len(plan.rooms) and plan.rooms[i].use == "cold"]
+    warm = {i: list(g) for i, g in by.items() if i not in cold and plan.rooms[i].use != "shop"}
+    gap = lambda a, b: min(math.dist((s.x, s.y), (t.x, t.y)) for s in a for t in b)
+    for i in cold:
+        j = min(warm, key=lambda k: gap(by[i], warm[k]), default=None)
+        if j is not None and gap(by[i], warm[j]) <= 8000:
+            by[j] = by[j] + by.pop(i)
     out = []
     for g in by.values():
         out += _cluster(g, dmax * 2)
@@ -1913,6 +1948,8 @@ def _check_section(R: Result, cond: BuildingConditions, floor: FloorInfo, drain_
     for s in DUCT_SYSTEMS:
         for rt in R.routes.get(s, []):
             for a, b, lab in rt.segments:
+                if any(t.label == "給気口" for t in rt.terminals):
+                    continue            # 壁の給気口（天井より下の開口）。天井内を通るダクトではない
                 h = _duct_h_mm(lab) / 1000 + (rules.INSULATION if s != "SE" else 0)
                 mid = ((a[0] + b[0]) / 2, (a[1] + b[1]) / 2)
                 rm = _room_at(*mid)

@@ -104,7 +104,7 @@ def _l(a, b):
     return [(a, m), (m, b)]
 
 
-def route(R, plan, pts, sleeves=None, riser_fl=None, main_min=None):
+def route(R, plan, pts, sleeves=None, riser_fl=None, main_min=None, proposed=False):
     """排水点を近いものどうし床下横主管にまとめ、最寄りの外壁から屋外へ出す。戻り値 [(外壁の出口, 負荷)]。
     sleeves（構造図の基礎梁貫通孔）があれば、外壁の出口はその孔に限る（ドリームホープ館: 冷ケースの横主管は
     1通り・B通りの孔から屋外の桝へ。孔の外の桝はトラップ付き）。"""
@@ -160,7 +160,7 @@ def route(R, plan, pts, sleeves=None, riser_fl=None, main_min=None):
                       f"床下の横主管 {len(outs)} 系統にまとめ、放流先までの合計が短くなる外壁から屋外の排水管へ出しました"
                       "（油脂を含まないのでグリース阻集器は通さない。冷ケースのトラップ・間接排水は機器側で確認）。"
                       + (f"立上りは冷ケース図の記載どおり VP65A FL+{riser_fl} です。" if riser_fl else "")
-                      + ("外壁の出口は構造図の基礎梁貫通孔に限り、孔の外の桝はトラップ付きとしました（ドリームホープ館 機械-12 の「T」桝）。" if slv else ""))
+                      + ("外壁の出口は" + ("設備側で提案した孔" if proposed else "構造図の基礎梁貫通孔") + "に限り、孔の外の桝はトラップ付きとしました（ドリームホープ館 機械-12 の「T」桝）。" if slv else ""))
     return outs
 
 
