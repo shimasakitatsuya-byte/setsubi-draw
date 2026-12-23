@@ -16,8 +16,8 @@ from collections import defaultdict
 from . import owner_std
 from . import rules
 
-DUCTS = ("OA", "EA", "SE")
-PIPE_ORDER = ["CW", "HW", "D", "V", "DR", "R", "SP", "FH", "OA", "EA", "SE"]
+DUCTS = ("OA", "EA", "SE", "SA", "RA")
+PIPE_ORDER = ["CW", "HW", "D", "V", "DR", "R", "SP", "FH", "OA", "EA", "SE", "SA", "RA"]
 
 
 def _size(lab: str):

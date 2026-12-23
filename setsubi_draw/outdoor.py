@@ -12,8 +12,8 @@ from __future__ import annotations
 import math
 import re
 
-from shapely.geometry import Point, LineString
-from shapely.ops import substring
+from shapely.geometry import LineString, Point, Polygon
+from shapely.ops import substring, unary_union
 
 from . import modes, rules, sizing
 from .model import Route
@@ -270,6 +270,7 @@ def drain(R, plan, outlets, grease=None, label="汚水・雑排水", sewer_depth
     # ---- 深さの照合: 起点の管底 + 勾配×延長 が公設桝の管底より深くなる出口は、ポンプで圧送する
     # 起点の管底: 標準 0.6m。寒冷地は管の上端が凍結深度より深くなるよう 凍結深度＋0.15m（100A管＋余裕）
     start = max(rules.PIT_START_DEPTH, (frost_depth or 0) + 0.15, start_depth or 0)
+    R.sewer_profile = (start, S)       # 自動の点検で、屋外の管の途中の深さを出すのに使う
     if start_depth and start_note:
         notes.append(f"屋外排水の起点の管底は設計GL-{start:.2f}m としました（{start_note}）。")
     # 浄化槽（大型の合併浄化槽）は原水ポンプ槽を内蔵するので、流入の深さで建物側の汚水ポンプを決めない
@@ -512,6 +513,36 @@ def rain_size(area):
     return next((d for d, mx in rules.RAIN_PIPE_AREA if a <= mx * kk), rules.RAIN_PIPE_AREA[-1][0])
 
 
+def _inside_site(plan, p, q, margin=300):
+    """雨水桝 q が敷地境界の外（または境界まで margin mm 未満）なら、竪樋 p の側へ寄せて敷地内に収める。"""
+    sb = getattr(plan, "site_boundary", None) or []
+    if len(sb) < 3:
+        return q
+    inner = Polygon(sb).buffer(-margin)
+    if inner.contains(Point(q)) or not inner.contains(Point(p)):
+        return q
+    for k in range(19, 0, -1):
+        t = (p[0] + (q[0] - p[0]) * k / 20, p[1] + (q[1] - p[1]) * k / 20)
+        if inner.contains(Point(t)):
+            return t
+    return q
+
+
+PARTY_WALL_TOL = 700.0      # 界壁の線からこの距離 [mm] 以内の外壁は、界壁とみなす
+
+
+def on_party_wall(plan, p):
+    """外壁上の点 p が、隣の区画との界壁（建物条件 party_walls）にあるか。"""
+    return any(w.distance(p) <= PARTY_WALL_TOL for w in getattr(plan, "party_walls", None) or [])
+
+
+def free_wall(plan, line):
+    """外壁の線 line から界壁の部分を除いた線。全部が界壁なら line のまま返す。"""
+    party = getattr(plan, "party_walls", None) or []
+    rest = line.difference(unary_union([w.buffer(PARTY_WALL_TOL) for w in party])) if party else line
+    return line if rest.is_empty else rest
+
+
 def rain(R, plan, downspouts=None, roof_area=None, outfall=None, septic=False, how=None, ditch=False, cold=False):
     """雨水: 竪樋（なければ長辺の外壁に間隔 DOWNSPOUT_SPACING で仮定）から外周の雨水管で放流先へ。
     ditch=True（TRIAL標準）: 外周管でまとめず、竪樋ごとに雨水桝を経て最寄りの側溝へ短く接続する（郡山八山田 機械-03）。"""
@@ -534,7 +565,9 @@ def rain(R, plan, downspouts=None, roof_area=None, outfall=None, septic=False, h
         # 屋根伏図の「竪樋」が代表の数本だけ（鳥取大杙 A-10 4本→機械-03 約30本、赤穂細野 屋根伏図 4本）:
         # 1本あたりが雨水立て管 100A の許容屋根面積（SHASE-S206, 100mm/h で約470m²）を超えるなら代表の記載とみなす
         read_note = (f"屋根伏図の竪樋 {len(downspouts)} 本では1本あたり {A / len(downspouts):.0f}m² と過大なため代表の記載とみなし、")
-        downspouts = None
+        marked, downspouts = list(downspouts), None
+    else:
+        marked = []
     if not downspouts:
         how = f"竪樋の位置が読めないため、長辺の外壁に {rules.DOWNSPOUT_SPACING:.0f}m 間隔で仮定"
         ext = plan.outline.minimum_rotated_rectangle.exterior
@@ -562,6 +595,15 @@ def rain(R, plan, downspouts=None, roof_area=None, outfall=None, septic=False, h
                 p = Point(a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t)
                 q = plan.outline.exterior.interpolate(plan.outline.exterior.project(p))
                 downspouts.append((q.x, q.y))
+        if marked:
+            # 図面にある竪樋はその位置のまま残し、仮定した竪樋のうち、すぐ近くのものだけ除く
+            near = rules.DOWNSPOUT_SPACING * 500
+            downspouts = [tuple(m) for m in marked] + [p for p in downspouts if all(math.dist(p, m) > near for m in marked)]
+        if getattr(plan, "party_walls", None):
+            keep = [p for i, p in enumerate(downspouts) if i < len(marked) or not on_party_wall(plan, Point(p))]
+            if keep and len(keep) < len(downspouts):
+                how += f"（隣の区画との界壁に当たる {len(downspouts) - len(keep)} 本は置かない）"
+                downspouts = keep
     w = A / len(downspouts)                     # 竪樋1本あたりの屋根面積 [m2]
     site = getattr(plan, "site", None) or {}
     # 竪樋から桝・側溝までの横引きも横管なので、竪樋1本の屋根面積で選ぶ（郡山八山田: 424m2/本 → 150A・1/200。答えの150φと一致）
@@ -569,7 +611,7 @@ def rain(R, plan, downspouts=None, roof_area=None, outfall=None, septic=False, h
     if ditch:
         segs = []
         for p in downspouts:
-            q = rg.pt(rg.proj(p))
+            q = _inside_site(plan, p, rg.pt(rg.proj(p)))
             segs.append((tuple(p), q, f"RD {stub}A"))
             R.sources.setdefault((round(p[0]), round(p[1])), []).append("竪樋")
             R.sources.setdefault((round(q[0]), round(q[1])), []).append("雨水桝（泥だめ150以上）→ 側溝へ接続")

@@ -139,7 +139,14 @@ class BuildingConditions:
     count_check: list = field(default_factory=list)
     # 図面に機種と位置が書かれた空調 [{"room": 室名, "x", "y": 屋外機, "kw": 冷房能力, "label": 機種}]
     #   "design_model": true は意匠図の型番から読んだ能力（設備図の機器表ではない）。TRIAL では過去の機器表の値に直す。vent_units の design_model は風量が仮の値という印
+    #   "at": [[x, y], ...] は図面に描かれた室内機（天井カセット）の位置。同時ツインは2点（東水巻 A-10）。能力は点の数で等分する
     ac_units: list = field(default_factory=list)
+    # 図面に描かれた売場のエアー搬送ファンの位置 [[x, y], ...]。あれば台数・位置とも標準の割り付けより優先する（東水巻 A-10）
+    air_movers: list = field(default_factory=list)
+    # 消火ポンプが自分の区画にない店（複合の建物の1区画）の、消火管の受け口 [x, y, 名前]。SP・屋内消火栓の管をここから引く（東水巻 A-10「消防設備」）
+    fire_source: list = field(default_factory=list)
+    # 隣の区画・隣の建物に接する外壁（界壁） [[[x, y], [x, y], ...], ...]。ここには排水・空調ドレンの出口と竪樋を置かない（東水巻: 南と西の壁）
+    party_walls: list = field(default_factory=list)
     # 図面・開発図に書かれた機器と配管をそのまま写す: given_points [[x, y, 記号の文字]]、given_pipes [{"sys": "RD", "label": "RD 250A", "pts": [[x, y], ...]}]
     #   given_pipes に RD があれば雨水は自動で引かない（名古屋秋葉 開発図 雨水排水図）
     given_points: list = field(default_factory=list)
@@ -148,6 +155,10 @@ class BuildingConditions:
     detail_views: list = field(default_factory=list)   # 拡大図の範囲 [{name, box:[x0,y0,x1,y1], floor?}]。系統ごとにPNGを追加で描く
     store_transfer: bool | None = None  # TRIAL の倉庫（100m2以上）に送風機・換気扇を置く。False=倉庫の専用の換気を設けない。None=自動（寒冷地で売場に排気扇がある店は設けない。おいらせ・花巻）
     elec_points: list = field(default_factory=list)   # 屋外のキュービクル・発電機のそばの消火器の位置 [[x, y, 名前]]（花巻 機械-10）
+    # 意匠図に描かれたスプリンクラーのヘッドの位置 [[x, y], ...]（平面図座標 mm）。円の半径は sp_plan_radius に入れる。
+    #   描かれた位置は設備図と合った（富田林 A-10 は425個、機械図は426個）ので、柱割りの計算より優先する。
+    #   落としどころ版は描かれた所だけ、法令順守版は描かれていない室と届かない所に足す（桂川土居 A-10 は412個）
+    sp_points: list = field(default_factory=list)
     aux_points: list = field(default_factory=list)   # 図面の補助散水栓の位置 [[x, y]]。先に置き、足りない範囲だけ追加する
     drain_start_depth: float = 0.0     # 屋外排水の起点の管底深さ [m]（設計GLから。基礎梁の下を通す・構内の地盤が設計GLより低い等。0=標準）
     drain_start_note: str = ""         # その理由
@@ -160,6 +171,9 @@ class BuildingConditions:
     # 外壁から屋外の汚水管・雨水桝までの離れ [m]。0=標準（rules.PERIM_OFFSET・RAIN_OFFSET）。敷地境界が近い店で狭める（今宿 1通側は約1.0〜1.9m）
     sewer_offset: float = 0.0
     rain_offset: float = 0.0
+    # 設計GLより低い荷受場・トラックヤード [{"name": "荷受場", "box": [x0, y0, x1, y1], "gl": -0.85}]（平面図座標 mm、gl は床の高さ m）。
+    #   屋外の汚水管がその床下を通るとき、管底の深さが足りるかを点検する（下関長府 A-09 GL-850）
+    low_yards: list = field(default_factory=list)
     site_assumed: str = ""             # site_points の位置が仮定のときの根拠（図には「仮」と書く）
     # 図面の指定のグリース阻集器の容量 [L]（関連工事区分表・特記。今宿 A-02 は 50L）。0=TRIALの実績の表
     gt_liter: float = 0.0
@@ -172,8 +186,12 @@ class BuildingConditions:
     roof_condensers: list = field(default_factory=list)
     # 給気の取入口の位置 {室名: [x, y]}（図面に描かれている店）。なければ室に近い側面の外壁
     oa_inlets: dict = field(default_factory=dict)
-    # 売場の給気口を付けない範囲 [[x0, y0, x1, y1], ...]（平面図座標 mm）: 正面のポーチ・看板の壁・ガラス面など（立面図で確かめる）
+    # 売場と倉庫（自動のとき）の給気口を付けない範囲 [[x0, y0, x1, y1], ...]（平面図座標 mm）: 正面のポーチ・看板の壁・ガラス面・冷凍機の置場など（立面図で確かめる）
     shop_inlet_avoid: list = field(default_factory=list)
+    # 意匠図の配置図・立面図に印がある、売場の給気口の位置 [[x, y], ...] と、作業室の天井内の有圧換気扇の位置 [[x, y], ...]（平面図座標 mm）。
+    #   指定があれば過去の店の並びの代わりにこの位置を使う。給気口の数が計算の数と違うときは警告して自動の位置に戻す（関片倉 A-10 配置図）
+    shop_inlets: list = field(default_factory=list)
+    work_ceiling_fans: list = field(default_factory=list)
     # 倉庫の外壁の給気口 [[x, y, 風量 m3/h], ...]。指定すると、作業室と惣菜のフードの外気を倉庫・通路から入れ、売場からの送風機と惣菜の給気ファンを置かない
     #   （富田林 4,120×4、天理嘉幡 4,070×4）。None=自動（落としどころ版の温暖地の大きい店に付ける）、[]=付けない（名古屋秋葉・上熊本は売場から送風機）
     store_inlets: list | None = None
@@ -234,6 +252,9 @@ class BuildingConditions:
     spec_pages: list = field(default_factory=list)
 
     def __post_init__(self):
+        for y in self.low_yards:
+            if len(y.get("box") or []) != 4 or not -5 < y.get("gl", 0) < 0:
+                raise ValueError('low_yards は {"name": "荷受場", "box": [x0, y0, x1, y1], "gl": -0.85} の形で、gl は設計GLからの高さをメートル（下が負）で入れてください')
         if not 0 <= self.drain_under_beam < 5 or not 0 <= self.drain_under_beam_gap < 2:
             raise ValueError("drain_under_beam（基礎梁の下端の深さ）と drain_under_beam_gap はメートルで入れてください（例: 下端 GL-350 は 0.35）")
         if self.grid_lines and any(len(self.grid_lines.get(k) or []) < 3 for k in "xy"):

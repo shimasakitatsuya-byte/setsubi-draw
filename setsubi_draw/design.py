@@ -11,6 +11,8 @@ from shapely.ops import nearest_points, unary_union
 from .model import Plan, Room, Terminal
 from . import rules
 
+MOP_ROOM_NEAR = 5000      # 客用トイレ男子からこの距離 [mm] 以内の掃除用具庫に掃除流しが描かれていれば、男子便所には足さない
+
 
 @dataclass
 class Options:
@@ -42,6 +44,7 @@ class Options:
     vent_units: list = field(default_factory=list)   # 図面の換気扇（建物条件 vent_units）
     ac_units: list = field(default_factory=list)     # 図面の空調機（建物条件 ac_units）
     aux_points: list = field(default_factory=list)   # 図面の補助散水栓
+    sp_points: list = field(default_factory=list)    # 図面のスプリンクラーのヘッド（建物条件 sp_points）
     store_inlets: bool = False        # 作業室・惣菜の外気を倉庫の給気口から取る（建物条件 store_inlets）
     store_transfer: bool = True       # 倉庫（100m2以上）の換気扇・送風機を置く（TRIAL標準。おいらせの答えにはない）
     law: bool = False                 # 法令順守版（建物条件 drawing_mode。modes.py）
@@ -64,6 +67,7 @@ class Options:
                    kitchen_fuel=(getattr(c, "kitchen_fuel", "gas") or "gas").lower(),
                    vent_units=list(getattr(c, "vent_units", None) or []), ac_units=list(getattr(c, "ac_units", None) or []), ac_assumed=bool(getattr(c, "ac_units_note", "")),
                    aux_points=list(getattr(c, "aux_points", None) or []),
+                   sp_points=[tuple(p[:2]) for p in getattr(c, "sp_points", None) or []],
                    law=getattr(c, "drawing_mode", "") == "law",
                    warm=owner_std.is_warm_large(c),
                    small=owner_std.is_trial(c) and owner_std.is_small(c.total_area),
@@ -141,6 +145,13 @@ def _sprinkler_points(room: Room, r_mm: float):
         for j in range(ny):
             p = Point(minx + dx * (i + .5), miny + dy * (j + .5))
             if room.poly.buffer(r_mm * 0.3).contains(p):
+                if not room.poly.contains(p):          # L字形の室: 角の外へ出た点は室の中（壁から0.5m）へ寄せる（東水巻 倉庫）
+                    q = room.poly.buffer(-500)
+                    if q.is_empty:
+                        q = room.poly
+                    p = nearest_points(q, p)[0]
+                    if any(math.dist((p.x, p.y), o) < 500 for o in pts):
+                        continue
                 pts.append((p.x, p.y))
     return _fill_sp(room, r_mm, pts)
 
@@ -315,6 +326,7 @@ def design_rooms(plan: Plan, opt: Options):
     terms: dict[str, list[Terminal]] = {k: [] for k in rules.SYSTEMS}
     h = opt.ceiling_h
     rooms_use = {r.name: r.use for r in plan.rooms}
+    sp_drawn = _assign_sp(plan, opt.sp_points)
     for room in plan.rooms:
         d = RoomDesign(room)
         A = room.area_m2
@@ -642,6 +654,9 @@ def design_rooms(plan: Plan, opt: Options):
                 pts_.append((p_.x, p_.y))
                 units_.append(owner_std.AC_SEIKA_SHOP_KW)
                 d.warnings.append(f"青果作業室の前の売場に、売場の空調とは別の {owner_std.AC_SEIKA_SHOP_KW:g}kW を1台置きました（TRIAL標準。郡山八山田・宮田・名古屋秋葉・上熊本・花巻・今宿の機器表の「店舗（青果）」）。")
+            drawn = bool(au) and all(a.get("at") for a in au)          # 室内機の位置が図面にある（同時ツインは1台の屋外機に2点）
+            if drawn:
+                units_, pts_ = zip(*[(a["kw"] / len(a["at"]), p) for a in au for p in a["at"]])
             for unit, (x, y) in zip(units_, pts_):
                 d.indoor_units.append((x, y, unit))
                 terms["R"].append(Terminal("R", x, y + 300, room.id, unit, f"{unit}kW"))
@@ -694,7 +709,9 @@ def design_rooms(plan: Plan, opt: Options):
             elif "生ごみ" in nm_ or "生ゴミ" in nm_:
                 room.fixtures = [FixtureInsert("sump", c.x, c.y, "推定（生ごみ庫のバスケット桝 DT。ドリームホープ館 器具表）")]
         if (opt.store_rules and u == "toilet" and "客用" in (room.name or "") and "男" in (room.name or "")
-                and not any(f.kind == "mop" for f in room.fixtures)):
+                and not any(f.kind == "mop" for f in room.fixtures)
+                # 図面で客用トイレの近くの掃除用具庫に掃除流しがある店は、男子便所に足さない（須恵旅石・下関長府・日向日知屋）
+                and not any(f.kind == "mop" for r in plan.rooms if "掃除" in (r.name or "") and r.poly.distance(room.poly) < MOP_ROOM_NEAR for f in r.fixtures)):
             from .model import FixtureInsert
             c = room.poly.representative_point()
             room.fixtures = room.fixtures + [FixtureInsert("mop", c.x, c.y, "推定（客用トイレ男子の掃除流し SK。ドリームホープ館 器具表）")]
@@ -754,7 +771,16 @@ def design_rooms(plan: Plan, opt: Options):
                 sp_inc = True
         if sp_exc and opt.sprinkler:
             d.warnings.append("SPヘッドを設けない（消防法施行規則13条3項: 機械室その他これらに類する室）。補助散水栓で包含。")
-        if opt.sprinkler and not sp_exc and (sp_inc or cold_sp or (u not in rules.SP_EXEMPT_USES and unk_ok and in_scope)):
+        drawn = sp_drawn.get(room.id, [])
+        if opt.sprinkler and drawn:
+            r = (opt.sp_radius or rules.SP_RADIUS[opt.building]) * 1000
+            d.sp_heads = len(drawn)
+            d.warnings.append(f"スプリンクラーのヘッドは、意匠図に描かれた位置に置きました（{len(drawn)}個。建物条件 sp_points）。")
+            for (x, y) in drawn:
+                terms["SP"].append(Terminal("SP", x, y, room.id, 1, "SPヘッド", radius=r))
+        elif opt.sprinkler and opt.sp_points and not opt.law:
+            d.warnings.append("意匠図にスプリンクラーのヘッドが描かれていない室なので、設けません（補助散水栓で包含。建物条件 sp_points）。")
+        elif opt.sprinkler and not sp_exc and (sp_inc or cold_sp or (u not in rules.SP_EXEMPT_USES and unk_ok and in_scope)):
             if cold_sp and opt.cold_region:
                 d.warnings.append("寒冷地のためプレファブ冷蔵・冷凍庫にもSPヘッドを設けます（庫内は凍結するので乾式・予作動式"
                                   "または不凍液充填の配管とする。所轄消防と協議）。")
@@ -808,7 +834,7 @@ def design_rooms(plan: Plan, opt: Options):
     if opt.hydrant:
         terms["FH"] = _place_hydrants(plan, rules.FH_RADIUS[opt.hydrant_type] * 1000)
     if opt.sprinkler and opt.law:
-        _fill_sp_gaps(plan, designs, terms)
+        _fill_sp_gaps(plan, designs, terms, drawn=bool(opt.sp_points))
     # ---- 補助散水栓（規則13条の6第4項）: SPヘッドを設けない部分をSP配管から包含
     if opt.sprinkler and opt.sp_aux:
         covered = {t.room_id for t in terms["SP"]}
@@ -868,8 +894,19 @@ def _estimate_fixtures(room):
                           "推定") for i, k in enumerate(kinds)]
 
 
-def _fill_sp_gaps(plan, designs, terms):
-    """法令順守版: 柱の通り芯に合わせた並べ方で散水が届かない所（0.3m2以上。selfcheck と同じ基準）に、ヘッドを足す。"""
+def _assign_sp(plan, points):
+    """意匠図に描かれたヘッドを室ごとに分ける {室の id: [(x, y)]}。室の外（ポーチの庇の下など）の物は、いちばん近い室に付ける。"""
+    out = {}
+    for x, y in points:
+        p = Point(x, y)
+        room = min(plan.rooms, key=lambda r: r.poly.distance(p), default=None)
+        if room is not None:
+            out.setdefault(room.id, []).append((x, y))
+    return out
+
+
+def _fill_sp_gaps(plan, designs, terms, drawn=False):
+    """法令順守版: 意匠図のヘッドや柱の通り芯に合わせた並べ方で散水が届かない所（0.3m2以上。selfcheck と同じ基準）に、ヘッドを足す。"""
     heads = [t for t in terms["SP"] if t.label != "補助散水栓"]
     if not heads:
         return
@@ -896,7 +933,7 @@ def _fill_sp_gaps(plan, designs, terms):
             cover, gap, n = cover.union(c), gap.difference(c), n + 1
         if n:
             d.sp_heads += n
-            d.warnings.append(f"法令順守版: 柱の通り芯に合わせた並べ方では散水が届かない所があるため、ヘッドを {n} 個足しました（消防法施行令12条2項2号・施行規則13条の2の水平距離）。")
+            d.warnings.append(f"法令順守版: {'意匠図のヘッド' if drawn else '柱の通り芯に合わせた並べ方'}では散水が届かない所があるため、ヘッドを {n} 個足しました（消防法施行令12条2項2号・施行規則13条の2の水平距離）。")
 
 
 def _place_hydrants(plan: Plan, r_mm: float, area=None, fixed=()):
