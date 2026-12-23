@@ -643,7 +643,9 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
                                       "作図していません。トラックヤードの排水計画（ピット位置・放流先）の資料を共有してください。")
                 if getattr(floor, "case_drain", None):
                     from . import case_drain
-                    cpts = case_drain.read(floor.case_drain, plan)
+                    # 同じ層に描かれたプレハブ冷蔵庫の排水（器具 cold_drain）は冷ケースではないので除く（苫小牧錦岡 A-10: 37か所のうち9か所）
+                    cold = [f[:2] for f in getattr(floor, "fixture_points", None) or [] if f[2] == "cold_drain"]
+                    cpts = [p for p in case_drain.read(floor.case_drain, plan) if all(math.dist(p, c) > 500 for c in cold)]
                     rfl = floor.case_drain.get("_riser_fl") if isinstance(floor.case_drain, dict) else None
                     if cpts and owner_std.is_trial(cond):
                         slv = getattr(cond, "beam_sleeves", None)
