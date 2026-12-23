@@ -12,11 +12,11 @@ import unicodedata
 from collections import defaultdict
 from dataclasses import dataclass, field
 
-from shapely.ops import unary_union
+from shapely.ops import nearest_points, unary_union
 from shapely.geometry import LineString, Point, Polygon
 
 from . import laws, modes, owner_std, selfcheck, store_air
-from . import io_input, analyze, design, router, sizing, rules, requirements
+from . import io_input, analyze, design, router, sizing, rules, requirements, outdoor
 from .conditions import BuildingConditions, FloorInfo
 from .model import Plan, Route, Terminal
 
@@ -262,6 +262,7 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
     hood_note = _detail_hoods(cond, plan, opt) if owner_std.is_trial(cond) else []
     if cond.grid_lines:
         plan.grid_lines = (sorted(cond.grid_lines["x"]), sorted(cond.grid_lines["y"]))
+    plan.party_walls = [LineString(p) for p in getattr(cond, "party_walls", None) or []]
     mode = modes.check(cond)
     air_notes = store_air.warm_layout(plan, cond, opt, mode) if owner_std.is_trial(cond) else []
     designs, terms = design.design_rooms(plan, opt)
@@ -682,7 +683,6 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
                                                                           riser_fl=rfl)]
                     else:
                         R.warnings.append("冷ケースの排水点を読み取れませんでした（ピット掘込図の層・円の半径を確認）。")
-                from . import outdoor
                 sd_, sn_ = getattr(cond, "drain_start_depth", 0.0), getattr(cond, "drain_start_note", "")
                 ub_ = _under_beam(R, cond, [(a, w) for a, w, _ in outs])
                 if ub_ > sd_:
@@ -770,7 +770,6 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
             if (owner_std.is_trial(cond) or cond.fire_use == "4") and (tank_out is not None or site.get("meter")):
                 # TRIAL標準・物販店舗（ドリームホープ館 機械-13「床下給水配管を天井内配管に変更」も同じ）: 受水槽（または量水器）から最寄りの外壁で1か所引き込み、1階天井配管で各室へ下ろす
                 # （郡山八山田 機械-04 ※3・※4・※11、草津矢橋 竣工図。作業室は FL+2,000 以下に露出させない）
-                from . import outdoor
                 org = tank_out if tank_out is not None else site["meter"]
                 L = 0.0
                 tgroups = _by_compartment(plan, ts)
@@ -790,7 +789,6 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
                                   + ("寒冷地のため屋内の給水管の各所に水抜き弁、天井の 25A 以下はテープヒーター巻、引込み部に水抜栓。"
                                      if getattr(cond, "cold_region", False) else ""))
             elif tank_out is not None:
-                from . import outdoor
                 tgroups = _by_compartment(plan, ts)
                 L = 0.0
                 for tg in tgroups:
@@ -804,7 +802,6 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
                                   + "器具群に近い外壁から引き込みました。量水器から受水槽までは配置図で確認してください。")
             elif site.get("meter"):
                 # 量水器から建物外周を地中で回し、器具群に近い外壁で引き込む（売場の天井・防火区画を通さない）
-                from . import outdoor
                 # 防火区画ごとに器具をまとめ、区画ごとに外壁から引き込む（区画を屋内で貫通しない）
                 tgroups = _by_compartment(plan, ts)
                 L = 0.0
@@ -824,9 +821,12 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
                 R.warnings.append("給水は受水槽がないため水道直結とし、屋外（量水器側）から外壁を貫通して引き込みました。"
                                   "量水器・引込み位置は配置図で確認してください。")
             continue
-        elif sysk in ("SP", "FH") and pump_room is not None:
+        elif sysk in ("SP", "FH") and (pump_room is not None or getattr(cond, "fire_source", None)):
             # 消火ポンプ室（消火水槽・加圧送水装置）がある場合はそこを起点にする
-            c = pump_room.poly.representative_point()
+            # 複合の建物の1区画でポンプ室が別の区画にある店は、図面の消火管の受け口（fire_source）を起点にする
+            fs = getattr(cond, "fire_source", None)
+            c = Point(fs[0], fs[1]) if fs else pump_room.poly.representative_point()
+            src_nm = (fs[2] if len(fs) > 2 else "消火管の受け口") if fs else f"消火ポンプ（{pump_room.name}）"
             # 流水検知装置1個の警戒区域は3,000m2以下。超えるときは防火区画ごとに系統を分ける
             sp_a = sum(plan.rooms[i].area_m2 for i in {t.room_id for t in ts} if i >= 0)
             lim = modes.SP_ZONE_MAX if getattr(cond, "drawing_mode", "") == modes.PRACTICE and owner_std.is_trial(cond) else rules.SP_ZONE_MAX
@@ -836,7 +836,7 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
                 sub = _by_compartment(plan, g) if len(parts) > 1 else [g]
                 for g2 in sub[1:]:
                     _route_pipe(sysk, (c.x, c.y), g2, False)
-                _route_pipe(sysk, (c.x, c.y), sub[0], False, "消火ポンプ（" + pump_room.name + "）" if k == 0 else f"SP 流水検知装置（{len(parts)}系統）")
+                _route_pipe(sysk, (c.x, c.y), sub[0], False, src_nm if k == 0 else f"SP 流水検知装置（{len(parts)}系統）")
             if len(parts) > 1:
                 za = [sum(plan.rooms[i].area_m2 for i in {t.room_id for t in g} if i >= 0) for g in parts]
                 R.warnings.append(f"SP は流水検知装置を {len(parts)} 個とし、防火区画をまたがないように系統を分けました（"
@@ -846,7 +846,8 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
                                       "苫小牧錦岡の設備図（店舗(1)＋倉庫・通路で約4,000m2）に合わせた数で、所轄消防の了解が要ります。")
             elif sysk == "SP" and sp_a > rules.SP_ZONE_MAX:
                 R.warnings.append(f"SP の警戒区域が {sp_a:,.0f}m2 で {rules.SP_ZONE_MAX:,}m2 を超えます。流水検知装置を増やして系統を分けてください。")
-            R.warnings.append(f"{sysk} は{pump_room.name}（消火水槽・加圧送水装置）を起点としました。")
+            R.warnings.append(f"{sysk} は{src_nm}を起点としました。消火水槽と加圧送水装置はこの区画の外にあるので、建物全体の消火設備の図で、受け口の口径と圧力、流水検知装置の置き場所を確かめてください。" if fs else
+                              f"{sysk} は{pump_room.name}（消火水槽・加圧送水装置）を起点としました。")
             continue
         elif (sysk in ("V", "DR") and cond.floors_above == 1 and cond.floors_below == 0
               and not any(r.use in ("ps", "ds") for r in plan.rooms)):
@@ -909,6 +910,10 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
             fixed_r = []
             for rid, g in byroom.items():
                 au = [a for a in opt.ac_units if a["room"] == plan.rooms[rid].name]
+                if au and all(a.get("at") for a in au):          # 図面の室内機: 屋外機ごとの組をそのまま使う
+                    it = iter(g)
+                    fixed_r += [(Point(a["x"], a["y"]), [next(it) for _ in a["at"]]) for a in au]
+                    continue
                 if au and len(au) == len(g):
                     fixed_r += _ac_assign(au, g)
                     continue
@@ -1350,7 +1355,6 @@ def _under_beam(R, cond, outs):
         R.warnings.append("基礎梁の孔（beam_sleeves）と梁下通し（drain_under_beam）の両方が指定されています。排水は孔から外へ出し、梁下通しは使っていません。"
                           "どちらにするか構造図で確かめてください（要確認）。")
         return 0.0
-    from . import outdoor
     gap, need = cond.drain_under_beam_gap, []
     for a, w in outs:
         at = [int(m.group(1)) for rt in R.routes.get("D", []) if math.dist(rt.source, a) < 1 for p, q, lab in rt.segments
@@ -1493,7 +1497,7 @@ def _outfall_clear(plan, ts, sleeves=None):
                 return (p.x, p.y)
         if sl:
             return (sl[0].x, sl[0].y)
-    cands = sorted((ext.interpolate(i / n, normalized=True) for i in range(n)),
+    cands = sorted((p for p in (ext.interpolate(i / n, normalized=True) for i in range(n)) if not outdoor.on_party_wall(plan, p)),
                    key=lambda p: math.hypot(p.x - cx, p.y - cy))
     for p in cands[:60]:
         ln = LineString([(cx, cy), (p.x, p.y)])
@@ -1929,6 +1933,9 @@ def _by_wall(plan, ts, gap):
     """末端を、防火区画と最寄りの外壁の面ごとにまとめる。面に沿って gap [mm] より離れた所で分ける。"""
     cs = list(plan.outline.simplify(300).exterior.coords)
     walls = [LineString([a, b]) for a, b in zip(cs[:-1], cs[1:]) if math.dist(a, b) >= 3000]
+    if getattr(plan, "party_walls", None):          # 界壁の側には出口を作れないので、残りの外壁の面だけで分ける
+        free = [outdoor.free_wall(plan, w) for w in walls]
+        walls = [g for f in free for g in getattr(f, "geoms", [f]) if g.length >= 3000]
     if not walls:
         return [ts]
     out = []
@@ -1976,8 +1983,7 @@ def _outfall(plan, ts):
     """末端群に最も近い外壁上の点（屋外桝への排水出口）。"""
     cx = sum(t.x for t in ts) / len(ts)
     cy = sum(t.y for t in ts) / len(ts)
-    ext = plan.outline.exterior
-    p = ext.interpolate(ext.project(Point(cx, cy)))
+    p = nearest_points(outdoor.free_wall(plan, plan.outline.exterior), Point(cx, cy))[0]
     return (p.x, p.y)
 
 

@@ -531,6 +531,21 @@ for cc_, md_, wm_ in ((dataclasses.replace(c13_, store_inlets=[]), "practice", T
     oo_ = design.Options(sprinkler=False, owner="trial", warm=wm_)
     sa12_.warm_layout(pl13_, cc_, oo_, md_)
     assert not oo_.store_inlets and sa12_.store_inlet_list(pl13_, [], dataclasses.replace(cc_, store_inlets=[])) == [], (md_, wm_)
+# 東水巻: 隣の区画との界壁には、排水の出口も竪樋も置かない。図面の竪樋は少なくても位置を残す
+from shapely.geometry import LineString as LS14_
+from setsubi_draw import outdoor as od14_
+pl14_ = Ns_(outline=box(0, 0, 60000, 40000), rooms=[], fire_lines=[], texts=[], party_walls=[LS14_([(0, 0), (0, 40000)]), LS14_([(0, 40000), (40000, 40000)])])
+assert engine._outfall(pl14_, [Ns_(x=1000, y=20000)])[1] == 0, engine._outfall(pl14_, [Ns_(x=1000, y=20000)])
+assert engine._outfall(pl14_, [Ns_(x=50000, y=39000)])[1] == 40000
+R14_ = Ns_(warnings=[], sources={}, routes={})
+od14_.rain(R14_, pl14_, downspouts=[(50000, 40000)], roof_area=2400, ditch=True)
+ds14_ = [k for k, v in R14_.sources.items() if "竪樋" in v]
+assert (50000, 40000) in ds14_ and len(ds14_) >= 4 and not any(y_ > 39000 and x_ < 40000 for x_, y_ in ds14_), ds14_
+del pl14_.party_walls
+assert engine._outfall(pl14_, [Ns_(x=1000, y=20000)]) == (0, 20000)
+#   L字形の室でも、ヘッドは室の中だけに置く
+rm14_ = Room(id=0, poly=box(0, 0, 9000, 30000).union(box(0, 0, 21000, 9500)), name="倉庫", use="storage")
+assert all(rm14_.poly.contains(Point(p_)) for p_ in design._sprinkler_points(rm14_, 2600))
 try:
     BuildingConditions(grid_lines={"x": [0, 1]})
     raise SystemExit("grid_lines の検査が効いていない")
