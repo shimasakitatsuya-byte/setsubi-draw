@@ -141,6 +141,13 @@ def _sprinkler_points(room: Room, r_mm: float):
         for j in range(ny):
             p = Point(minx + dx * (i + .5), miny + dy * (j + .5))
             if room.poly.buffer(r_mm * 0.3).contains(p):
+                if not room.poly.contains(p):          # L字形の室: 角の外へ出た点は室の中（壁から0.5m）へ寄せる（東水巻 倉庫）
+                    q = room.poly.buffer(-500)
+                    if q.is_empty:
+                        q = room.poly
+                    p = nearest_points(q, p)[0]
+                    if any(math.dist((p.x, p.y), o) < 500 for o in pts):
+                        continue
                 pts.append((p.x, p.y))
     return _fill_sp(room, r_mm, pts)
 
@@ -642,6 +649,9 @@ def design_rooms(plan: Plan, opt: Options):
                 pts_.append((p_.x, p_.y))
                 units_.append(owner_std.AC_SEIKA_SHOP_KW)
                 d.warnings.append(f"青果作業室の前の売場に、売場の空調とは別の {owner_std.AC_SEIKA_SHOP_KW:g}kW を1台置きました（TRIAL標準。郡山八山田・宮田・名古屋秋葉・上熊本・花巻・今宿の機器表の「店舗（青果）」）。")
+            drawn = bool(au) and all(a.get("at") for a in au)          # 室内機の位置が図面にある（同時ツインは1台の屋外機に2点）
+            if drawn:
+                units_, pts_ = zip(*[(a["kw"] / len(a["at"]), p) for a in au for p in a["at"]])
             for unit, (x, y) in zip(units_, pts_):
                 d.indoor_units.append((x, y, unit))
                 terms["R"].append(Terminal("R", x, y + 300, room.id, unit, f"{unit}kW"))

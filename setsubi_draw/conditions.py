@@ -139,7 +139,14 @@ class BuildingConditions:
     count_check: list = field(default_factory=list)
     # 図面に機種と位置が書かれた空調 [{"room": 室名, "x", "y": 屋外機, "kw": 冷房能力, "label": 機種}]
     #   "design_model": true は意匠図の型番から読んだ能力（設備図の機器表ではない）。TRIAL では過去の機器表の値に直す。vent_units の design_model は風量が仮の値という印
+    #   "at": [[x, y], ...] は図面に描かれた室内機（天井カセット）の位置。同時ツインは2点（東水巻 A-10）。能力は点の数で等分する
     ac_units: list = field(default_factory=list)
+    # 図面に描かれた売場のエアー搬送ファンの位置 [[x, y], ...]。あれば台数・位置とも標準の割り付けより優先する（東水巻 A-10）
+    air_movers: list = field(default_factory=list)
+    # 消火ポンプが自分の区画にない店（複合の建物の1区画）の、消火管の受け口 [x, y, 名前]。SP・屋内消火栓の管をここから引く（東水巻 A-10「消防設備」）
+    fire_source: list = field(default_factory=list)
+    # 隣の区画・隣の建物に接する外壁（界壁） [[[x, y], [x, y], ...], ...]。ここには排水・空調ドレンの出口と竪樋を置かない（東水巻: 南と西の壁）
+    party_walls: list = field(default_factory=list)
     # 図面・開発図に書かれた機器と配管をそのまま写す: given_points [[x, y, 記号の文字]]、given_pipes [{"sys": "RD", "label": "RD 250A", "pts": [[x, y], ...]}]
     #   given_pipes に RD があれば雨水は自動で引かない（名古屋秋葉 開発図 雨水排水図）
     given_points: list = field(default_factory=list)

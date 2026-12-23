@@ -617,7 +617,9 @@ def place(R, plan, designs, supply_fans=None, small=False, practice=False, inlet
         base = ys or [s0.poly.exterior.interpolate(i / 8, normalized=True) for i in range(8)]
         x0, x1 = min(p.x for p in base), max(p.x for p in base)
         y0, y1 = min(p.y for p in base), max(p.y for p in base)
-        spots = _along_side(plan, shops, n, fans) if small else []
+        drawn = [tuple(p[:2]) for p in getattr(cond, "air_movers", None) or []]        # 図面に描かれた位置
+        n = len(drawn) or n
+        spots = drawn or (_along_side(plan, shops, n, fans) if small else [])
         for x, y in spots:
             put(Point(x, y), f"エアー搬送ファン {owner_std.AIR_MOVER_M3H}m3/h")
         for i in range(0 if spots else n):
@@ -629,4 +631,4 @@ def place(R, plan, designs, supply_fans=None, small=False, practice=False, inlet
             if not s0.poly.contains(p) and not inner.is_empty:        # 作業室が売場に食い込む形の店（今宿）で、作業室の中に落ちないようにする
                 p = inner.exterior.interpolate(inner.exterior.project(p)) if inner.geom_type == "Polygon" else inner.representative_point()
             put(p, f"エアー搬送ファン {owner_std.AIR_MOVER_M3H}m3/h")
-        R.warnings.append(f"売場にエアー搬送ファン（{owner_std.AIR_MOVER_M3H} m3/h）を {n} 台置きました（TRIAL標準。空気を混ぜるだけで換気量には数えません。位置は現場で調整）。")
+        R.warnings.append(f"売場にエアー搬送ファン（{owner_std.AIR_MOVER_M3H} m3/h）を {n} 台置きました（" + ("台数と位置は平面図のとおり、風量は過去の店の値" if drawn else "TRIAL標準") + "。空気を混ぜるだけで換気量には数えません。位置は現場で調整）。")
