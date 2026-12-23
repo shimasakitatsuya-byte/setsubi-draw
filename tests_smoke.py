@@ -250,6 +250,17 @@ assert sp9_ == [18000, 25000, 50000], sp9_
 pit9_ = lambda h_: {(round(x_), round(y_)) for x_, y_ in od_.gravity_net(None, rg9_, 40000, [(10000, 5)], trunk=True, min_size=150, pit_gap=13.0, holes=h_)[1]}
 assert pit9_(None) == {(10000, 0), (20000, 0), (30000, 0)} and pit9_(sp9_) == {(10000, 0), (18000, 0), (25000, 0), (32500, 0)}, (pit9_(None), pit9_(sp9_))
 assert engine._given_holes(BuildingConditions(fire_use="4", beam_sleeves=[[1, 2]])) == [(1, 2)] and engine._given_holes(BuildingConditions(fire_use="4", beam_sleeves=[[1, 2]], beam_sleeves_proposed=True)) == []
+# 消火器: 置いた位置のままで、床のどこからも縦横に歩いて EXT_WALK_PLAN 以内。火を使う調理の室には中に1本
+from setsubi_draw import analyze as an_
+from setsubi_draw.model import Plan as Plan_
+pl_ = Plan_([], [], [])
+an_.rooms_from_polys(pl_, [{"name": "売場", "poly": [[0, 0], [50000, 0], [50000, 40000], [0, 40000]]},
+                           {"name": "惣菜作業室", "poly": [[50000, 0], [58000, 0], [58000, 6000], [50000, 6000]]},
+                           {"name": "倉庫", "poly": [[50000, 6000], [58000, 6000], [58000, 40000], [50000, 40000]]}])
+e_ = engine._extinguisher_points(pl_.rooms, ru_.EXT_WALK_PLAN * 1000)
+far_ = max(min(abs(x_ - a_) + abs(y_ - b_) for a_, b_ in e_) for x_ in range(500, 58000, 1000) for y_ in range(500, 40000, 1000))
+assert far_ <= ru_.EXT_WALK_PLAN * 1000 and 8 <= len(e_) <= 16, (far_, len(e_))
+assert any(50000 < a_ < 58000 and 0 < b_ < 6000 for a_, b_ in e_), e_
 # 花巻 A-09: 図面の汚水桝のつながりのとおりに引く。給水の深さは図面と寒冷地の標準の深い方。吐出口が荷捌きの外側の外壁ならそこまで引く
 F7_ = FloorInfo(name="1F", level=1, path="samples/sample_office.dxf",
                 room_polys=[{"name": "売場", "poly": [[0, 0], [60000, 0], [60000, 30000], [0, 30000]]},
