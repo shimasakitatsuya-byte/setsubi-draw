@@ -154,6 +154,7 @@ class BuildingConditions:
     sewer_depth: float = 0.0           # 公設汚水桝の管底深さ [m]（0=配置図の桝リストから、なければ rules.SEWER_DEPTH）
     # 放流先・引込みの位置を図面座標(mm)で直接指定（PDFの開発図など配置図JWWで読めない資料から）:
     #   {"sewer": (x, y), "meter": (x, y), "rain": (x, y)}。配置図の読取り結果より優先
+    #   "trackyard_pump": (x, y) は排水ポンプ槽、"meter_via": [(x, y), ...] は量水器から建物までの引込み管の経路の点
     site_points: dict = field(default_factory=dict)
     outdoor_yard: list = field(default_factory=list)   # 空調屋外機置場の線 [[x, y], ...]（平面図座標 mm）。TRIAL・物販の室ごとのパッケージで使う
     outdoor_yard_note: str = ""        # その根拠（図面名・記載）

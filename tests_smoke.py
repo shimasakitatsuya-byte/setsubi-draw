@@ -107,6 +107,22 @@ ds_, tm_ = design.design_rooms(NS(rooms=[Room(id=0, poly=box(0, 0, 2000, 2000), 
 assert not tm_["OA"] and any("0.2m/s" in w and "足りません" in w for w in ds_[0].warnings)
 sq = box(0, 0, 60000, 40000)
 assert engine._clear_point(NS(outline=sq), Point(30000, 0), [(30000, 0)])[0].distance(Point(30000, 0)) >= rules.AIR_INTAKE_CLEAR
+# 荷捌き（外に開いた所）は屋外とみなし、給排気口は建物側の壁に付ける
+from shapely.geometry import box as _bx
+from setsubi_draw import router as _rt
+_hall, _yard = NS(id=0, use="workroom", poly=_bx(0, 0, 10000, 10000)), NS(id=1, use="outdoor", poly=_bx(10000, 0, 15000, 10000))
+_pl = NS(outline=_bx(0, 0, 15000, 10000), rooms=[_hall, _yard], beam_lines=[], fire_lines=[])
+_w = engine._air_wall(_pl)
+assert abs(_w.interpolate(_w.project(Point(9000, 5000))).x - 10000) < 50
+_g = _rt.Grid(_pl, res=200.0)
+_n = int((_g.cost == _rt.OUTSIDE).sum())
+_g.open_yard(True)
+assert int((_g.cost == _rt.OUTSIDE).sum()) > _n
+_g.open_yard(False)
+assert int((_g.cost == _rt.OUTSIDE).sum()) == _n
+# 図に出す記号: 排水ポンプ槽・浄化槽は衛生図、量水器は給水の図
+from setsubi_draw import output as _out
+assert _out._src_visible(["PD-1 トラックヤード排水ポンプ槽"], ["D"]) and _out._src_visible(["量水器（配置図）"], ["CW"])
 try:
     analyze.rooms_from_polys(NS(rooms=[], outline=None, texts=[]), [{"name": "a", "poly": [[0, 0], [5000, 0], [5000, 5000], [0, 5000]]},
                                                                   {"name": "b", "poly": [[4000, 0], [9000, 0], [9000, 5000], [4000, 5000]]}])

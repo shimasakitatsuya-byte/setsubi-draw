@@ -222,9 +222,10 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
     if sp_ and floor.level == min(f.level for f in cond.floors):
         plan.site = dict(plan.site or {"sewer": None, "meter": None, "main": None, "rain": None, "sewer_depth": 0.0})
         for k, v in sp_.items():
-            plan.site[k] = tuple(v)
+            if k != "meter_via":                 # 引込み管の経路の点の列は位置ではない
+                plan.site[k] = tuple(v)
         finish_notes.append("放流先・引込み位置を建物条件の指定で設定: " + "・".join(
-            {"sewer": "浄化槽" if getattr(cond, "septic", False) else "公設汚水桝", "meter": "量水器", "rain": "雨水の放流先", "main": "給水本管"}.get(k, k) for k in sp_))
+            {"sewer": "浄化槽" if getattr(cond, "septic", False) else "公設汚水桝", "meter": "量水器", "rain": "雨水の放流先", "main": "給水本管", "meter_via": "給水引込みの経路"}.get(k, k) for k in sp_))
     plan.septic = bool(getattr(cond, "septic", False))
     floor_area = sum(r.area_m2 for r in plan.rooms)
     if not cond.total_area:
@@ -258,6 +259,8 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
         duct = system in DUCT_SYSTEMS
         # 梁・防火区画の横断はダクトほど不利（梁貫通・FD）なのでペナルティを大きくする
         grid.set_penalty(beam=8.0 if duct else 1.0, fire=15.0 if duct else 6.0)
+        # 給排気のダクトは、荷捌きのように外に開いた所を屋外とみなして、建物側の壁で止める
+        grid.open_yard(system in ("EA", "OA"))
         roots = grid.outside_cells_near(grid.cell(*root_xy)) if root_is_outside else {grid.cell(*root_xy)}
         parent, cells, failed = router.build_tree(grid, roots, ts, next(iter(roots)))
         for t in failed:
@@ -307,7 +310,8 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
             rest = [t for t in ts if not getattr(t, "outlet", None)]
             jobs += [(rid, [t for t in own if t.outlet == o], Point(o)) for o in dict.fromkeys(t.outlet for t in own)] + ([(rid, rest, plan.rooms[rid].poly.centroid)] if rest else [])
         for rid, ts, to in jobs:
-            p = plan.outline.exterior.interpolate(plan.outline.exterior.project(to))
+            air = _air_wall(plan)
+            p = air.interpolate(air.project(to))
             if sysk == "OA":
                 q, ok = _clear_point(plan, p, _outlets(R, designs), [(a["x"], a["y"]) for a in getattr(cond, "ac_units", None) or []])
                 if not ok:
@@ -672,9 +676,10 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
                 tgroups = _by_compartment(plan, ts)
                 for tg in tgroups:
                     ext = plan.outline.exterior
-                    q = ext.interpolate(ext.project(Point(org)))
+                    via = [] if tank_out is not None else [tuple(map(float, v)) for v in (cond.site_points or {}).get("meter_via", [])]
+                    q = ext.interpolate(ext.project(Point(via[-1] if via else org)))
                     entry = (q.x, q.y)
-                    L += outdoor.water_entry(R, plan, org, entry, cold=getattr(cond, "cold_region", False),
+                    L += outdoor.water_entry(R, plan, org, entry, via=via, cold=getattr(cond, "cold_region", False),
                                              frost_depth=getattr(cond, "frost_depth", 0.0),
                                              label="受水槽・加圧給水ポンプ（屋外）" if tank_out is not None else "量水器（配置図）")
                     _route_pipe(sysk, entry, tg, True, "給水引込み（外壁）→ 1階天井配管")
@@ -1582,13 +1587,25 @@ def _outlets(R, designs):
             + [(v["x"], v["y"]) for d in designs for v in getattr(d, "vent_units", None) or [] if v.get("wall")])
 
 
+def _air_wall(plan):
+    """給排気口を付けられる外壁の線。荷捌き（トラックヤード）のように屋根だけで外に開いた所は屋外とみなし、建物側の壁に付ける
+    （おいらせ A-10: 作業室のフードの排気の矢印は、荷捌きに面した壁に付いている）。"""
+    open_ = [r.poly.buffer(300, join_style=2) for r in getattr(plan, "rooms", None) or [] if r.use == "outdoor"]
+    if not open_:
+        return plan.outline.exterior
+    from shapely.ops import unary_union
+    body = plan.outline.difference(unary_union(open_)).buffer(300, join_style=2).intersection(plan.outline)
+    body = max(getattr(body, "geoms", [body]), key=lambda g: g.area)
+    return body.exterior if body.area > plan.outline.area * 0.5 else plan.outline.exterior
+
+
 def _clear_point(plan, p, avoid, units=()):
     """外壁上で、avoid のどの点からも AIR_INTAKE_CLEAR 以上、屋外機 units から OUTDOOR_UNIT_CLEAR 以上離れた、p に最も近い点。15m以内になければ (p, False)。"""
     ok = lambda q: all(math.dist((q.x, q.y), a) >= rules.AIR_INTAKE_CLEAR for a in avoid) and \
         all(math.dist((q.x, q.y), a) >= rules.OUTDOOR_UNIT_CLEAR for a in units)
     if ok(p):
         return p, True
-    ext = plan.outline.exterior
+    ext = _air_wall(plan)
     s0 = ext.project(p)
     for k in range(1, 61):
         for s in (s0 + k * 250, s0 - k * 250):
