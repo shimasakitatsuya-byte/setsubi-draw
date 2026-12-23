@@ -140,6 +140,8 @@ class BuildingConditions:
     # 図面に機種と位置が書かれた空調 [{"room": 室名, "x", "y": 屋外機, "kw": 冷房能力, "label": 機種}]
     #   "design_model": true は意匠図の型番から読んだ能力（設備図の機器表ではない）。TRIAL では過去の機器表の値に直す。vent_units の design_model は風量が仮の値という印
     #   "at": [[x, y], ...] は図面に描かれた室内機（天井カセット）の位置。同時ツインは2点（東水巻 A-10）。能力は点の数で等分する
+    #   x・y は省ける（屋外機の位置が図面にない店）。隣の店との界壁がある区画の売場は屋上、ほかは正面と界壁を避けた最寄りの外壁の前に置く
+    #   "roof": true は屋上の屋外機、"kind" は室内機の形（"壁掛"・"スポット"。TRIAL は室名から決める）
     ac_units: list = field(default_factory=list)
     # 図面に描かれた売場のエアー搬送ファンの位置 [[x, y], ...]。あれば台数・位置とも標準の割り付けより優先する（東水巻 A-10）
     air_movers: list = field(default_factory=list)

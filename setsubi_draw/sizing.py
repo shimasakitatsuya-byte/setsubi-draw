@@ -1,7 +1,7 @@
 """管径・ダクトサイズの算定。"""
 from __future__ import annotations
 import math
-from . import rules
+from . import owner_std, rules
 
 
 def hunter_flow(fu: float, flush_valve: bool) -> float:
@@ -43,6 +43,13 @@ def vent_size(drain_a: int) -> int:
         if a >= max(rules.VENT_MIN, drain_a / 2):
             return a
     return drain_a
+
+
+def hood_duct_size(q_m3h: float) -> str:
+    """フード1台に1本の排気ダクト（TRIAL）。風速 HOOD_DUCT_V 以下で選び、HOOD_DUCT_MIN より細くしない。"""
+    d = math.sqrt(4 * q_m3h / 3600 / owner_std.HOOD_DUCT_V / math.pi) * 1000
+    fit = [s for s in rules.SPIRAL_D if s >= max(d, owner_std.HOOD_DUCT_MIN) and s <= rules.DUCT_MAX_H]
+    return f"φ{fit[0]}" if fit else duct_size(q_m3h, True)
 
 
 def duct_size(q_m3h: float, main: bool) -> str:

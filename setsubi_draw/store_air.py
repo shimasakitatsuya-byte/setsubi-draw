@@ -64,6 +64,30 @@ def hood_m3h(w, d):
     return math.ceil(w * d / 1e6 * rules.HOOD_FACE_V * 3600 / 10) * 10
 
 
+def split_hoods(vu, wall=None):
+    """1台のファンにまとめて書かれた複数のフードを、1つずつ別のファンと別のダクトに分ける（TRIAL標準。天理嘉幡・関片倉の機器表 FEK-1〜5、
+    東水巻の換気図とも、スチコンと焼物器は別系統）。2つ目からの吐出口は、外壁 wall に沿って HOOD_OUTLET_PITCH ずつずらす。"""
+    out, used = [], [(v["x"], v["y"]) for v in vu]
+    for v in vu:
+        hs, at = v.get("hood") or [], v.get("at") or []
+        if v.get("wall") or not (hs and isinstance(hs[0], (list, tuple))) or len(hs) < 2 or len(at) != len(hs) or not isinstance(at[0], (list, tuple)):
+            out.append(v)
+            continue
+        head, _, tail = v["label"].partition(" ")
+        names = tail.split("・")
+        for i, (h, a) in enumerate(zip(hs, at)):
+            x, y = v["x"], v["y"]
+            if i and wall is not None:
+                s0 = wall.project(Point(x, y))
+                x, y = next(((q.x, q.y) for k in range(1, 40) for s in (k, -k)
+                             for q in [wall.interpolate((s0 + s * owner_std.HOOD_OUTLET_PITCH) % wall.length)]
+                             if all(math.dist((q.x, q.y), u) > owner_std.HOOD_OUTLET_PITCH - 50 for u in used)), (x, y))
+                used.append((x, y))
+            out.append(dict(v, x=x, y=y, hood=list(h), at=[list(a)], m3h=0,
+                            label=f"{head} {names[i]}" if len(names) == len(hs) else f"{v['label']}-{i + 1}"))
+    return out
+
+
 def unit_m3h(v):
     """図面の換気扇1台の風量。フード寸法があれば面速から、カタログの開放風量なら静圧のかかった風量に直す。"""
     if v.get("hood"):

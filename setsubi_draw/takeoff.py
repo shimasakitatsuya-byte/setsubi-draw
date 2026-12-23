@@ -159,7 +159,7 @@ def compute(B) -> Takeoff:
         # 空調
         for d in r.designs if not getattr(r, "existing_ac", False) else []:   # 既存空調の再利用は拾わない（GR大野城）
             for (_, _, kw) in d.indoor_units:
-                T.add(fl, "R", "3 器具・機器", "室内機（天井カセット形）", "", f"{kw}kW", "台", 1, float(kw))
+                T.add(fl, "R", "3 器具・機器", f"室内機（{ {'壁掛': '壁掛形', 'スポット': '天井埋込スポット形・冷房専用'}.get(d.ac_kind, d.ac_kind or '天井カセット形')}）", "", f"{kw}kW", "台", 1, float(kw))
         if len(r.routes.get("R", [])) > 1:
             for rt in r.routes["R"]:
                 kw = sum(t.load for t in rt.terminals)

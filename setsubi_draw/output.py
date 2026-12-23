@@ -169,7 +169,7 @@ def write_dxf(res: Result, out_path: str, systems=None):
     if "R" in systems:
         for d in res.designs:
             for (x, y, kw) in d.indoor_units:
-                _emit_dxf(msp, SY.indoor_unit(x, y, kw), "M-機器")
+                _emit_dxf(msp, SY.indoor_unit(x, y, kw, d.ac_kind), "M-機器")
     # 起点（立管・屋外機）
     for p, syss in res.sources.items():
         if p is None or not _src_visible(syss, systems):
@@ -370,7 +370,7 @@ def write_png(res: Result, out_path: str, systems=None, title="", view=None):
         ax.text(c.x, c.y, f"{d.room.name}\n{d.room.area_m2:.1f}m²", fontsize=6, ha="center", color="#444")
         for (x, y, kw) in d.indoor_units:
             if "R" in systems:
-                _emit_mpl(ax, SY.indoor_unit(x, y, kw), color["R"], lw=0.8)
+                _emit_mpl(ax, SY.indoor_unit(x, y, kw, d.ac_kind), color["R"], lw=0.8)
     for s, routes in res.routes.items():
         if s not in systems:
             continue
