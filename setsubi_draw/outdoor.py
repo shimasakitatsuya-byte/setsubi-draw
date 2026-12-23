@@ -12,7 +12,7 @@ from __future__ import annotations
 import math
 import re
 
-from shapely.geometry import Point, LineString
+from shapely.geometry import LineString, Point, Polygon
 from shapely.ops import substring
 
 from . import modes, rules, sizing
@@ -508,6 +508,21 @@ def rain_size(area):
     return next((d for d, mx in rules.RAIN_PIPE_AREA if a <= mx * kk), rules.RAIN_PIPE_AREA[-1][0])
 
 
+def _inside_site(plan, p, q, margin=300):
+    """雨水桝 q が敷地境界の外（または境界まで margin mm 未満）なら、竪樋 p の側へ寄せて敷地内に収める。"""
+    sb = getattr(plan, "site_boundary", None) or []
+    if len(sb) < 3:
+        return q
+    inner = Polygon(sb).buffer(-margin)
+    if inner.contains(Point(q)) or not inner.contains(Point(p)):
+        return q
+    for k in range(19, 0, -1):
+        t = (p[0] + (q[0] - p[0]) * k / 20, p[1] + (q[1] - p[1]) * k / 20)
+        if inner.contains(Point(t)):
+            return t
+    return q
+
+
 def rain(R, plan, downspouts=None, roof_area=None, outfall=None, septic=False, how=None, ditch=False, cold=False):
     """雨水: 竪樋（なければ長辺の外壁に間隔 DOWNSPOUT_SPACING で仮定）から外周の雨水管で放流先へ。
     ditch=True（TRIAL標準）: 外周管でまとめず、竪樋ごとに雨水桝を経て最寄りの側溝へ短く接続する（郡山八山田 機械-03）。"""
@@ -565,7 +580,7 @@ def rain(R, plan, downspouts=None, roof_area=None, outfall=None, septic=False, h
     if ditch:
         segs = []
         for p in downspouts:
-            q = rg.pt(rg.proj(p))
+            q = _inside_site(plan, p, rg.pt(rg.proj(p)))
             segs.append((tuple(p), q, f"RD {stub}A"))
             R.sources.setdefault((round(p[0]), round(p[1])), []).append("竪樋")
             R.sources.setdefault((round(q[0]), round(q[1])), []).append("雨水桝（泥だめ150以上）→ 側溝へ接続")

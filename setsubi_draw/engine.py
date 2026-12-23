@@ -233,6 +233,7 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
                 plan.site[k] = tuple(v)
         finish_notes.append("放流先・引込み位置を建物条件の指定で設定: " + "・".join(
             {"sewer": "浄化槽" if getattr(cond, "septic", False) else "公設汚水桝", "meter": "量水器", "rain": "雨水の放流先", "main": "給水本管", "meter_via": "給水引込みの経路"}.get(k, k) for k in sp_))
+    plan.site_boundary = getattr(cond, "site_boundary", None) or []
     plan.sewer_offset, plan.rain_offset = getattr(cond, "sewer_offset", 0), getattr(cond, "rain_offset", 0)
     plan.shop_ceiling_h = getattr(cond, "shop_ceiling_h", 0)
     plan.septic = bool(getattr(cond, "septic", False))

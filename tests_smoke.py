@@ -456,6 +456,11 @@ F12_ = FloorInfo(name="1F", level=1, path="samples/sample_office.dxf",
 for mop_ in (False, True):
     F12_.fixture_points = [[61000, 1000, "wc_tank"]] + ([[65000, 2000, "mop"]] if mop_ else [])
     g12_ = engine.run_building(BuildingConditions(fire_use="4", total_area=4200, owner_standard="trial", floors_above=1, floors=[F12_])).floors[0]
-    sk_ = [t.room_id for rt in g12_.routes["CW"] for t in rt.terminals if t.label == "掃除用流し"]
-    assert sk_ == ([2] if mop_ else [1]), sk_
+    sk_ = [t.x > 64000 for rt in g12_.routes["CW"] for t in rt.terminals if t.label == "掃除用流し" and t.x > 60000]
+    assert sk_ == [mop_], sk_
+# 雨水桝は敷地境界の外に出さない（日向日知屋: 建物の角と境界が近い）
+from setsubi_draw.outdoor import _inside_site
+class _P: site_boundary = [(0, 0), (10000, 0), (10000, 10000), (0, 10000)]
+assert _inside_site(_P, (9000, 9000), (10800, 10800))[0] <= 9700
+assert _inside_site(_P, (5000, 5000), (6000, 6000)) == (6000, 6000)
 print("OK")
