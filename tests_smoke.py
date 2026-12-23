@@ -275,7 +275,7 @@ F8_ = FloorInfo(name="1F", level=1, path="samples/sample_office.dxf",
                 fixture_points=[[43000, 8000, "sump"], [46000, 8000, "sump"], [46000, 11500, "cold_drain"], [44000, 13000, "cold_drain"]])
 k8_ = dict(fire_use="4", total_area=1250, owner_standard="trial", floors_above=1, floors=[F8_], gt_liter=50, gt_indoor=True, sewer_offset=0.5, rain_offset=0.7,
            site_points={"sewer": [52000, -3000], "meter": [-3000, -3000]}, site_assumed="試験",
-           downspouts=[[10000, 0]], kubun=[["本工事", "冷媒|空調ドレン|空調|PAC", "試験"]])
+           given_points=[[45000, 6000, "EH 電気瞬間湯沸器 40kW"]], downspouts=[[10000, 0]], kubun=[["本工事", "冷媒|空調ドレン|空調|PAC", "試験"]])
 box8_ = lambda m_: [[-m_, -m_], [50000 + m_, -m_], [50000 + m_, 25000 + m_], [-m_, 25000 + m_]]
 r8_ = engine.run_building(BuildingConditions(**k8_, site_boundary=box8_(6000))).floors[0]
 chk8_ = lambda r_: [d_ for _, b_, _, d_ in r_.checks if b_.startswith("敷地境界からはみ出す")]
@@ -286,4 +286,5 @@ assert len(col8_) == 2 and any({"GT出口", "冷蔵庫の排水立上り"} <= {t
 assert any("50L" in n for n in nm8_) and any("公設汚水桝" in n and "仮" in n for n in nm8_) and "量水器（位置は仮）" in nm8_ and r8_.ac_package_main
 gt8_ = next(p for p, v in r8_.sources.items() if any(n.startswith("GT ") for n in v))
 assert all(int(re.search(r"D (\d+)A", s_[2]).group(1)) >= 100 for rt in r8_.routes["D"] for s_ in rt.segments if any(t.label == "GT出口" for t in rt.terminals) and math.dist(s_[1], gt8_) < 1500)
+assert r8_.local_instant == [("鮮魚作業室", "電気湯沸器（瞬間式 40kW）")], r8_.local_instant
 print("OK")

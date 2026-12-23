@@ -949,7 +949,9 @@ def _given_items(R, cond):
         room = lambda x, y: next((r.name for r in R.plan.rooms if r.poly.buffer(200).contains(Point(x, y))), "")
         R.local_heaters = [room(x, y) for x, y, l in eh if "瞬間" not in l]
         old = dict(getattr(R, "local_instant", None) or [])
-        R.local_instant = [(room(x, y), old.get(room(x, y), "電気瞬間湯沸器（容量は機器表で確認）")) for x, y, l in eh if "瞬間" in l]
+        kw = lambda l: re.search(r"([\d.]+)kW", l)            # 図面に容量があれば図面を優先（今宿 惣菜は40kW。TRIALの実績は20kW）
+        R.local_instant = [(room(x, y), f"電気湯沸器（瞬間式 {kw(l).group(1)}kW）" if kw(l) else old.get(room(x, y), "電気瞬間湯沸器（容量は機器表で確認）"))
+                           for x, y, l in eh if "瞬間" in l]
     trunk = max([int(m) for rt in R.routes.get("D", []) for _, _, l in rt.segments for m in re.findall(r"D (\d+)A", l)] or [0])
     thin = [int(m) for g in pipes if g["sys"] == "D" and "取付管" in g["label"] for m in re.findall(r"φ(\d+)", g["label"])]
     if thin and min(thin) < trunk:
