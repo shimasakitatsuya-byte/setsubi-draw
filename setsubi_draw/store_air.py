@@ -423,13 +423,24 @@ def place(R, plan, designs, supply_fans=None, small=False, practice=False, inlet
     _store_inlets(R, plan, designs, store_inlets)
     # ---- パス
     n_pass, q_pass, alone = 0, 0.0, []
+    if store_inlets:
+        # 喫煙室の排気は休憩室から流れ込む空気でまかなうので、休憩室のパスに足す（富田林・天理嘉幡・関片倉とも 休憩220＋喫煙800＝1,020、450×450）
+        for d in designs:
+            if "喫煙" in (d.room.name or "") and d.exhaust_m3h:
+                t = min((o for o in designs if getattr(o, "pass_m3h", 0) and "休憩" in (o.room.name or "") and o.room.poly.distance(d.room.poly) < 500),
+                        key=lambda o: o.room.poly.distance(d.room.poly), default=None)
+                if t:
+                    t.pass_m3h += d.exhaust_m3h
+    # 倉庫から外気を入れる店は通路側から。段ボール置場や風除室より、通路を先に選ぶ（富田林・天理嘉幡・関片倉）
+    aisle = lambda r: r.use == "corridor" and not any(k in (r.name or "") for k in ("風除", "ポーチ"))
+    is_shop, inner = (lambda r: r.use == "shop"), (lambda r: r.use in ("corridor", "storage"))
     for d in designs:
         q = getattr(d, "pass_m3h", 0)
         if not q:
             continue
         s = None
-        for uses in ((("corridor", "storage"), ("shop",)) if store_inlets else (("shop",), ("corridor", "storage"))):      # 倉庫から外気を入れる店は通路側から
-            s = s or _shared(d.room, [r for r in plan.rooms if r.use in uses and r.id != d.room.id])
+        for hit in ((aisle, inner, is_shop) if store_inlets else (is_shop, aisle, inner)):
+            s = s or _shared(d.room, [r for r in plan.rooms if hit(r) and r.id != d.room.id])
         if s is None:
             alone.append(d.room.name or "")
             continue
@@ -520,11 +531,11 @@ def place(R, plan, designs, supply_fans=None, small=False, practice=False, inlet
         # 吸込みのパス: 倉庫の壁 → 通路の天井内（花巻 機械-15 制気口リスト: 倉庫 VHS 600×600・通路 HS 600×600 各3か所）
         st = [d.room for d in designs if d.room.use == "storage" and d.room.area_m2 >= 100]
         s = _shared(max(st, key=lambda r: r.area_m2), [r for r in plan.rooms if r.use == "corridor" and "風除" not in (r.name or "")]) if st else None
-        g = owner_std.WORK_CEILING_GRILLE
+        g = owner_std.WORK_CEILING_GRILLE_WARM if warm else owner_std.WORK_CEILING_GRILLE
         if s:
             put(s[1], f"パス {g}×{g} {c_ea}m3/h×{k}（{max(st, key=lambda r: r.area_m2).name}→通路の天井内）")
         R.warnings.append(f"作業室の天井内の熱を抜く有圧換気扇を {k} 台（{c_ea} m3/h・25℃で運転・24時間換気対応）、作業室の外壁に置きました"
-                          "（TRIAL標準。おいらせ・花巻 1,920×3、富田林・天理嘉幡 2,080×3。ほかの店は 草津矢橋 1,000×4、郡山八山田 2,600×4、宮田 870×1、名古屋秋葉 480〜780×7）。"
+                          "（TRIAL標準。おいらせ・花巻 1,920×3、富田林・天理嘉幡 2,080×3、関片倉は同じ型番で 2,540×3。ほかの店は 草津矢橋 1,000×4、郡山八山田 2,600×4、宮田 870×1、名古屋秋葉 480〜780×7）。"
                           + (f"空気は倉庫の壁の制気口（{g}×{g}・フィルター付き {k} か所）から通路の天井内を通して吸います。" if s else ""))
     # ---- 売場の給気口
     fans = [(v["x"], v["y"], v["m3h"]) for d in designs if d.room.use == "shop" for v in getattr(d, "vent_units", None) or [] if v.get("wall")]
@@ -595,6 +606,8 @@ def place(R, plan, designs, supply_fans=None, small=False, practice=False, inlet
             if over:                     # 天理嘉幡の答えも、地上の屋外機の上（FL+4,000以上）に給気口が並ぶ
                 R.warnings.append(f"売場の給気口 {over} か所は、平面では屋外機のすぐ上に重なります（過去の店と同じ並び。給気口は FL+4,000 以上）。夏に屋外機の熱い風を吸わないよう、吹出しの向きか位置をずらせるか確かめてください。")
             (x0, y0), (x1, y1) = (pref[0].x, pref[0].y), (pref[-1].x, pref[-1].y)
+            if n == 1:                   # 1か所だけの店は、その点がある外壁の面の向きを使う
+                x0, y0, x1, y1 = [c for p in min((LineString(k) for k in zip(cs[:-1], cs[1:])), key=lambda g: g.distance(pref[0])).coords for c in p]
             nx, ny = (y1 - y0) / math.dist((x0, y0), (x1, y1)), (x0 - x1) / math.dist((x0, y0), (x1, y1))
         else:
             pref = []

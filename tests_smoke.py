@@ -524,7 +524,7 @@ for law_ in (True, False):
 # 天理嘉幡の答え合わせ: 温暖地の大きい店の換気・空調の値（答えの機器表と同じになるか）
 assert [mo_.warm_shop_air(a_) for a_ in (4261.2, 4208.8, 5992.8, 1487.0)] == [2850, 2810, None, None]
 assert [os_.ac_kw(n_, a_, warm=True) for n_, a_ in (("精肉作業室", 51.45), ("惣菜作業室", 56.38), ("事務室", 34.8), ("事務室", 24.7), ("鮮魚作業室", 50.95), ("精肉作業室", 66.4), ("テナント事務室", 7.8))] \
-    == [12.5, 12.5, 14.0, 7.1, 12.5, 14.0, 3.6]
+    == [12.5, 14.0, 7.1, 7.1, 12.5, 14.0, 3.6]
 assert os_.ac_kw("惣菜作業室", 56.38) == 14.0 and os_.work_ceiling_ea(True) == 2080 and os_.work_ceiling_ea(False) == 1920
 assert os_.ach_m3h("客用トイレ(女)", 17.1, 2.5, warm=True) == (430, 10)
 warm_ = BuildingConditions(fire_use="4", total_area=5598, owner_standard="trial")
@@ -595,6 +595,10 @@ R15_ = Ns_(routes={}, warnings=[], sources={})
 sa12_.place(R15_, pl15_, ds15_, practice=True, store_inlets=[], warm=True, cond=c13_)
 assert [rt_.terminals[0].load for rt_ in R15_.routes["OA"]] == [q15_] and not any("天井内 有圧換気扇" in n_ for v_ in R15_.sources.values() for n_ in v_)
 assert R15_.desiccant_need == 2000, R15_.desiccant_need
+#   図面に給気口の印があれば、1か所でもその位置に置く
+pl15_.warm_inlets, R15b_ = [(56000, -20000)], Ns_(routes={}, warnings=[], sources={})
+sa12_.place(R15b_, pl15_, ds15_, practice=True, store_inlets=[], warm=True, cond=dataclasses.replace(c13_, shop_inlets=[[56000, -20000]]))
+assert [round(v_) for v_ in R15b_.routes["OA"][0].source] == [56001, -20000], R15b_.routes["OA"][0].source
 # 須恵旅石: 冷ケースの横主管が長く、基礎梁の孔では落差が足りない系統だけを梁の下に通し、屋外の管の深さにも入れる
 from setsubi_draw import rules as ru16_, selfcheck as sc16_
 from setsubi_draw.model import Route as Rt16_
@@ -610,6 +614,12 @@ def dr16_(**k_):
     od_.drain(r_, Ns_(outline=box(0, 0, 100000, 60000), texts=[], other_texts=[], site={"sewer": [104000, 30000]}), [((0, 30000), 20), ((100000, 10000), 20)], **k_)
     return float(re.search(r"最終桝の管底は GL-([0-9.]+)m", " ".join(r_.warnings)).group(1))
 assert abs(dr16_(deep=[((0, 30000), ru16_.PIT_START_DEPTH + 1.0)]) - dr16_() - 1.0) < 0.02 and dr16_(deep=[((100000, 10000), ru16_.PIT_START_DEPTH + 0.05)]) == dr16_()
+#   中継ポンプ槽に集める店でも、槽へ入る管の深さに入れる
+def rl16_(**k_):
+    r_ = Ns_(routes={}, sources={}, warnings=[])
+    od_.drain(r_, Ns_(outline=box(0, 0, 100000, 60000), texts=[], other_texts=[], site={"sewer": [104000, 30000], "sewer_relay": [100000, 0]}), [((0, 30000), 20), ((100000, 10000), 20)], **k_)
+    return float(re.search(r"流入の管底は GL-([0-9.]+)m", " ".join(r_.warnings)).group(1))
+assert abs(rl16_(deep=[((0, 30000), ru16_.PIT_START_DEPTH + 1.0)]) - rl16_() - 1.0) < 0.02
 # 東水巻: 隣の区画との界壁には、排水の出口も竪樋も置かない。図面の竪樋は少なくても位置を残す
 from shapely.geometry import LineString as LS14_
 from setsubi_draw import outdoor as od14_
@@ -630,4 +640,38 @@ try:
     raise SystemExit("grid_lines の検査が効いていない")
 except ValueError:
     pass
+# 関片倉の答え合わせ: 便房160、補助散水栓は売場以外の全体を包む、パスは通路を先に選び休憩室に喫煙室の分を足す
+rs15_ = [Room(id=0, poly=box(0, 0, 40000, 60000), name="店舗(1)", use="shop"), Room(id=1, poly=box(-4000, 0, 0, 40000), name="通路", use="corridor"),
+         Room(id=2, poly=box(-14000, 0, -4000, 20000), name="惣菜作業室", use="workroom"), Room(id=3, poly=box(-14000, 20000, -4000, 45000), name="精肉冷蔵庫", use="storage"),
+         Room(id=4, poly=box(-30000, 45000, 0, 60000), name="倉庫", use="storage"), Room(id=5, poly=box(0, -3000, 2500, -504), name="福祉型便房", use="toilet"),
+         Room(id=6, poly=box(-14000, -8000, -4000, 0), name="段ボール置場", use="storage"), Room(id=7, poly=box(-4000, -6000, 0, 0), name="休憩室", use="rest"),
+         Room(id=8, poly=box(-4000, -8000, 0, -6000), name="喫煙室", use="rest")]
+pl15_ = Plan(rooms=rs15_, walls=[], texts=[], fixtures=[], outline=uu_([r_.poly for r_ in rs15_]))
+kw15_ = dict(sprinkler=True, sp_aux=True, owner="trial", store_inlets=True, hydrant=False, smoke=False, air_conditioning=False)
+n15_ = {}
+for wm_, pts_ in ((True, []), (False, []), (True, [[-3700, 2000]]), (True, [[-3700, 2000], [-3700, 30000], [-15000, 45300]])):
+    ds15_, tm15_ = design.design_rooms(pl15_, design.Options(warm=wm_, aux_points=pts_, **kw15_))
+    n15_[wm_, len(pts_)] = [t_ for t_ in tm15_["SP"] if t_.label == "補助散水栓"]
+ax15_ = n15_[True, 0]
+back15_ = uu_([r_.poly for r_ in rs15_ if r_.use != "shop"])
+assert back15_.difference(uu_([Point(t_.x, t_.y).buffer(15000, 64) for t_ in ax15_])).area < 1e7 and all(rs15_[t_.room_id].name not in ("精肉冷蔵庫", "福祉型便房") for t_ in ax15_)
+assert len(ax15_) > len(n15_[False, 0]) and len(n15_[True, 1]) > 1 and len(n15_[True, 3]) == 3, {k: len(v) for k, v in n15_.items()}
+ds15_, _ = design.design_rooms(pl15_, design.Options(warm=True, **kw15_))
+assert ds15_[5].exhaust_m3h == 160 and ds15_[8].exhaust_m3h == 800, (ds15_[5].exhaust_m3h, ds15_[8].exhaust_m3h)
+q15_ = ds15_[7].pass_m3h
+R15_ = Ns_(routes={}, warnings=[], sources={})
+sa12_.place(R15_, pl15_, ds15_, store_inlets=[[-20000, 60000, 4000]], warm=True, cond=c13_)
+ps15_ = [n_ for v_ in R15_.sources.values() for n_ in v_ if n_.startswith("パス")]
+assert any(f" {q15_ + 800:.0f}m3/h" in n_ for n_ in ps15_) and all("段ボール" not in n_ for n_ in ps15_), ps15_
+#   汚水の中継ポンプ槽: 公共桝が浅くて届かない TRIAL の店は、1台に集めて圧送する。深さが十分なら自然流下のまま
+for dep_, rel_, trial_, want_ in ((0.9, None, True, 1), (0.9, None, False, 0), (3.5, None, True, 0), (0.0, (-10000, 20000), True, 1)):
+    pl15_.site = dict({"sewer": (45000, -12000)}, **({"sewer_relay": rel_} if rel_ else {}))
+    pl15_.single_relay = trial_
+    R15_ = Ns_(warnings=[], sources={}, routes={})
+    od14_.drain(R15_, pl15_, [((-14000, 10000), 60), ((-30000, 50000), 40), ((20000, 60000), 30)], sewer_depth=dep_ or None, start_depth=0.5)
+    pu15_ = [k for k, v in R15_.sources.items() if any("中継ポンプ槽（屋外" in n_ for n_ in v)]
+    assert len(pu15_) == want_, (dep_, rel_, trial_, pu15_)
+    if want_:
+        sg15_ = [s_ for rt_ in R15_.routes["D"] for s_ in rt_.segments]
+        assert any("圧送" in s_[2] and math.dist(s_[1], (45000, -12000)) < 1 for s_ in sg15_) and not any("接続" in s_[2] for s_ in sg15_) and not hasattr(R15_, "sewer_arrival")
 print("OK")

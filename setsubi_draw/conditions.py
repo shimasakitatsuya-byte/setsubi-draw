@@ -219,6 +219,7 @@ class BuildingConditions:
     #   {"sewer": (x, y), "meter": (x, y), "rain": (x, y)}。配置図の読取り結果より優先
     #   "trackyard_pump": (x, y) は排水ポンプ槽、"meter_via": [(x, y), ...] は量水器から建物までの引込み管の経路の点、
     #   "sewer_via": [(x, y), ...] は建物の最終桝から公共桝までの経路の点（まっすぐ引くと隣地を通る店。天理嘉幡）
+    #   "sewer_relay": (x, y) は汚水の中継ポンプ槽（公共桝が浅い店。外周の汚水を1台に集めて圧送する。関片倉・須恵旅石）
     site_points: dict = field(default_factory=dict)
     # 配置図・屋外排水図に描かれた汚水桝 [{"no": 番号, "xy": [x, y], "to": 次の桝の番号 または "sewer"（公設桝）}]。
     #   あれば外周の環を使わず、この桝のつながりのとおりに屋外の汚水管を引く（花巻 A-09 の桝1〜27）。sewer_main は図面の主管の口径 [A]

@@ -248,6 +248,10 @@ def run(R, cond):
         ok = v >= need - 0.005
         add("自然法則", f"{nm}の床下を通る汚水管の深さ", f"管底 GL-{v:.2f}m / 必要 GL-{need:.2f}m 以下（床から管の上端まで {rules.YARD_COVER:g}m とする場合）"
             + ("" if ok else f"。この枝を下げると、最終桝の管底は GL-{need + R.sewer_profile[1] * rest:.2f}m 以下になる"), OK if ok else NG)
+    # ---- 公共桝の深さが資料にない店: 自然流下で届くかはまだ分からない
+    if owner_std.is_trial(cond) and getattr(R, "sewer_arrival", None):
+        add("自然法則", "汚水が公共桝へ自然流下で届くか", f"公共桝の深さが資料にない。この図の管は GL-{R.sewer_arrival:.2f}m で着くので、公共桝がこれより浅いと中継ポンプ槽が要る（{owner_std.SEWER_RELAY}）。"
+            "下水道課・下水道台帳で管底を確かめ、建物条件 sewer_depth に入れる", ASK)
     # ---- 図面の桝リストの管底（建物条件 sewer_pits の inv）から出した勾配
     pi = {p["no"]: p for p in getattr(cond, "sewer_pits", None) or []}
     bad, n_seg = [], 0
