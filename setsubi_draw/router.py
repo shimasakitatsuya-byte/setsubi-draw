@@ -38,7 +38,8 @@ class Grid:
             m = contains_xy(r.poly, X, Y)
             cost[m] = use_cost.get(r.use, 1.6)
             self.room_of[m] = r.id
-        self.cost = cost
+        self.cost = self._cost_all = cost
+        self._cost_yard = np.where(np.isin(self.room_of, [r.id for r in plan.rooms if r.use == "outdoor"]), OUTSIDE, cost)
         self.occ = np.zeros_like(cost)   # 他系統が使用済みのセル（干渉回避用の追加コスト）
         # 梁・防火区画の通過セル（横断を減らすためのペナルティ）
         self.beam = self._line_mask(plan.beam_lines, X, Y)
@@ -62,6 +63,10 @@ class Grid:
 
     def set_penalty(self, beam=0.0, fire=0.0):
         self.beam_pen, self.fire_pen = beam, fire
+
+    def open_yard(self, on):
+        """on なら、荷捌き・トラックヤードなど外に開いた所を屋外のセルとして扱う。"""
+        self.cost = self._cost_yard if on else self._cost_all
 
     def occupy(self, cells, w=0.6):
         for c in cells:

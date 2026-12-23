@@ -522,12 +522,15 @@ def rain(R, plan, downspouts=None, roof_area=None, outfall=None, septic=False, h
                       "（放流先・降雨強度は所管の下水道・道路管理者で確認）。")
 
 
-def water_entry(R, plan, meter_xy, entry_xy, cold=False, frost_depth=0.0, label="量水器（配置図）"):
-    """給水引込み: 量水器から建物外周を地中で回し、器具群に近い引込み位置（entry_xy, 外壁上）まで。"""
+def water_entry(R, plan, meter_xy, entry_xy, cold=False, frost_depth=0.0, label="量水器（配置図）", via=()):
+    """給水引込み: 量水器から建物外周を地中で回し、器具群に近い引込み位置（entry_xy, 外壁上）まで。
+
+    via は量水器から建物の近くまでの経路の点（建物条件 site_points.meter_via）。桝・浸透施設を避けて通すときに使う。"""
     rg = Ring(ring_of(plan, rules.PERIM_OFFSET + 0.4))
-    sm, se = rg.proj(meter_xy), rg.proj(entry_xy)
+    head = [tuple(meter_xy)] + [tuple(p) for p in via]
+    sm, se = rg.proj(head[-1]), rg.proj(entry_xy)
     fwd, d = rg.fwd(sm, se)
-    pts = [tuple(meter_xy)] + rg.arc_pts(sm, se, fwd) + [tuple(entry_xy)]
+    pts = head + rg.arc_pts(sm, se, fwd) + [tuple(entry_xy)]
     lab = f"CW 50A 埋設 GL-{frost_depth + 0.1:.1f}m以深" if frost_depth else "CW 50A 埋設"
     segs = [(p, q, lab) for p, q in zip(pts[:-1], pts[1:]) if math.dist(p, q) > 1]
     R.routes.setdefault("CW", []).append(Route("CW", tuple(meter_xy), [], segs))
@@ -535,5 +538,5 @@ def water_entry(R, plan, meter_xy, entry_xy, cold=False, frost_depth=0.0, label=
     if cold:
         R.sources.setdefault((round(entry_xy[0]) + 1, round(entry_xy[1]) + 1), []).append("地下型水抜栓（凍結防止）")
     # 量水器・受水槽から外周の環までと、環から引込み位置までの区間も足す（ドリームホープ館: 受水槽が外壁から12m離れているのに「約0m」と出ていた）
-    legs = math.dist(pts[0], pts[1]) + (math.dist(pts[-2], pts[-1]) if len(pts) > 2 else 0.0)
+    legs = sum(math.dist(p, q) for p, q in zip(pts[:len(head)], pts[1:len(head) + 1])) + (math.dist(pts[-2], pts[-1]) if len(pts) > 2 else 0.0)
     return (d + legs) / 1000

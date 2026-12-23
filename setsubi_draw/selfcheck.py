@@ -104,6 +104,18 @@ def run(R, cond):
             bad = [r.name for r in plan.rooms if r.id not in heads and r.use not in rules.SP_AUX_NOT_NEEDED
                    and r.poly.difference(c2).difference(cover).area > 3e5]
             add("法規", "ヘッドのない室に補助散水栓が届くか（水平距離15m）", "届かない室: " + "・".join(map(str, bad)) if bad else "全部届く", NG if bad else OK)
+    # ---- 過去の店の答えの数との比べ（同じ仕様のTRIALの店だけ）。外れても間違いとは限らないので「要確認」
+    A0 = cond.total_area or 0
+    if owner_std.is_trial(cond) and cond.floors_above == 1 and A0 >= 3000 and not getattr(cond, "renovation", False):
+        have = {"消火器": len(getattr(R, "extinguishers", None) or []),
+                "補助散水栓": sum(t.label == "補助散水栓" for t in sp),
+                "汚水桝": sum(any("屋外桝" in n for n in v) for v in R.sources.values())}
+        for nm, ns, areas in owner_std.PAST_COUNTS:
+            if not have[nm]:
+                continue
+            per = [a / n for a, n in zip(areas, ns)]
+            lo, hi = math.floor(A0 / max(per)), math.ceil(A0 / min(per))
+            add("過去の店", f"{nm}の数", f"この図 {have[nm]} / 過去の店の割合なら {lo}〜{hi}", OK if lo <= have[nm] <= hi else ASK)
     # ---- 防火区画を通るダクト・管
     if plan.fire_lines:
         k = {}
