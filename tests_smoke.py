@@ -554,6 +554,36 @@ R13_ = Ns_(routes={}, warnings=[], sources={(round(pl13_.warm_inlets[2][0]) + 90
 sa12_.place(R13_, pl13_, ds13_, practice=True, store_inlets=st13_, warm=True, cond=c13_)
 in13_ = [rt_.source for rt_ in R13_.routes["OA"] if rt_.terminals[0].label == "給気口"]
 assert len(in13_) == 5 and all(abs(x_ - 56000) < 5 for x_, _ in in13_) and any("屋外機のすぐ上" in w_ for w_ in R13_.warnings), in13_
+#   日向日知屋: 意匠図の印が5台（端の壁3・横の壁2）のとき6台にし、給気口は端の壁の空いた所へずらす。印が2台の店・法令順守版は足さない
+mk15_ = [(56000, 26200), (56000, 19400), (56000, 11900), (51200, 30000), (45000, 30000)]
+fan15_ = lambda n_: [{"room": "店舗(2)", "x": x_, "y": y_, "m3h": 2400, "wall": True, "design_model": True} for x_, y_ in mk15_[:n_]]
+shut15_ = [54000, -10000, 57000, 9000]
+for n_, md_, want_ in ((5, "practice", 6), (2, "practice", 2), (5, "law", 5)):
+    o15_ = design.Options(sprinkler=False, owner="trial", warm=True, vent_units=fan15_(n_))
+    sa12_.warm_layout(pl13_, dataclasses.replace(c13_, shop_inlet_avoid=[shut15_]), o15_, md_)
+    assert len(o15_.vent_units) == want_, (n_, md_, len(o15_.vent_units))
+    if want_ == 6:
+        v15_ = o15_.vent_units[-1]
+        assert abs(v15_["x"] - 56000) < 5 and v15_["y"] < 11900 - 5000 and v15_["added"] and v15_["m3h"] == mo_.warm_shop_air(sum(r_.area_m2 for r_ in rm13_[:2])), v15_
+    if md_ == "practice":
+        in15_ = pl13_.warm_inlets
+        assert len(in15_) == 5 and all(abs(x_ - 56000) < 5 and y_ < -10000 for x_, y_ in in15_), in15_
+sa12_.warm_layout(pl13_, c13_, op13_, "practice")
+#   冷ケースの床下の主管は、孔の指定がない店も屋外の桝まで描く
+from setsubi_draw import case_drain as cd15_
+R15_ = Ns_(routes={}, warnings=[], sources={})
+o15_ = cd15_.route(R15_, Ns_(outline=box(0, 0, 60000, 40000), site={"sewer": (70000, -5000)}), [(40000, 5000 + 4000 * i_) for i_ in range(4)], main_min=100)
+assert len(o15_) == 1 and any("トラップ付き" in v_ for vs_ in R15_.sources.values() for v_ in vs_) and all("100A" in s_[2] for s_ in R15_.routes["D"][0].segments), o15_
+#   梁下通しの範囲の指定: 範囲の中の出口だけを深くする
+R15_ = Ns_(routes={}, warnings=[], sources={})
+c15_ = dataclasses.replace(warm_, drain_under_beam=1.0, drain_under_beam_boxes=[[59000, 0, 61000, 20000]])
+assert engine._under_beam(R15_, c15_, [((60000, 10000), 10), ((30000, 0), 10)]) > 1.0 and len(R15_.under_beam["need"]) == 1
+assert engine._under_beam(Ns_(routes={}, warnings=[], sources={}), c15_, [((30000, 0), 10)]) == 0
+#   高感度型のヘッドは、もう一方の有効散水半径での個数も出す
+r15_ = Ns_(rooms=[Room(id=0, poly=box(0, 0, 30000, 30000), name="店舗", use="shop")], grid_lines=([7500.0 * i_ for i_ in range(5)],) * 2)
+n15_ = {r_: sum(d_.sp_heads for d_ in design.design_rooms(r15_, design.Options(owner="trial", sp_radius=r_, ventilation=False, air_conditioning=False))[0]) for r_ in (2.6, 2.8)}
+assert engine._sp_other_radius(r15_, design.Options(owner="trial", sp_radius=2.6, ventilation=False, air_conditioning=False)) == (2.8, n15_[2.8]) and n15_[2.8] < n15_[2.6], n15_
+assert engine._sp_other_radius(r15_, design.Options(owner="trial", sp_radius=2.3)) is None
 #   配置図に給気口と天井内の換気扇の印がある店は、その位置に置く（関片倉 A-10）。数が違えば知らせて自動の位置に戻す
 mk13_ = [[56000, -25000 + 3500 * i_] for i_ in range(5)]
 for in_, ok_ in ((mk13_, True), (mk13_[:4], False)):

@@ -10,6 +10,7 @@ import os
 import re
 import unicodedata
 from collections import defaultdict
+import dataclasses
 from dataclasses import dataclass, field
 
 from shapely.ops import nearest_points, unary_union
@@ -265,8 +266,10 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
     plan.party_walls = [LineString(p) for p in getattr(cond, "party_walls", None) or []]
     mode = modes.check(cond)
     air_notes = store_air.warm_layout(plan, cond, opt, mode) if owner_std.is_trial(cond) else []
+    sp_alt = _sp_other_radius(plan, opt) if owner_std.is_trial(cond) else None
     designs, terms = design.design_rooms(plan, opt)
     R = Result(plan, designs, floor, judg)
+    R.sp_alt = sp_alt
     R.mode = mode
     R.warnings += air_notes
     store_in = plan.store_inlets = store_air.store_inlet_list(plan, designs, cond)
@@ -672,12 +675,15 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
                     rfl = floor.case_drain.get("_riser_fl") if isinstance(floor.case_drain, dict) else None
                     if cpts and owner_std.is_trial(cond):
                         slv = getattr(cond, "beam_sleeves", None)
-                        case_drain.risers(R, cpts, rfl, main=bool(slv))
+                        case_drain.risers(R, cpts, rfl, main=True)
                         if slv:
                             # 基礎梁の孔が決まっている店は、床下の主管を屋外の桝まで描く（上熊本・おいらせ 機械-04）。室の排水が使った孔は避ける
                             free = [s for s in slv if all(math.dist(s, o[0]) > 700 for o in outs)] or slv
                             outs += [(a, w, False) for a, w in case_drain.route(R, plan, cpts, sleeves=free, riser_fl=rfl,
                                                                               main_min=owner_std.DRAIN_MAIN_MIN, proposed=getattr(cond, "beam_sleeves_proposed", False))]
+                        else:
+                            # 孔の指定がない店も、床下の主管を屋外の桝まで設備工事で描く（日向日知屋・下関長府・桂川土居 機械-04）
+                            outs += [(a, w, False) for a, w in case_drain.route(R, plan, cpts, riser_fl=rfl, main_min=owner_std.DRAIN_MAIN_MIN)]
                     elif cpts:
                         outs += [(a, w, False) for a, w in case_drain.route(R, plan, cpts, sleeves=getattr(cond, "beam_sleeves", None),
                                                                           riser_fl=rfl)]
@@ -685,7 +691,8 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
                         R.warnings.append("冷ケースの排水点を読み取れませんでした（ピット掘込図の層・円の半径を確認）。")
                 sd_, sn_ = getattr(cond, "drain_start_depth", 0.0), getattr(cond, "drain_start_note", "")
                 ub_ = _under_beam(R, cond, [(a, w) for a, w, _ in outs])
-                if ub_ > sd_:
+                part_ = R.under_beam["need"] if ub_ and cond.drain_under_beam_boxes else None     # 範囲の指定があるときは、その出口だけを深くする
+                if ub_ > sd_ and not part_:
                     sd_, sn_ = ub_, f"排水管を基礎梁の下端 GL-{cond.drain_under_beam:.2f}m より下に通す（梁下通し）"
                 if terms.get("DR") and _ac_drain_to(cond, plan) == "sewer":       # 空調ドレンは外壁の外を下ろすので、基礎梁の孔は使わない
                     outs += [(p, rules.AC_DRAIN_DFU * len(g), False) for p, g in _ac_drain_outlets(cond, plan, terms["DR"])]
@@ -697,12 +704,12 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
                                   grease=[(a, w) for a, w, gr in outs if gr], sewer_depth=cond.sewer_depth or None, frost_depth=_frost_drain(cond), septic=getattr(cond, "septic", False) and not getattr(cond, "renovation", False),
                                   slope=getattr(cond, "outdoor_drain_slope", 0.0), existing=getattr(cond, "renovation", False),
                                   trunk=_trunk(cond), extra=_site_extra(cond), perim_min=_perim_min(cond), pit_gap=owner_std.PIT_GAP_M if owner_std.is_trial(cond) else 0.0, holes=_given_holes(cond),
-                                  start_depth=sd_, start_note=sn_)
+                                  start_depth=sd_, start_note=sn_, exits=part_)
                 else:
                     outdoor.drain(R, plan, [(a, w) for a, w, _ in outs], sewer_depth=cond.sewer_depth or None, frost_depth=_frost_drain(cond), septic=getattr(cond, "septic", False) and not getattr(cond, "renovation", False),
                                   slope=getattr(cond, "outdoor_drain_slope", 0.0), existing=getattr(cond, "renovation", False),
                                   trunk=_trunk(cond), extra=_site_extra(cond), perim_min=_perim_min(cond), pit_gap=owner_std.PIT_GAP_M if owner_std.is_trial(cond) else 0.0, holes=_given_holes(cond),
-                                  start_depth=sd_, start_note=sn_)
+                                  start_depth=sd_, start_note=sn_, exits=part_)
                 if not any(g.get("sys") == "RD" for g in getattr(cond, "given_pipes", None) or []):
                     outdoor.rain(R, plan, downspouts=_downspouts(cond, plan), septic=getattr(cond, "septic", False),
                                  how="建物条件で指定した竪樋・樋桝の位置" if getattr(cond, "downspouts", None) else getattr(plan, "downspout_how", None),
@@ -1346,6 +1353,18 @@ def _trunk(cond):
     return bool(getattr(cond, "beam_sleeves", None)) or (bool(getattr(cond, "septic", False)) and not cond.sewer_depth)
 
 
+def _sp_other_radius(plan, opt):
+    """高感度型のヘッドの、もう一方の有効散水半径（2.6m ⇔ 2.8m）での個数 (r, 個数)。対象でなければ None。
+    どちらの型になるかは意匠図では決まらない（桂川土居は意匠図2.8m→設備図2.6m、関片倉は途中2.8m→竣工2.6m、日向日知屋・須恵旅石・富田林は2.8m）ので、
+    消火設備の機器表が届くまで両方の数を示す。"""
+    r = opt.sp_radius
+    if not opt.sprinkler or opt.sp_points or not any(abs(r - v) < 0.01 for v in rules.SP_HS_PAIR):
+        return None
+    alt = next(v for v in rules.SP_HS_PAIR if abs(r - v) >= 0.01)
+    ds, _ = design.design_rooms(plan, dataclasses.replace(opt, sp_radius=alt))
+    return alt, sum(d.sp_heads for d in ds)
+
+
 def _under_beam(R, cond, outs):
     """梁下通し（建物条件 drain_under_beam）: 出口ごとの管の太さから、梁の下を通る管底の深さを決めて図と計算書に書く。
     戻り値: いちばん深い出口の管底 [m]（指定がなければ 0）。屋外の管の起点はこれより浅くしない。"""
@@ -1356,6 +1375,12 @@ def _under_beam(R, cond, outs):
         R.warnings.append("基礎梁の孔（beam_sleeves）と梁下通し（drain_under_beam）の両方が指定されています。排水は孔から外へ出し、梁下通しは使っていません。"
                           "どちらにするか構造図で確かめてください（要確認）。")
         return 0.0
+    boxes = getattr(cond, "drain_under_beam_boxes", None) or []
+    if boxes:
+        outs = [(a, w) for a, w in outs if any(min(b[0], b[2]) <= a[0] <= max(b[0], b[2]) and min(b[1], b[3]) <= a[1] <= max(b[1], b[3]) for b in boxes)]
+        if not outs:
+            R.warnings.append("梁下通しの範囲（drain_under_beam_boxes）に、排水の出口がありません。範囲を確かめてください。")
+            return 0.0
     gap, need = cond.drain_under_beam_gap, []
     for a, w in outs:
         at = [int(m.group(1)) for rt in R.routes.get("D", []) if math.dist(rt.source, a) < 1 for p, q, lab in rt.segments
@@ -1367,7 +1392,7 @@ def _under_beam(R, cond, outs):
         nm = f"外壁貫通（梁下通し {size}A 管底 GL-{d:.2f}m以深）"
         R.sources[k] = [v for v in R.sources.get(k, []) if v != "外壁貫通"] + [nm]
     top = max(need)[0]
-    R.under_beam = {"need": need, "bottom": bottom, "gap": gap}
+    R.under_beam = {"need": need, "bottom": bottom, "gap": gap, "part": bool(boxes)}
     R.warnings.append(f"床下の排水 {len(outs)} 系統は、基礎梁に孔をあけず、梁の下を通して外へ出します（梁の下端 GL-{bottom:.2f}m、離れ {gap:.2f}m で、管の上端は GL-{bottom + gap:.2f}m 以深。"
                       f"いちばん太い出口 {max(s for _, s, _ in need)}A の管底は GL-{top:.2f}m 以深）。離れは捨てコンクリートと砕石の厚さの見込みです。"
                       "独立基礎・杭頭の位置と深さは見ていないので、出口がその真下に来ないか、基礎の下の地盤を緩めないかを、構造設計者に確認してください。")
@@ -1805,15 +1830,17 @@ def _place_extinguishers(R, plan, cond):
         return
     for x, y in out:
         R.sources.setdefault((round(x), round(y)), []).append("消火器 ABC10型")
-    n_e = 0
-    for p in getattr(cond, "elec_points", None) or []:
+    n_e, el = 0, list(getattr(cond, "elec_points", None) or [])
+    if modes.check(cond) == modes.PRACTICE and owner_std.is_warm_large(cond) and len(el) == 1 and "キュービクル" in (el[0][2] if len(el[0]) > 2 else ""):
+        el.append([el[0][0], el[0][1] - 1500, el[0][2]])        # 温暖地の大きい店は屋外に2本（日向日知屋・下関長府・桂川土居 機械-09）
+    for p in el:
         # 屋外のキュービクル・発電機のそば（花巻 機械-10: 建物の外に2本）
         out.append((p[0], p[1]))
         R.sources.setdefault((round(p[0]), round(p[1])), []).append("消火器 ABC10型（" + (p[2] if len(p) > 2 else "電気設備") + "用・屋外格納箱）")
         n_e += 1
     R.extinguishers = out
     if n_e:
-        R.warnings.append(f"屋外の設備（" + "・".join(dict.fromkeys(p[2] if len(p) > 2 else "電気設備" for p in cond.elec_points)) + f"）のそばに消火器 {n_e} 本を置きました（花巻・今宿の消火器の図にならう。要否と種類は所轄に確認）。")
+        R.warnings.append(f"屋外の設備（" + "・".join(dict.fromkeys(p[2] if len(p) > 2 else "電気設備" for p in el)) + f"）のそばに消火器 {n_e} 本を置きました（花巻・今宿の消火器の図にならう。要否と種類は所轄に確認）。")
     R.warnings.append(f"消火器（ABC10型）{len(out) - n_e} 本を、床の各部分から歩行距離20m以下（消防法施行規則6条6項）となるよう"
                       f"配置しました。図の上で縦横に歩く距離を {walk:g}m 以内とし、残りの {rules.EXT_WALK - walk:g}m を棚・壁の回り込みの余裕に見ています"
                       "（扉の位置は計算に入れていないので、回り込みが長い室は実際の動線で確かめて追加）。")

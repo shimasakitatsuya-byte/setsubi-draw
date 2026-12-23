@@ -153,13 +153,13 @@ def route(R, plan, pts, sleeves=None, riser_fl=None, main_min=None, proposed=Fal
         lab = f"冷ケース排水立上り VP65A FL+{riser_fl}（ピット内）" if riser_fl else "冷ケース排水（ピット内）"
         for p in g if not main_min else []:
             R.sources.setdefault((round(p[0]), round(p[1])), []).append(lab)
-        if slv:
+        if slv or main_min:        # 屋外の桝はトラップ付き（日向日知屋 機械-04 の桝17・18・30）
             R.sources.setdefault((round(wall[0]), round(wall[1])), []).append("トラップ付き桝（冷ケース排水・臭気止め）")
         outs.append((wall, tot))
     R.warnings.append(f"冷ケースの排水 {len(pts)} 箇所（ピット内 VP{rules.CASE_DRAIN_MIN}A）を近いものどうし"
                       f"床下の横主管 {len(outs)} 系統にまとめ、放流先までの合計が短くなる外壁から屋外の排水管へ出しました"
                       "（油脂を含まないのでグリース阻集器は通さない。冷ケースのトラップ・間接排水は機器側で確認）。"
-                      + (f"立上りは冷ケース図の記載どおり VP65A FL+{riser_fl} です。" if riser_fl else "")
+                      + (f"立上りは冷ケース図の記載どおり VP65A FL+{riser_fl} です。" if riser_fl and not main_min else "")
                       + ("外壁の出口は" + ("設備側で提案した孔" if proposed else "構造図の基礎梁貫通孔") + "に限り、孔の外の桝はトラップ付きとしました（ドリームホープ館 機械-12 の「T」桝）。" if slv else ""))
     return outs
 
@@ -173,5 +173,5 @@ def risers(R, pts, riser_fl=None, main=False):
     for p in pts:
         R.sources.setdefault((round(p[0]), round(p[1])), []).append(lab)
     R.warnings.append(f"冷ケースの排水立上り {len(pts)} 箇所を VP65A キャップ止め（FL+{h}{f'。冷ケース図は FL+{riser_fl}' if riser_fl and riser_fl != h else ''}）としました。売場内の冷ケース1次側排水管"
-                      + ("は別途工事です。床下の横主管は基礎梁の孔から屋外の桝まで描きました（上熊本・おいらせの設備図）。" if main else
+                      + ("は別途工事です。床下の横主管は屋外の桝まで描きました（上熊本・おいらせ・日向日知屋・下関長府・桂川土居の設備図）。" if main else
                          "（床下横主管・屋外への接続）は別途工事のため作図していません（TRIAL標準。草津矢橋・郡山八山田の設備図）。"))

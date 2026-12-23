@@ -248,7 +248,7 @@ def run(R, cond):
             bad = sorted({no for d, _, a in ub["need"] for no in [min(pi, key=lambda n: math.dist(pi[n]["xy"], a))] if v[no] < d - 0.005})
             add("自然法則", "排水が基礎梁の下を通って桝へ流れるか", f"{lim}。桝の管底が浅くて届かない: " + ("・".join(f"桝{n}" for n in bad) or "なし"), NG if bad else OK)
         else:
-            add("自然法則", "排水が基礎梁の下を通って桝へ流れるか", f"{lim}。屋外の管の起点をこの深さに合わせた", OK)
+            add("自然法則", "排水が基礎梁の下を通って桝へ流れるか", f"{lim}。" + ("範囲の中の出口だけを、この深さで外へ出した" if ub.get("part") else "屋外の管の起点をこの深さに合わせた"), OK)
     # ---- 給水の埋設管と汚水管の交差: 給水が汚水より下だと、汚水が漏れたときに給水が汚れるおそれがある（図面の桝の管底が分かる店だけ）
     dep = {n: v for n, _, _, v in getattr(R, "pit_table", None) or []}
     pits = {p["no"]: p for p in getattr(cond, "sewer_pits", None) or []}

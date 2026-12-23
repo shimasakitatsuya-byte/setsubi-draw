@@ -165,6 +165,8 @@ class BuildingConditions:
     # 梁下通し: 排水管を基礎梁の孔ではなく梁の下に通す店の、基礎梁の下端の深さ [m]（設計GLから。構造図の基礎梁リスト。名古屋秋葉 S-21 FB1 は 0.35）。0=指定なし
     drain_under_beam: float = 0.0
     drain_under_beam_gap: float = 0.10   # 梁の下端から管の上端までの離れ [m]（捨てコンクリート・砕石の厚さ）
+    # 梁下通しにする外壁の範囲 [[x0, y0, x1, y1], ...]（平面図座標 mm）。基礎梁が低い所・地盤が低い所だけのとき。空なら建物全体（日向日知屋: 13通りだけ。全体に当てると起点が 0.7m 深くなる）
+    drain_under_beam_boxes: list = field(default_factory=list)
     existing_ac: bool = False          # 既存の空調（天井カセット・屋外機）を再利用する改修（GR大野城 1F「天カセの×はフサギ」）: 屋外機・冷媒配管を新設しない
     # 敷地境界線 [[x, y], ...]（平面図座標 mm。閉じた形。資料の範囲だけでもよい）: 屋外の桝・屋外機がはみ出していないかを点検する（今宿 A-11 屋根伏図）
     site_boundary: list = field(default_factory=list)
@@ -257,6 +259,8 @@ class BuildingConditions:
                 raise ValueError('low_yards は {"name": "荷受場", "box": [x0, y0, x1, y1], "gl": -0.85} の形で、gl は設計GLからの高さをメートル（下が負）で入れてください')
         if not 0 <= self.drain_under_beam < 5 or not 0 <= self.drain_under_beam_gap < 2:
             raise ValueError("drain_under_beam（基礎梁の下端の深さ）と drain_under_beam_gap はメートルで入れてください（例: 下端 GL-350 は 0.35）")
+        if self.drain_under_beam_boxes and (not self.drain_under_beam or any(len(b) != 4 for b in self.drain_under_beam_boxes)):
+            raise ValueError("drain_under_beam_boxes は [[x0, y0, x1, y1], ...] の形で、drain_under_beam（基礎梁の下端の深さ）と一緒に入れてください")
         if self.grid_lines and any(len(self.grid_lines.get(k) or []) < 3 for k in "xy"):
             raise ValueError("grid_lines は {\"x\": [...], \"y\": [...]} の形で、x・y とも3本以上入れてください")
         # TRIAL標準は局所給湯（作業室ごとの電気温水器。草津矢橋・郡山八山田の設備図）

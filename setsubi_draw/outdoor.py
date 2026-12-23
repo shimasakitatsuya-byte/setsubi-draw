@@ -195,9 +195,15 @@ def gravity_net(R, rg, sink, outlets, label_prefix="D", trunk=False, obstacles=N
     return segs, pits, maxlen
 
 
+def _pipe_at(R, xy):
+    """外壁の出口 xy まで室内を来た排水管の太さ [A]。なければ 0。"""
+    return max((int(m.group(1)) for rt in R.routes.get("D", []) for p, q, lab in rt.segments
+                if min(math.dist(p, xy), math.dist(q, xy)) < 1 for m in [re.search(r"(\d+)A", lab)] if m), default=0)
+
+
 def drain(R, plan, outlets, grease=None, label="汚水・雑排水", sewer_depth=None, frost_depth=0.0, septic=False, slope=0.0,
-          existing=False, trunk=False, extra=None, perim_min=None, start_depth=0.0, start_note="", pit_gap=0.0, holes=None):
-    """平屋の屋外排水。outlets / grease = [((x, y) 外壁の出口, 負荷DFU)]。
+          existing=False, trunk=False, extra=None, perim_min=None, start_depth=0.0, start_note="", pit_gap=0.0, holes=None, exits=None):
+    """平屋の屋外排水。exits = 一部の出口だけ深いときの [(管底 m, 管径, (x, y))]（梁下通しの範囲の指定）。outlets / grease = [((x, y) 外壁の出口, 負荷DFU)]。
     grease（油脂を含む作業室の雑排水）は作業室の近くの屋外GTに集め、GTの出口を汚水系に合流させる。"""
     S = slope or rules.OUT_SLOPE          # 屋外汚水管の勾配（配置図の注記があればその値。郡山八山田 1.7/100）
     if not outlets and not grease:
@@ -216,7 +222,7 @@ def drain(R, plan, outlets, grease=None, label="汚水・雑排水", sewer_depth
         notes.append(f"同じ敷地の {nm} の排水（{w:.0f} DFU）を外周の排水管に合流させ、管径に含めました（建物条件 site_buildings）。")
     for xy, w in list(outlets) + list(grease or []):     # 外壁の出口 → 外周の桝
         q = rg.pt(rg.proj(xy))
-        size, slope = sizing.drain_size(w, 75)
+        size, slope = sizing.drain_size(w, max(75, _pipe_at(R, xy)))        # 室内から来た管より細くしない（排水は下流で細くしない）
         R.routes.setdefault("D", []).append(Route("D", xy, [], [(xy, q, f"D {size}A {slope}")]))
     # ---- グリース阻集器: 油脂系統を作業室の近く（負荷の重心の出口）に集める
     if grease:
@@ -343,6 +349,11 @@ def drain(R, plan, outlets, grease=None, label="汚水・雑排水", sewer_depth
         notes.append("屋外の排水は、出口（基礎梁の孔）を外周順につなぐ1本の幹線とし、出口のない区間には管を敷かない向きに流しました"
                      "（外周の管の総延長が最小。ドリームホープ館 機械-12 の桝1〜22）。桝は各出口・曲がり・管径の120倍以内に置きます。")
     segs += g0; pits += p0
+    deep = max((d + S * rg.fwd(rg.proj(a), sD)[1] / 1000 for d, _, a in exits or []), default=0.0)       # 深い出口から最終桝まで下った管底
+    if deep:
+        notes.append(f"外壁の一部だけ梁下通しとしたので、その {len(exits)} 系統は管底 GL-{max(d for d, *_ in exits):.2f}m 以深で外へ出し、ほかの起点は GL-{start:.2f}m のままとしました。"
+                     f"梁下の出口から最終桝まで下ると GL-{deep:.2f}m です。"
+                     + (f"公設桝へ自然流下で届く深さ GL-{depth:.2f}m を超えるので、汚水ポンプか、公設桝の深さの見直しが要ります（要確認）。" if known and deep > depth + 0.005 else ""))
     if far:
         # 向きごとに、遠い出口を延長 lmax 以内のまとまりに分け、まとまりの最下流にポンプ槽を置く
         for side in (True, False):
@@ -381,14 +392,14 @@ def drain(R, plan, outlets, grease=None, label="汚水・雑排水", sewer_depth
     R.routes.setdefault("D", []).append(Route("D", pD, [], segs))
     tot = sum(w for _, w in pos)
     msg = (f"{label}は平屋のため器具群ごとに最寄りの外壁から屋外へ出し（外壁貫通 {len(outlets) + len(grease or [])} 箇所、"
-           f"冷凍庫・冷蔵庫・売場の下は通さない）、外周の屋外排水管（{rules.PERIM_MIN}A以上）で{why}へ集めました"
+           f"冷凍庫・冷蔵庫・売場の下は、冷ケースの床下の主管のほかは通さない）、外周の屋外排水管（{rules.PERIM_MIN}A以上）で{why}へ集めました"
            f"（合計 {tot:.0f} DFU、屋外桝 約{len(set(pits)) + 1} 箇所）。")
     fr = f"（凍結深度 {frost_depth:.2f}m 以深）" if frost_depth else ""
     if septic and known:
         msg += (" 下水道処理区域外のため放流先は敷地内の合併浄化槽です。雨水は浄化槽に入れない（浄化槽法・構造基準）。"
                 "処理水の放流先（側溝・水路）と放流同意は浄化槽設備図で確認してください。")
     if septic and not known:
-        need = start + S * mlen + (S * sum(math.dist(a, b) for a, b in way(pD)) / 1000 if site.get("sewer") else 0)
+        need = max(start + S * mlen, deep) + (S * sum(math.dist(a, b) for a, b in way(pD)) / 1000 if site.get("sewer") else 0)
         msg += (f" 下水道処理区域外のため放流先は敷地内の合併浄化槽です。浄化槽は原水ポンプ槽付き（大型の合併浄化槽の標準）とし、"
                 f"建物側の屋外排水は全て自然流下（建物側に汚水ポンプなし）。起点 {start:.2f}m{fr}＋勾配{S * 100:g}/100×最長 {mlen:.0f}m"
                 f"（接続管を含む）から、浄化槽の流入管底は GL-{need:.2f}m 程度です（浄化槽の選定条件として設計者・メーカーへ渡す）"
@@ -406,7 +417,7 @@ def drain(R, plan, outlets, grease=None, label="汚水・雑排水", sewer_depth
         msg += (f" ポンプ槽（または最終桝）までの自然流下の最長は {max(mlen, mlen_p):.0f}m で、起点 {start:.2f}m{fr}＋勾配"
                 f"{S * 100:g}/100 から流入管底は GL-{need:.2f}m 程度です（ポンプ槽の深さの目安）。")
     else:
-        need = start + S * mlen
+        need = max(start + S * mlen, deep)
         tgt = "接続先の既設排水桝" if existing else "公設汚水桝"
         msg += (f" {tgt}の管底深さが資料にないため全て自然流下としました。起点 {start:.2f}m{fr}＋勾配"
                 f"{S * 100:g}/100×最長 {mlen:.0f}m で、最終桝の管底は GL-{need:.2f}m 程度になります。"
@@ -455,7 +466,7 @@ def drain_pits(R, pits, sewer, outlets, main=0, sewer_depth=None, frost_depth=0.
     for xy, w in outlets:
         n = min(P, key=lambda k: math.dist(P[k], xy))
         beg[n] = max(beg[n], exit_depth)
-        size, slope = sizing.drain_size(w, 75)
+        size, slope = sizing.drain_size(w, max(75, _pipe_at(R, xy)))
         segs.append((tuple(xy), P[n], f"D {size}A {slope}"))
         load[n] += w
         dep[n] = max(dep[n], beg[n] + S * math.dist(P[n], xy) / 1000)
