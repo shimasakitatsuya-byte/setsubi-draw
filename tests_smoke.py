@@ -283,8 +283,37 @@ assert chk8_(r8_) == ["○"] and chk8_(engine.run_building(BuildingConditions(**
 nm8_ = [n for v in r8_.sources.values() for n in v]
 col8_ = [t for rt in r8_.routes["D"] for t in rt.terminals if "冷蔵庫" in (t.label or "")]
 assert len(col8_) == 2 and any({"GT出口", "冷蔵庫の排水立上り"} <= {t.label for t in rt.terminals} for rt in r8_.routes["D"]), [(rt.source, [t.label for t in rt.terminals]) for rt in r8_.routes["D"]]
-assert any("50L" in n for n in nm8_) and any("公設汚水桝" in n and "仮" in n for n in nm8_) and "量水器（位置は仮）" in nm8_ and r8_.ac_package_main
+assert any("GT" in n and "84L" in n for n in nm8_) and any("公設汚水桝" in n and "仮" in n for n in nm8_) and "量水器（位置は仮）" in nm8_ and r8_.ac_package_main
 gt8_ = next(p for p, v in r8_.sources.items() if any(n.startswith("GT ") for n in v))
 assert all(int(re.search(r"D (\d+)A", s_[2]).group(1)) >= 100 for rt in r8_.routes["D"] for s_ in rt.segments if any(t.label == "GT出口" for t in rt.terminals) and math.dist(s_[1], gt8_) < 1500)
 assert r8_.local_instant == [("鮮魚作業室", "電気湯沸器（瞬間式 40kW）")], r8_.local_instant
+# 今宿の答えで決めた値: 小型店（延べ3,000m2未満）だけ別の値、阻集器の容量の決め方、正面を避ける排気口、屋根の冷凍機、図面の桝の勾配の点検
+assert (os_.ach_m3h("客用トイレ(女)", 12.7, 2.5, True)[0], os_.ach_m3h("客用トイレ(男)", 10.04, 2.5, True)[0]) == (320, 260)
+assert [os_.ac_kw(n_, a_, True) for n_, a_ in (("倉庫①", 132.2), ("倉庫②", 61.4), ("鮮魚作業室", 28.9), ("精肉作業室", 22.7), ("惣菜作業室", 35.1), ("休憩室", 16.8),
+                                               ("事務室", 15.8), ("青果作業室", 12.6), ("生ごみ庫", 11.1), ("寿司作業室", 10.1))] == [14, 7.1, 7.1, 5, 14, 3.6, 3.6, 2.2, 2.5, 2.5]
+assert os_.ac_kw("倉庫", 500) is None and os_.gt_liter("精肉作業室", 50) == 65 and os_.gt_liter("精肉作業室", 100) == 100 and os_.gt_liter("精肉作業室", 100, {"精肉": 50}) == 50
+F9_ = FloorInfo(name="1F", level=1, path="samples/sample_office.dxf",
+                room_polys=[{"name": "店舗", "poly": [[0, 0], [30000, 0], [30000, 40000], [0, 40000]]},
+                            {"name": "風除室", "poly": [[20000, 40000], [30000, 40000], [30000, 46000], [20000, 46000]]},
+                            {"name": "青果作業室", "poly": [[4000, 40000], [12000, 40000], [12000, 46000], [4000, 46000]]},
+                            {"name": "青果冷蔵庫", "poly": [[12000, 40000], [20000, 40000], [20000, 46000], [12000, 46000]]},
+                            {"name": "倉庫①", "poly": [[0, 40000], [4000, 40000], [4000, 46000], [0, 46000]]},
+                            {"name": "倉庫②", "poly": [[0, -4000], [30000, -4000], [30000, 0], [0, 0]]}],
+                fixture_points=[[8000, 43000, "sump"]])
+k9_ = dict(fire_use="4", total_area=1700, owner_standard="trial", floors_above=1, floors=[F9_], roof_condensers=[[15000, 20000]], sewer_depth=1.0, gt_indoor=True,
+           site_points={"sewer": [-2000, 60000], "meter": [-3000, 50000]},
+           sewer_pits=[{"no": 1, "xy": [15000, 47000], "to": 2, "inv": -0.3, "gl": 0.4}, {"no": 2, "xy": [-2000, 47000], "to": "sewer", "inv": -0.25}],
+           vent_units=[{"room": "店舗", "x": 30000, "y": y_, "m3h": 0, "label": "FE-1", "wall": True, "assumed": True} for y_ in (10000, 20000)])
+r9_ = engine.run_building(BuildingConditions(**k9_)).floors[0]
+nm9_ = [(p, n) for p, v in r9_.sources.items() for n in v]
+q9_ = {d.room.name: d for d in r9_.designs}
+assert q9_["店舗"].exhaust_m3h == 6000 and q9_["倉庫①"].exhaust_m3h == q9_["倉庫②"].exhaust_m3h == 0
+hot9_ = sorted(n.split("換気扇 ")[1].split("m3")[0] for p, n in nm9_ if n.startswith("EA 作業室天井内"))
+assert "1000" in hot9_ and any("消火器 1 本" in w and "屋根の冷凍機" in w for w in r9_.warnings) and "1490" in hot9_ and all(p[1] < 45900 or p[0] < 100 for p, n in nm9_ if n.startswith("EA 作業室天井内")), hot9_
+assert all(rt.source[1] < 45900 for rt in r9_.routes["EA"]), [rt.source for rt in r9_.routes["EA"]]      # 正面（風除室の並び）に排気口を出さない
+assert sum(u_[2] == 14 for u_ in q9_["店舗"].indoor_units) == 1 and q9_["倉庫①"].indoor_units
+assert sum("エアー搬送" in n for _, n in nm9_) == 3 and any("屋根の冷凍機" in n for _, n in nm9_) and r9_.local_heaters == []
+assert any("屋根の冷凍機" in t.label for rt in r9_.routes["CW"] for t in rt.terminals)
+assert [d_ for _, b_, c_, d_ in r9_.checks if b_.startswith("図面の桝リスト") and "桝1→2 逆勾配" in c_] == ["×"]
+assert r9_.pit_table[0][3] < r9_.pit_table[1][3]
 print("OK")

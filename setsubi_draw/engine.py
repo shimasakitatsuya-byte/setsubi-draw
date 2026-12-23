@@ -13,7 +13,7 @@ from collections import defaultdict
 from dataclasses import dataclass, field
 
 from shapely.ops import unary_union
-from shapely.geometry import Point, LineString
+from shapely.geometry import LineString, Point, Polygon
 
 from . import laws, owner_std, selfcheck, store_air
 from . import io_input, analyze, design, router, sizing, rules, requirements
@@ -258,6 +258,15 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
         if ksh.get("level", floor.level) == floor.level:
             for k2 in _split_kitchen_sheet(ksh):
                 _add_kitchen(R, plan, k2, terms, opt)
+    shop_ = [r for r in plan.rooms if r.use == "shop"]
+    for x, y in getattr(cond, "roof_condensers", None) or []:
+        rid_ = min(shop_ or plan.rooms, key=lambda r: r.poly.distance(Point(x, y))).id
+        terms["CW"].append(Terminal("CW", x, y, rid_, rules.FIXTURES["tap"][1], "屋根の冷凍機の掃除用の水栓（天井から屋根へ立上げ）", 20))
+        cond.elec_points = [p for p in cond.elec_points if (p[0], p[1]) != (x, y)] + [[x, y, "屋根の冷凍機"]]
+    if owner_std.is_trial(cond) and not cond.roof_condensers and any("冷凍機" in t for t in alltx):
+        R.warnings.append("図面に「冷凍機」の文字があります。屋根の上に置く店では、そばに掃除用の給水20Aと消火器1本が要ります（今宿の設備図）。位置を建物条件 roof_condensers に入れてください。")
+    if opt.small:
+        R.warnings.append(f"小型店（延べ {owner_std.SMALL_STORE_M2:,.0f}m2 未満）の TRIAL の値を使いました（今宿の設備図の1店だけが根拠）。天井内の湿気対策として {owner_std.DEHUMID_SMALL} の例があります（空調の設計者に確認）。")
     grid = router.Grid(plan, res=res)
 
     def tree(system, root_xy, ts, root_is_outside=False):
@@ -308,6 +317,7 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
         R.routes["SE"] = [Route("SE", src, terms["SE"], router.segments(grid, parent, se_label))]
 
     moved = []
+    trial_front = store_air.front_test(plan) if owner_std.is_trial(cond) else None
     for sysk in ("EA", "OA"):
         by_room = defaultdict(list)
         for t in terms[sysk]:
@@ -322,7 +332,19 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
             if getattr(ts[0], "outlet", None) and plan.outline.exterior.distance(to) < 600:
                 air = plan.outline.exterior      # 図面の吐出口が外周の壁にあれば、荷捌きの側の壁へ動かさない
             p = air.interpolate(air.project(to))
-            if sysk == "OA":
+            if trial_front and not getattr(ts[0], "outlet", None) and trial_front(p) and trial_front.side:
+                # 排気口・取入口を客の来る正面の外壁に出さない（今宿: 作業室・便所・惣菜とも側面の外壁）
+                # ただし側面の外壁が遠い室は正面のままにする（花巻・おいらせの答えは、客用便所・休憩室・事務室を正面の外壁へ出している）
+                q = min((g.interpolate(g.project(to)) for g in trial_front.side), key=lambda k: k.distance(to))
+                if q.distance(to) <= p.distance(to) + rules.FRONT_VENT_DETOUR:
+                    p = q
+            if sysk == "OA" and plan.rooms[rid].name in cond.oa_inlets:
+                p = air.interpolate(air.project(Point(cond.oa_inlets[plan.rooms[rid].name])))
+                q_near = min([math.dist((p.x, p.y), o) for o in _outlets(R, designs)] or [1e9])
+                if q_near < rules.AIR_INTAKE_CLEAR:
+                    R.warnings.append(f"[{plan.rooms[rid].name}] 図面の外気の取入口は、排気口から {q_near / 1000:.1f}m しか離れていません（目安 {rules.AIR_INTAKE_CLEAR / 1000:.0f}m）。"
+                                      "排気を屋根の上まで立ち上げるなど、排気を吸い込まない形か確かめてください。")
+            elif sysk == "OA":
                 q, ok = _clear_point(plan, p, _outlets(R, designs), [(a["x"], a["y"]) for a in getattr(cond, "ac_units", None) or []])
                 if not ok:
                     R.warnings.append(f"[{plan.rooms[rid].name}] 外気の取入口を排気口から{rules.AIR_INTAKE_CLEAR / 1000:.0f}m以上離せません。高さか向きを変えてください。")
@@ -432,10 +454,13 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
             hot_rooms = sorted({d.room.name for d in designs if d.room.name and (d.room.use == "workroom" or
                                 any(k in d.room.name for k in owner_std.EH_ROOMS))
                                 and (d.room.fixtures or not getattr(d.room, "fixtures_given", False))})
-            R.local_instant = [(nm, v) for nm in hot_rooms for k, v in owner_std.EH_INSTANT.items() if k in nm]
+            eh_all = hot_rooms
+            if opt.small:
+                hot_rooms = [nm for nm in hot_rooms if any(k in nm for k in owner_std.EH_SMALL)]
+            R.local_instant = [(nm, v) for nm in eh_all for k, v in owner_std.EH_INSTANT.items() if k in nm]
         R.warnings.append("給湯は局所式（各室に電気温水器・瞬間湯沸器）とし、中央式の給湯配管は作図していません。"
                           "対象室: " + "・".join(hot_rooms))
-        if owner_std.is_trial(cond):
+        if owner_std.is_trial(cond) and not opt.small:
             hot_rooms = [nm for nm in hot_rooms for _ in range(next((n for k, n in owner_std.EH_COUNT.items() if k in nm), 1))]
         R.local_heaters = hot_rooms     # 材料拾い表に電気温水器を各室1台で計上（台数・容量は平面詳細図・厨房機器表で確認）
     ev = [r for r in plan.rooms if r.use in ("eave", "void")]
@@ -497,7 +522,8 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
                 gx, gy = float(_gp[0][0]), float(_gp[0][1])
             dist = min(math.hypot(gx - t.x, gy - t.y) for t in rt) if _gp else math.hypot(gx - last.x, gy - last.y)
             gname = "＋".join(dict.fromkeys(plan.rooms[x].name for x in grp))
-            lit = f"{cond.gt_liter:g}" if getattr(cond, "gt_liter", 0) else owner_std.gt_liter(gname) if owner_std.is_trial(cond) else None
+            lit = (owner_std.gt_liter(gname, cond.gt_liter, cond.gt_liters) if owner_std.is_trial(cond) else
+                   next((v for k, v in cond.gt_liters.items() if k in gname), None) or (f"{cond.gt_liter:g}" if cond.gt_liter else None))
             name = f"GT グリース阻集器{f' {lit}L' if lit else ''}（{gname}）"
             _route_pipe("D", (gx, gy), rt, False, name)
             out.append(Terminal("D", gx, gy, rid, sum(t.load for t in rt), "GT出口", max([t.min_size for t in rt] + (
@@ -827,6 +853,8 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
         if (owner_std.is_trial(cond) or store_pkg) and not cond.outdoor_unit_xy:
             # TRIAL標準（別途工事）: 室ごとの空冷パッケージ。売場など大きな室は室内機1組（同時ツイン）ごとに屋外機1台
             ext = plan.outline.exterior
+            sb = getattr(cond, "site_boundary", None) or []
+            site_ = Polygon(sb) if len(sb) >= 3 else None
             byroom = {}
             for t in terms["R"]:
                 byroom.setdefault(t.room_id, []).append(t)
@@ -841,7 +869,7 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
                     gl += [[t] for t in g]
                 else:
                     gl.append(g)
-            groups_r = [(_ac_wall_point(plan, Point(sum(t.x for t in g) / len(g), sum(t.y for t in g) / len(g))), g)
+            groups_r = [(_ac_wall_point(plan, Point(sum(t.x for t in g) / len(g), sum(t.y for t in g) / len(g)), site_), g)
                         for g in gl]
             groups_r += fixed_r
             R.warnings[-1:] = [w for w in R.warnings[-1:] if not w.startswith("屋外機位置は外壁上に仮置き")]
@@ -915,7 +943,7 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
         R.warnings.append("施主標準: 指定なし（一般の物販店舗として設計）。TRIALの店舗なら建物条件に owner_standard=\"trial\" を入れてください。")
     _given_items(R, cond)
     if owner_std.is_trial(cond) and opt.ventilation:
-        store_air.place(R, plan, designs, getattr(cond, "supply_fans", None))
+        store_air.place(R, plan, designs, getattr(cond, "supply_fans", None), opt.small)
     if owner_std.is_trial(cond) and getattr(cond, "cold_region", False):
         _cold_heaters(R, plan)
     _place_extinguishers(R, plan, cond)
@@ -984,40 +1012,18 @@ def _ac_assign(units, ts):
     return out
 
 
-def _ac_wall_point(plan, c):
+def _ac_wall_point(plan, c, site=None):
     """屋外機の仮置き位置: 室内機群に最も近い外壁上の点。ただし客用出入口（風除室・ポーチ）のある正面の外壁は避ける
     （客の動線・駐車場側に屋外機を並べない。ドリームホープ館: 売場の屋外機が正面に出ていた）。"""
     ext = plan.outline.exterior
     q = ext.interpolate(ext.project(c))
-    ents = [r.poly.representative_point() for r in plan.rooms if re.search(r"風除室|ポーチ|エントランス|客用出入口", r.name or "")]
-    if not ents:
+    front = store_air.front_test(plan)
+    # 敷地境界まで屋外機と点検の空き（OUTDOOR_UNIT_SITE_GAP）が取れない外壁も避ける
+    tight = lambda p: site is not None and site.exterior.distance(p) < rules.OUTDOOR_UNIT_SITE_GAP
+    if not front(q) and not tight(q):
         return q
-    cs = list(ext.coords)
-    segs = [LineString([cs[i], cs[i + 1]]) for i in range(len(cs) - 1)]
-    def front(seg):
-        # 出入口から 8m 以内にある外壁の辺と、それと同じ直線上（平行・ずれ 1m 以内）の辺は正面
-        (x1, y1), (x2, y2) = seg.coords
-        L = math.hypot(x2 - x1, y2 - y1) or 1.0
-        for e in ents:
-            if seg.distance(e) < 8000:
-                return True
-        return False
-    fr = [g for g in segs if front(g)]
-    def on_front_line(seg):
-        (x1, y1), (x2, y2) = seg.coords
-        for f in fr:
-            (a1, b1), (a2, b2) = f.coords
-            L = math.hypot(a2 - a1, b2 - b1) or 1.0
-            par = abs((x2 - x1) * (b2 - b1) - (y2 - y1) * (a2 - a1)) / L < 0.05 * max(1.0, math.hypot(x2 - x1, y2 - y1))
-            off = abs((a2 - a1) * (b1 - y1) - (b2 - b1) * (a1 - x1)) / L
-            if par and off < 1500:
-                return True
-        return False
-    ok = [g for g in segs if g.length > 2000 and not on_front_line(g)]
-    if not ok or not any(g.distance(q) < 1 for g in segs if on_front_line(g)):
-        return q
-    best = min(ok, key=lambda g: g.distance(c))
-    return best.interpolate(best.project(c))
+    side = [p for g in front.side for p in [g.interpolate(g.project(c))] if not tight(p)] or [g.interpolate(g.project(c)) for g in front.side]
+    return min(side, key=lambda p: p.distance(c)) if side else q
 
 
 _GT_PAT = re.compile(r"^(ＧＴ|GT)(-?\d+)?$|グリストラップ|グリーストラップ|グリース阻集器")
@@ -1637,7 +1643,7 @@ def _place_extinguishers(R, plan, cond):
         n_e += 1
     R.extinguishers = out
     if n_e:
-        R.warnings.append(f"屋外の電気設備（キュービクル・発電機）のそばに消火器 {n_e} 本を置きました（花巻の消火器の図にならう。要否と種類は所轄に確認）。")
+        R.warnings.append(f"屋外の設備（" + "・".join(dict.fromkeys(p[2] if len(p) > 2 else "電気設備" for p in cond.elec_points)) + f"）のそばに消火器 {n_e} 本を置きました（花巻・今宿の消火器の図にならう。要否と種類は所轄に確認）。")
     R.warnings.append(f"消火器（ABC10型）{len(out) - n_e} 本を、床の各部分から歩行距離20m以下（消防法施行規則6条6項）となるよう"
                       f"直線距離 {rad_m:g}m の範囲で配置しました（棚・壁の回り込みで歩行距離が延びる所は追加）。")
 

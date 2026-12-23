@@ -156,6 +156,12 @@ class BuildingConditions:
     site_assumed: str = ""             # site_points の位置が仮定のときの根拠（図には「仮」と書く）
     # 図面の指定のグリース阻集器の容量 [L]（関連工事区分表・特記。今宿 A-02 は 50L）。0=TRIALの実績の表
     gt_liter: float = 0.0
+    # 平面詳細図・機器表に室ごとの容量があるとき {室名に含む語: L}。gt_liter（区分表の1つの値。下限として使う）より優先する
+    gt_liters: dict = field(default_factory=dict)
+    # 屋根の上の冷凍機 [[x, y], ...]（平面図座標 mm）: そばに掃除用の給水20Aと消火器1本を置く（TRIAL標準。今宿 機械-04・06）
+    roof_condensers: list = field(default_factory=list)
+    # 給気の取入口の位置 {室名: [x, y]}（図面に描かれている店）。なければ室に近い側面の外壁
+    oa_inlets: dict = field(default_factory=dict)
     # 関連工事区分表が TRIAL の標準と違う項目 [[区分, 項目名のパターン, 理由]]。上から順に当てる（今宿 A-02〜04: 空調は本工事、屋外排水は別途）
     kubun: list = field(default_factory=list)
     ac_units_note: str = ""            # ac_units の位置と能力が図面の記載でないときの根拠
@@ -175,6 +181,8 @@ class BuildingConditions:
     site_points: dict = field(default_factory=dict)
     # 配置図・屋外排水図に描かれた汚水桝 [{"no": 番号, "xy": [x, y], "to": 次の桝の番号 または "sewer"（公設桝）}]。
     #   あれば外周の環を使わず、この桝のつながりのとおりに屋外の汚水管を引く（花巻 A-09 の桝1〜27）。sewer_main は図面の主管の口径 [A]
+    #   桝リストに高さがあれば "gl"（桝の天端・地盤の高さ）と "inv"（管底の高さ）を設計GLからの m で入れる（下が負）。
+    #   gl は起点の深さの計算に使い、inv は図面の勾配の点検に使う（今宿 機械-03: 桝15〜18が逆勾配、19〜21が約1/400〜1/1000だった）
     sewer_pits: list = field(default_factory=list)
     sewer_main: int = 0
     outdoor_yard: list = field(default_factory=list)   # 空調屋外機置場の線 [[x, y], ...]（平面図座標 mm）。TRIAL・物販の室ごとのパッケージで使う

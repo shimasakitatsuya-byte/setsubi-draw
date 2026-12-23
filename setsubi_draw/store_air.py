@@ -119,7 +119,47 @@ def _supply_fans(R, plan, designs, fans):
                 d.exhaust_basis = f"給気ファン {sum(by.get(d.room.name, [0])):.0f} m3/h を入れ、隣の売場の排気扇とバックヤードのパスへ流す"
 
 
-def place(R, plan, designs, supply_fans=None):
+def front_test(plan):
+    """客用出入口（風除室・ポーチ）のある正面の外壁にある点か、を返す関数。出入口から 8m 以内の外壁の辺と、同じ直線上（ずれ 1.5m 以内）の辺を正面とみる。"""
+    ents = [r.poly.representative_point() for r in plan.rooms if re.search(r"風除室|ポーチ|エントランス|客用出入口", r.name or "")]
+    cs = list(plan.outline.exterior.coords)
+    segs = [LineString([a, b]) for a, b in zip(cs[:-1], cs[1:]) if a != b]
+    fr = [g for g in segs if any(g.distance(e) < 8000 for e in ents)]
+
+    def on_line(g):
+        (x1, y1), (x2, y2) = g.coords
+        for f in fr:
+            (a1, b1), (a2, b2) = f.coords
+            L = math.hypot(a2 - a1, b2 - b1) or 1.0
+            if abs((x2 - x1) * (b2 - b1) - (y2 - y1) * (a2 - a1)) / L < 0.05 * max(1.0, g.length) and abs((a2 - a1) * (b1 - y1) - (b2 - b1) * (a1 - x1)) / L < 1500:
+                return True
+        return False
+    bad = [g for g in segs if on_line(g)]
+    ok = [g for g in segs if g.length > 2000 and not on_line(g)]
+
+    def test(p):
+        return any(g.distance(p) < 700 for g in bad) and not any(g.distance(p) < 1 for g in ok)
+    test.side = ok
+    return test
+
+
+def _along_side(plan, shops, n, fans, inset=2500):
+    """小型店のエアー搬送ファン: 排気扇のない側の長い外壁に沿って、売場の全長に等間隔で並べる（今宿 機械-10: 西の壁沿いに3台）。"""
+    cs = list(plan.outline.simplify(300).exterior.coords)
+    best = None
+    for a, b in zip(cs[:-1], cs[1:]):
+        ln = LineString([a, b])
+        if ln.length < 6000 or any(ln.distance(Point(f[:2])) < 1500 for f in fans):
+            continue
+        ux, uy = (b[1] - a[1]) / ln.length * inset, (a[0] - b[0]) / ln.length * inset
+        pts = [Point(p.x + s * ux, p.y + s * uy) for d in range(500, int(ln.length), 500) for p in [ln.interpolate(d)] for s in (1, -1)]
+        pts = [p for p in pts if any(r.poly.contains(p) for r in shops)]
+        if len(pts) >= 2 * n and (best is None or len(pts) > len(best)):
+            best = pts
+    return [(p.x, p.y) for p in (best[int((i + 0.5) / n * len(best))] for i in range(n))] if best else []
+
+
+def place(R, plan, designs, supply_fans=None, small=False):
     """パス・売場の給気口・天井内換気・エアー搬送ファンを R に加える。"""
     put = lambda p, s: R.sources.setdefault((round(p.x), round(p.y)), []).append(s)
     ext = plan.outline.exterior
@@ -176,12 +216,28 @@ def place(R, plan, designs, supply_fans=None):
         return [c for c in cand if gap(c, intake) >= rules.AIR_INTAKE_CLEAR]
 
     works = [d.room for d in designs if d.room.use == "workroom" and "検収" not in (d.room.name or "")]
-    for r in works:
+    ea = {}                       # 位置 → 風量（店の大きさで変わる）
+    if small and works:
+        # 小型店: 作業室に近い倉庫・冷蔵庫・作業室の外壁に2台、離れたもう1つの倉庫の外壁に1台。正面（客用出入口）の外壁は避ける
+        front = front_test(plan)
+        back = [d.room for d in designs if d.room.use in ("storage", "cold", "workroom", "corridor") and "風除" not in (d.room.name or "")]
+        near_w = lambda r: min(w.poly.distance(r.poly) for w in works)
+        far_st = [r for r in back if r.use == "storage" and r.area_m2 >= 40 and near_w(r) >= 6000]
+        for grp, q, k_ in ((([r for r in back if near_w(r) < 4000]), owner_std.WORK_CEILING_SMALL[0], 2), (far_st, owner_std.WORK_CEILING_SMALL[1], 1)):
+            cand = [p for r in grp for p in wall_points(r) if not front(p)]
+            for _ in range(k_):
+                cand = [p for p in cand if gap(p, hot) >= 5000]
+                if not cand:
+                    break
+                p = max(cand, key=lambda c: min(gap(c, busy + hot), 12000))
+                hot.append((p.x, p.y))
+                ea[hot[-1]] = q
+    for r in [] if small else works:
         cand = wall_points(r)
         if cand and len(hot) < owner_std.WORK_CEILING_N:
             p = max(cand, key=lambda c: gap(c, busy + hot))
             hot.append((p.x, p.y))
-    if hot:
+    if hot and not small:
         near = [p for d in designs if (d.room.use == "corridor" and "風除" not in (d.room.name or "")) or "段ボール" in (d.room.name or "") for p in wall_points(d.room)
                 if min(w.poly.distance(p) for w in works) < 4000]
         while len(hot) < owner_std.WORK_CEILING_N:
@@ -191,9 +247,13 @@ def place(R, plan, designs, supply_fans=None):
             p = max(near, key=lambda c: gap(c, busy + hot))
             hot.append((p.x, p.y))
     for x, y in hot:
-        put(Point(x, y), f"EA 作業室天井内 有圧換気扇 {owner_std.WORK_CEILING_EA}m3/h（温度で運転）")
+        put(Point(x, y), f"EA 作業室天井内 有圧換気扇 {ea.get((x, y), owner_std.WORK_CEILING_EA)}m3/h（温度で運転）")
     k = len(hot)
-    if k:
+    q_hot = sum(ea.get(p, owner_std.WORK_CEILING_EA) for p in hot)
+    if k and small:
+        R.warnings.append(f"作業室の天井内の熱を抜く有圧換気扇を {k} 台（" + "・".join(f"{ea[p]:,}" for p in hot) + " m3/h、温度で運転）、作業室と倉庫の側面の外壁に置きました"
+                          "（小型店の TRIAL標準。今宿 1,490×2＋1,000×1）。天井内への空気は、倉庫の壁の開口（金網付き）から吸います。")
+    if k and not small:
         # 吸込みのパス: 倉庫の壁 → 通路の天井内（花巻 機械-15 制気口リスト: 倉庫 VHS 600×600・通路 HS 600×600 各3か所）
         st = [d.room for d in designs if d.room.use == "storage" and d.room.area_m2 >= 100]
         s = _shared(max(st, key=lambda r: r.area_m2), [r for r in plan.rooms if r.use == "corridor" and "風除" not in (r.name or "")]) if st else None
@@ -203,7 +263,6 @@ def place(R, plan, designs, supply_fans=None):
         R.warnings.append(f"作業室の天井内の熱を抜く有圧換気扇を {k} 台（{owner_std.WORK_CEILING_EA} m3/h・25℃で運転・24時間換気対応）、作業室の外壁に置きました"
                           "（TRIAL標準。おいらせ・花巻 1,920×3。ほかの店は 草津矢橋 1,000×4、郡山八山田 2,600×4、宮田 870×1、名古屋秋葉 480〜780×7）。"
                           + (f"空気は倉庫の壁の制気口（{g}×{g}・フィルター付き {k} か所）から通路の天井内を通して吸います。" if s else ""))
-    q_hot = k * owner_std.WORK_CEILING_EA
     # ---- 売場の給気口
     fans = [(v["x"], v["y"], v["m3h"]) for d in designs if d.room.use == "shop" for v in getattr(d, "vent_units", None) or [] if v.get("wall")]
     if supply_fans:
@@ -291,7 +350,7 @@ def place(R, plan, designs, supply_fans=None):
     shops = [d.room for d in designs if d.room.use == "shop" and d.room.area_m2 >= 300]
     A = sum(r.area_m2 for r in shops)
     if shops:
-        n = max(2, round(A / owner_std.AIR_MOVER_AREA))
+        n = max(owner_std.AIR_MOVER_MIN, round(A / owner_std.AIR_MOVER_AREA))
         works = [d.room.poly for d in designs if d.room.use == "workroom"]
         s0 = min(shops, key=lambda r: min([r.poly.distance(w) for w in works] or [0]))
         lines = [s0.poly.exterior.intersection(w.buffer(800)) for w in works]
@@ -300,7 +359,10 @@ def place(R, plan, designs, supply_fans=None):
         base = ys or [s0.poly.exterior.interpolate(i / 8, normalized=True) for i in range(8)]
         x0, x1 = min(p.x for p in base), max(p.x for p in base)
         y0, y1 = min(p.y for p in base), max(p.y for p in base)
-        for i in range(n):
+        spots = _along_side(plan, shops, n, fans) if small else []
+        for x, y in spots:
+            put(Point(x, y), f"エアー搬送ファン {owner_std.AIR_MOVER_M3H}m3/h")
+        for i in range(0 if spots else n):
             f = (i + 0.5) / n
             x, y = x0 + (x1 - x0) * f, y0 + (y1 - y0) * f
             L = max(math.dist((x, y), (c.x, c.y)), 1.0)

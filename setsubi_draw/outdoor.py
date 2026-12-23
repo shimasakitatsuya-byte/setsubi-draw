@@ -411,13 +411,15 @@ def drain_pits(R, pits, sewer, outlets, main=0, sewer_depth=None, frost_depth=0.
             k = to[k]
     S = rules.OUT_SLOPE
     start = max(rules.PIT_START_DEPTH, (frost_depth or 0) + 0.15)
-    load, dep, segs, far = dict.fromkeys(P, 0.0), dict.fromkeys(P, start), [], 0.0
+    # 桝の天端の高さ gl（設計GLからの m）が分かれば、その地面から start だけ掘った所を起点にする
+    beg = {p["no"]: start - float(p.get("gl", 0.0)) for p in pits}
+    load, dep, segs, far = dict.fromkeys(P, 0.0), dict(beg), [], 0.0
     for xy, w in outlets:
         n = min(P, key=lambda k: math.dist(P[k], xy))
         size, slope = sizing.drain_size(w, 75)
         segs.append((tuple(xy), P[n], f"D {size}A {slope}"))
         load[n] += w
-        dep[n] = max(dep[n], start + S * math.dist(P[n], xy) / 1000)
+        dep[n] = max(dep[n], beg[n] + S * math.dist(P[n], xy) / 1000)
         far = max(far, math.dist(P[n], xy) / 1000)
     order, left = [], set(P)
     while left:                       # 上流に残りの桝がないものから順に流す
@@ -447,7 +449,7 @@ def drain_pits(R, pits, sewer, outlets, main=0, sewer_depth=None, frost_depth=0.
     R.warnings.append(f"屋外の汚水管は、図面の汚水桝 {len(P)} か所のつながりのとおりに引きました（合計 {sum(w for _, w in outlets):.0f} DFU、"
                       f"建物の出口 {len(outlets)} か所は最寄りの桝へ、最長 {far:.1f}m。桝の間隔は最大 {gap:.1f}m）。")
     if sewer_depth:
-        R.warnings.append(f"管底の深さの照合: 起点 {start:.2f}m＋勾配 {S * 100:g}/100 で、公設汚水桝に入る管底は GL-{need:.2f}m です。"
+        R.warnings.append(f"管底の深さの照合: 起点は地面から {start:.2f}m{"（桝の天端の高さは図面の桝リスト）" if any("gl" in p for p in pits) else ""}＋勾配 {S * 100:g}/100 で、公設汚水桝に入る管底は GL-{need:.2f}m です。"
                           + (f"公設桝の管底 GL-{sewer_depth:.2f}m より浅いので、自然流下で届きます。" if need <= sewer_depth else
                              f"公設桝の管底 GL-{sewer_depth:.2f}m より {need - sewer_depth:.2f}m 深く、このままでは自然流下で届きません（要確認）。"))
     if over:
