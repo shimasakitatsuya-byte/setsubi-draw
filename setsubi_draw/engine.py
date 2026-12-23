@@ -566,13 +566,7 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
         if not ts:
             continue
         R.floor_loads[sysk] = sum(t.load for t in ts)
-        # GT: 温暖地は屋外1台（吉岡・利府の設計図、2026-12-16 ユーザー決定）。寒冷地は油脂が冷えて固まり凍結もするため
-        # 作業室ごとの室内型（最終の排水器具から3m以内。北見の設計図、2026-12-16 ユーザー決定）
-        # 既存建物の改修も室内型（屋外の排水管・桝を新設しにくい。伊勢崎の機器表 GT-1〜3 室内、2026-12-17）
-        gt_out = rules.GT_MODE == "outdoor" and buried and not getattr(cond, "cold_region", False) \
-            and not (getattr(cond, "renovation", False) and not getattr(cond, "raised_floor", False)) \
-            and not getattr(cond, "gt_indoor", False) \
-            and not (sysk == "D" and _gt_in_drawings(cond, plan, food_ids, R))
+        gt_out = buried and sysk == "D" and _gt_outdoor(cond, plan, food_ids, R)
         if sysk == "D" and food_ids and not gt_out:
             ts = _grease_traps(ts)
         if sysk == "D" and buried:
@@ -1059,8 +1053,31 @@ def _ac_wall_point(plan, c, site=None):
 _GT_PAT = re.compile(r"^(ＧＴ|GT)(-?\d+)?$|グリストラップ|グリーストラップ|グリース阻集器")
 
 
+def _gt_outdoor(cond, plan, food_ids, R) -> bool:
+    """GT を屋外1台にまとめるか（False=作業室ごとの室内型。最終の排水器具から3m以内）。上から順に決める。
+
+    1. 建物条件の指定・図面の記載（2026-12-17 ユーザー決定: 図面を標準より優先）
+    2. 寒冷地は室内型（油脂が冷えて固まり、凍結もする。北見の設計図、2026-12-16 ユーザー決定）
+    3. 改修も室内型（屋外の排水管・桝を新設しにくい。伊勢崎の機器表 GT-1〜3 室内、2026-12-17）
+    4. TRIAL は室内型（2026-12-23 ユーザー決定。寒冷地扱いでない店の設計図は室内9店・屋外3店）
+    5. それ以外は rules.GT_MODE（屋外1台、2026-12-16 ユーザー決定）
+    """
+    if getattr(cond, "gt_outdoor", False):
+        return True
+    if getattr(cond, "gt_indoor", False) or _gt_in_drawings(cond, plan, food_ids, R):
+        return False
+    if getattr(cond, "cold_region", False) or (getattr(cond, "renovation", False) and not getattr(cond, "raised_floor", False)):
+        return False
+    if owner_std.is_trial(cond):
+        if food_ids:
+            R.warnings.append("GT は図面に記載がないため、TRIAL の標準で作業室ごとの室内型としました（2026-12-23 決定）。"
+                              "図面で屋外の1台と分かったら、建物条件に gt_outdoor=true を入れてください。")
+        return owner_std.GT_MODE == "outdoor"
+    return rules.GT_MODE == "outdoor"
+
+
 def _gt_in_drawings(cond, plan, food_ids, R) -> bool:
-    """図面に GT の記載があるか（2026-12-17 ユーザー決定: 図面の記載を「温暖地は屋外1台」の標準より優先）。
+    """図面に室内の GT の記載があるか（2026-12-17 ユーザー決定: 図面の記載を標準より優先）。
 
     平面図では作業室の中（＋1.5m）の「ＧＴ」等の文字、平面詳細図・機器表（cond.detail_plans）では文字があれば室内型とする。
     """
@@ -1087,7 +1104,7 @@ def _gt_in_drawings(cond, plan, food_ids, R) -> bool:
     if hit and not getattr(R, "_gt_note", False):
         R._gt_note = True
         R.warnings.append("GT は図面の記載（" + "・".join(hit) + "）に従い作業室ごとの室内型としました"
-                          "（2026-12-17 決定: 図面の記載を「温暖地は屋外1台」の標準より優先）。")
+                          "（2026-12-17 決定: 図面の記載を標準より優先）。")
     return bool(hit)
 
 
