@@ -275,7 +275,7 @@ def warm_layout(plan, cond, opt, mode):
 
 
 def _store_spots(plan, cond, avoid=()):
-    """倉庫の外壁の給気口4か所の仮の位置。売場と同じ面の壁を優先し、発電機と排気口（avoid）から離す。"""
+    """倉庫の外壁の給気口4か所の仮の位置。売場と同じ面の壁を優先し、発電機・排気口（avoid）・冷凍機の置場から離す。"""
     st = max((r for r in plan.rooms if r.use == "storage"), key=lambda r: r.area_m2, default=None)
     if st is None or st.area_m2 < 100:
         return []
@@ -300,8 +300,11 @@ def _store_spots(plan, cond, avoid=()):
     at = lambda s: (a[0] + (b[0] - a[0]) * s / ln.length, a[1] + (b[1] - a[1]) * s / ln.length)
     rows = [[at(s + i * STORE_INLET_PITCH) for i in range(modes.STORE_INLET_N)] for s in range(int(STORE_INLET_START), int(ln.length - need + STORE_INLET_START) + 1, 500)]
     clear = lambda r: all(g.distance(Point(p)) >= rules.AIR_INTAKE_CLEAR for g in gen for p in r)
-    return next((r for r in rows if clear(r) and all(math.dist(p, a) >= rules.AIR_INTAKE_CLEAR for a in avoid for p in r)),
-                next((r for r in rows if clear(r)), rows[0]))
+    away = lambda r: clear(r) and all(math.dist(p, a) >= rules.AIR_INTAKE_CLEAR for a in avoid for p in r)
+    # 冷凍機の置場などの範囲（shop_inlet_avoid）は、熱い空気を吸うので避ける（桂川土居: 倉庫の外壁の前の一部が冷凍機の置場）
+    boxes = getattr(cond, "shop_inlet_avoid", None) or []
+    cool = lambda r: not any(x0 <= x <= x1 and y0 <= y <= y1 for x0, y0, x1, y1 in boxes for x, y in r)
+    return next((r for r in rows if away(r) and cool(r)), next((r for r in rows if away(r)), next((r for r in rows if clear(r)), rows[0])))
 
 
 def store_inlet_list(plan, designs, cond):
