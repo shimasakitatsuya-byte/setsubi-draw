@@ -676,12 +676,12 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
                     outdoor.drain(R, plan, [(a, w) for a, w, gr in outs if not gr],
                                   grease=[(a, w) for a, w, gr in outs if gr], sewer_depth=cond.sewer_depth or None, frost_depth=_frost_drain(cond), septic=getattr(cond, "septic", False) and not getattr(cond, "renovation", False),
                                   slope=getattr(cond, "outdoor_drain_slope", 0.0), existing=getattr(cond, "renovation", False),
-                                  trunk=_trunk(cond), extra=_site_extra(cond), perim_min=_perim_min(cond), pit_gap=owner_std.PIT_GAP_M if owner_std.is_trial(cond) else 0.0,
+                                  trunk=_trunk(cond), extra=_site_extra(cond), perim_min=_perim_min(cond), pit_gap=owner_std.PIT_GAP_M if owner_std.is_trial(cond) else 0.0, holes=_given_holes(cond),
                                   start_depth=getattr(cond, "drain_start_depth", 0.0), start_note=getattr(cond, "drain_start_note", ""))
                 else:
                     outdoor.drain(R, plan, [(a, w) for a, w, _ in outs], sewer_depth=cond.sewer_depth or None, frost_depth=_frost_drain(cond), septic=getattr(cond, "septic", False) and not getattr(cond, "renovation", False),
                                   slope=getattr(cond, "outdoor_drain_slope", 0.0), existing=getattr(cond, "renovation", False),
-                                  trunk=_trunk(cond), extra=_site_extra(cond), perim_min=_perim_min(cond), pit_gap=owner_std.PIT_GAP_M if owner_std.is_trial(cond) else 0.0,
+                                  trunk=_trunk(cond), extra=_site_extra(cond), perim_min=_perim_min(cond), pit_gap=owner_std.PIT_GAP_M if owner_std.is_trial(cond) else 0.0, holes=_given_holes(cond),
                                   start_depth=getattr(cond, "drain_start_depth", 0.0), start_note=getattr(cond, "drain_start_note", ""))
                 if not any(g.get("sys") == "RD" for g in getattr(cond, "given_pipes", None) or []):
                     outdoor.rain(R, plan, downspouts=_downspouts(cond, plan), septic=getattr(cond, "septic", False),
@@ -1299,6 +1299,11 @@ def _trunk(cond):
     """屋外排水を1本の幹線（総延長最小）でまとめるか: 浄化槽（原水ポンプ槽付きで深さの制約が緩い）か、
     基礎梁の孔が指定されているとき（孔を外周順につなぐ）。公設桝の深さが決まっている下水道放流は従来どおり最短の向き。"""
     return bool(getattr(cond, "beam_sleeves", None)) or (bool(getattr(cond, "septic", False)) and not cond.sewer_depth)
+
+
+def _given_holes(cond):
+    """屋外の桝を置く目安にする基礎梁の孔: 構造図で決まっている孔だけ。設備側で提案した孔は、出口に使わなければあけない。"""
+    return [] if getattr(cond, "beam_sleeves_proposed", False) else [tuple(s[:2]) for s in getattr(cond, "beam_sleeves", None) or []]
 
 
 def _by_room(plan, ts, dmax):
