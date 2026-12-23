@@ -421,4 +421,31 @@ from setsubi_draw import outdoor as od_
 rg_ = od_.Ring(bx_(0, 0, 100000, 60000).exterior)
 a_, b_ = rg_.proj((1000, 0)), rg_.proj((51000, 0))
 assert len(od_._pits_on(rg_, a_, b_, rg_.fwd(a_, b_)[0], 150, 13.0)) == 3 and len(od_._pits_on(rg_, a_, b_, rg_.fwd(a_, b_)[0], 150)) == 2
+# 富田林の答え合わせ: 売場の換気扇を2台にまとめるのは寒冷地と小型店だけ、水源は落としどころ版で12個、倉庫からの外気、空調ドレンの行き先
+assert [mo_.merge_shop_fans(*a_) for a_ in ((True, False), (False, True), (False, False))] == [True, True, False]
+sp12_ = dict(fire_use="4", owner_standard="trial", hs_sprinkler=True, sp_radius=2.8, total_area=5700, floors_above=1)
+assert [mo_.sp_heads(BuildingConditions(**sp12_, drawing_mode=m_)) for m_ in ("law", "practice")] == [11, 12]
+assert mo_.sp_heads(BuildingConditions(**{**sp12_, "owner_standard": ""}, drawing_mode="practice")) == 11
+assert [os_.ac_kw("鮮魚作業室", a_) for a_ in (53.58, 50.9, 47.1, 41.7, 28.9)] == [12.5, 12.5, 12.5, 10.0, 7.1]
+dr_ = lambda to_, txt_="", sep_=False: engine._ac_drain_to(Ns_(ac_drain_to=to_, septic=sep_), Ns_(texts=[], other_texts=[Ns_(text=txt_)]))
+assert [dr_(""), dr_("", "空調ドレン接続用"), dr_("", "空調ドレン接続用", True), dr_("sewer"), dr_("rain", "空調ドレン接続用")] == ["rain", "sewer", "rain", "sewer", "rain"]
+st10_ = next(r_ for r_ in r7_.plan.rooms if r_.name == "倉庫")
+e10_ = r7_.plan.outline.exterior.intersection(st10_.poly.buffer(300)).representative_point()
+c10_ = dataclasses.replace(c7_, store_inlets=[[e10_.x, e10_.y, 4120]], ac_drain_to="sewer")
+r10_ = engine.run_building(c10_).floors[0]
+in10_ = [t_ for rt in r10_.routes["OA"] for t_ in rt.terminals]
+assert [t_.load for t_ in in10_ if t_.label == "倉庫の給気口"] == [4120] and {t_.label for t_ in in10_} <= {"倉庫の給気口", "給気口"}, {t_.label for t_ in in10_}
+assert any("トラップ桝" in n_ for v_ in r10_.sources.values() for n_ in v_) and not any("雨水桝へ）" in n_ for v_ in r10_.sources.values() for n_ in v_)
+# 空調ドレンは、桝の位置が分かっていれば、建物の下を横切らずに桝のそばの外壁から出す
+pl11_ = Ns_(outline=bx_(0, 0, 100000, 60000), rooms=[], texts=[], fire_lines=[])
+dr11_ = engine._ac_drain_outlets(Ns_(ac_drain_to="sewer", sewer_pits=[{"no": 1, "xy": [20000, 61500]}]), pl11_, [Ns_(x=95000, y=30000)])
+assert [tuple(round(v_) for v_ in p_) for p_, _ in dr11_] == [(20000, 60000)], dr11_
+# 法令順守版は、倉庫から入る分を売場の外気に数えず、売場の換気扇を足して指標に届かせる
+l10_ = engine.run_building(dataclasses.replace(c10_, drawing_mode="law")).floors[0]
+assert l10_.shop_oa_m3h >= sum(d.vent_req_m3h for d in l10_.designs if d.room.use == "shop") - 1
+try:
+    engine.run_building(dataclasses.replace(c7_, store_inlets=[[-90000, -90000, 4120]]))
+    raise AssertionError("倉庫の外壁にない給気口を受け入れた")
+except ValueError:
+    pass
 print("OK")

@@ -226,6 +226,8 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
         plan.site = dict(plan.site or {"sewer": None, "meter": None, "main": None, "rain": None, "sewer_depth": 0.0})
         if getattr(cond, "site_assumed", ""):
             plan.site["assumed"], plan.site["sewer_assumed"] = cond.site_assumed, True
+            if owner_std.is_trial(cond) and (cond.site_points or {}).get("meter"):
+                finish_notes.append("量水器の位置は仮定です。" + owner_std.METER_HINT)
         for k, v in sp_.items():
             if k != "meter_via":                 # 引込み管の経路の点の列は位置ではない
                 plan.site[k] = tuple(v)
@@ -263,9 +265,9 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
                           + "・".join(f"{n} {a:g}→{b:g}kW" for n, a, b in ac_diff)
                           + "（苫小牧錦岡では、意匠図の型番より設備図の能力が小さく、過去の店の値と合った）。型番のままにするときは design_model を外してください。")
     if mode == modes.LAW and owner_std.is_trial(cond) and opt.ventilation and not getattr(cond, "supply_fans", None):
-        store_air.fill_shop_exhaust(plan, designs, terms, opt, R.warnings)
+        store_air.fill_shop_exhaust(plan, designs, terms, opt, R.warnings, sum(p[2] for p in cond.store_inlets))
     if mode == modes.PRACTICE and owner_std.is_trial(cond):
-        store_air.trim_shop_exhaust(plan, designs, R.warnings, opt.small)
+        store_air.trim_shop_exhaust(plan, designs, R.warnings, opt.small, opt.cold_region, sum(p[2] for p in cond.store_inlets))
     R.warnings += hood_note
     R.warnings += finish_notes
     for ksh in cond.kitchen_sheets:
@@ -673,6 +675,8 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
                 ub_ = _under_beam(R, cond, [(a, w) for a, w, _ in outs])
                 if ub_ > sd_:
                     sd_, sn_ = ub_, f"排水管を基礎梁の下端 GL-{cond.drain_under_beam:.2f}m より下に通す（梁下通し）"
+                if terms.get("DR") and _ac_drain_to(cond, plan) == "sewer":       # 空調ドレンは外壁の外を下ろすので、基礎梁の孔は使わない
+                    outs += [(p, rules.AC_DRAIN_DFU * len(g), False) for p, g in _ac_drain_outlets(cond, plan, terms["DR"])]
                 if getattr(cond, "sewer_pits", None) and not gt_out:
                     outdoor.drain_pits(R, cond.sewer_pits, (cond.site_points or {}).get("sewer"), [(a, w) for a, w, _ in outs],
                                        main=cond.sewer_main, as_drawn=mode == modes.PRACTICE, sewer_depth=cond.sewer_depth or None, frost_depth=_frost_drain(cond), exit_depth=ub_)
@@ -835,18 +839,21 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
         elif (sysk in ("V", "DR") and cond.floors_above == 1 and cond.floors_below == 0
               and not any(r.use in ("ps", "ds") for r in plan.rooms)):
             # 平屋でPSがない: 1本の立管へ集めず、防火区画・外壁の面ごとに最寄りの外壁から外へ出す
-            gs = _by_wall(plan, ts, 8000 if sysk == "V" else 16000)
-            for g in gs:
-                src = _outfall(plan, g)
+            to_ = _ac_drain_to(cond, plan) if sysk == "DR" else ""
+            gs = [(_outfall(plan, g), g) for g in _by_wall(plan, ts, 8000)] if sysk == "V" else _ac_drain_outlets(cond, plan, ts)
+            for src, g in gs:
                 if sysk == "V":       # 通気口（下水のにおい）は外気の取入口から離す
                     q, _ = _clear_point(plan, Point(src), [rt.source for rt in R.routes.get("OA", [])])
                     src = (q.x, q.y)
                 _route_pipe(sysk, src, g, False,
-                            "V 通気口（外壁・ベントキャップ）" if sysk == "V" else "DR ドレン放流（外壁・雨水桝へ）")
+                            "V 通気口（外壁・ベントキャップ）" if sysk == "V" else f"DR ドレン放流（外壁・{'汚水のトラップ桝' if to_ == 'sewer' else '雨水桝'}へ）")
             R.warnings.append(f"通気は {len(gs)} 系統に分け、最寄りの外壁の通気口で外へ出しました（窓・給気口の上端から600mm以上高くするか、"
                               "水平に3m以上離す）。" if sysk == "V" else
-                              f"空調ドレンは {len(gs)} 系統に分け、最寄りの外壁から屋外の雨水桝へ流しました（勾配1/100以上。"
-                              "天井内の下がりが大きい系統はドレンアップメカを使う）。")
+                              f"空調ドレンは {len(gs)} 系統に分け、最寄りの外壁から屋外の"
+                              + ("汚水桝へ流しました（" + ("図面に空調ドレンの接続の指示がある" if not getattr(cond, "ac_drain_to", "") else "建物条件の指定") + "。"
+                                 "下水のにおいが戻らないよう、つなぐ桝はトラップ付きにする。"
+                                 if to_ == "sewer" else "雨水桝へ流しました（富田林の設備図は汚水のトラップ桝へつないでいた。行き先を下水道局の決まりと図面で確かめ、違うときは ac_drain_to で指定する。")
+                              + "勾配1/100以上。天井内の下がりが大きい系統はドレンアップメカを使う）。")
             continue
         else:
             src = ps_xy if (ps_xy and sysk not in ("SP", "FH")) else _pick_shaft(plan, ts, R.warnings)
@@ -971,7 +978,8 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
         R.warnings.append("施主標準: 指定なし（一般の物販店舗として設計）。TRIALの店舗なら建物条件に owner_standard=\"trial\" を入れてください。")
     _given_items(R, cond)
     if owner_std.is_trial(cond) and opt.ventilation:
-        store_air.place(R, plan, designs, getattr(cond, "supply_fans", None), opt.small, mode == modes.PRACTICE, getattr(cond, "shop_inlet_avoid", None))
+        store_air.place(R, plan, designs, getattr(cond, "supply_fans", None), opt.small, mode == modes.PRACTICE, getattr(cond, "shop_inlet_avoid", None),
+                        getattr(cond, "store_inlets", None))
     if owner_std.is_trial(cond) and getattr(cond, "cold_region", False):
         _cold_heaters(R, plan)
     _place_extinguishers(R, plan, cond)
@@ -1847,6 +1855,36 @@ def _clear_point(plan, p, avoid, units=()):
             if ok(q):
                 return q, True
     return p, False
+
+
+def _ac_drain_to(cond, plan):
+    """空調ドレンの行き先。建物条件 ac_drain_to、なければ図面の「空調ドレン接続用」の指示（富田林 A-10）。浄化槽の店は浄化槽へ入れない。"""
+    to = getattr(cond, "ac_drain_to", "") or ""
+    if to not in ("", "sewer", "rain"):
+        raise ValueError(f"ac_drain_to は sewer か rain です: {to}")
+    if to:
+        return to
+    said = any("空調ドレン接続" in t.text for t in list(plan.texts) + list(getattr(plan, "other_texts", None) or []))
+    return "sewer" if said and not getattr(cond, "septic", False) else "rain"
+
+
+def _ac_drain_outlets(cond, plan, ts):
+    """空調ドレンを外へ出す点 [(外壁の点, 末端)]。汚水桝の位置が分かっていて、最寄りの外壁の近くに桝がなければ、桝のそばの外壁まで天井内で運ぶ
+    （屋外の管が建物の下を斜めに横切らないようにする）。"""
+    out, ext = [], plan.outline.exterior
+    pits = [tuple(p["xy"]) for p in getattr(cond, "sewer_pits", None) or []] if _ac_drain_to(cond, plan) == "sewer" else []
+    core = plan.outline.buffer(-300)
+    for g in _by_wall(plan, ts, 16000):
+        p = _outfall(plan, g)
+        if pits and LineString([p, min(pits, key=lambda k: math.dist(k, p))]).intersects(core):
+            see = []
+            for k in pits:
+                e = ext.interpolate(ext.project(Point(k)))
+                if not LineString([(e.x, e.y), k]).intersects(core):
+                    see.append((math.dist(p, (e.x, e.y)), (e.x, e.y)))
+            p = min(see)[1] if see else p
+        out.append((p, g))
+    return out
 
 
 def _by_wall(plan, ts, gap):

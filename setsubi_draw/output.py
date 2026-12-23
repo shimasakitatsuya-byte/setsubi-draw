@@ -538,11 +538,17 @@ def report_lines(res: Result, cond) -> list:
         # 水源・ポンプ（規則13条の6第1項・第2項, 規則14条1項11号）: 同時開放個数 × 1.6m3、× 90 L/min ★
         hs = bool(getattr(cond, "hs_sprinkler", False))
         big = str(getattr(cond, "fire_use", "")).startswith("4")
-        nh = rules.sp_simultaneous(cond.fire_use, (cond.sp_radius or rules.SP_HS_RADIUS) if hs else 0, cond.floors_above)
+        nh = modes.sp_heads(cond)
+        n_law = rules.sp_simultaneous(cond.fire_use, (cond.sp_radius or rules.SP_HS_RADIUS) if hs else 0, cond.floors_above)
         L += [f"- 水源: 同時開放 {nh} 個（{'(4)項' if big else '一般'}・{'高感度型' if hs else '標準型'}、規則13条の6第1項）"
               f" × 1.6 m³ = {nh * 1.6:.1f} m³ 以上",
               f"- 加圧送水装置: {nh} 個 × 90 L/min = {nh * 90} L/min 以上（規則14条1項11号）。"
-              "揚程は配管摩擦損失＋落差＋ヘッド放水圧0.1MPaで別途算定", ""]
+              "揚程は配管摩擦損失＋落差＋ヘッド放水圧0.1MPaで別途算定"]
+        if nh > n_law:
+            L += [f"- 条文の個数は {n_law} 個です。落としどころ版は、過去の店の機器表（宮田・おいらせ・富田林）に合わせて {nh} 個としました（条文より多い側）"]
+        elif hs and nh < modes.SP_HEADS_MIN and big and (getattr(cond, "owner_standard", "") or "").lower() == "trial":
+            L += [f"- TRIAL の過去の店の機器表は、有効散水半径 2.8m でも {modes.SP_HEADS_MIN} 個・{modes.SP_HEADS_MIN * 1.6:.1f} m³ です（宮田・おいらせ・富田林）。水槽とポンプは、機器表の値を確かめてください"]
+        L += [""]
     if "FH" in res.routes:
         n = sum(len(rt.terminals) for rt in res.routes["FH"])
         L += ["### 6. 屋内消火栓（令11条3項）", "", f"1号消火栓 {n} 箇所（ホース接続口まで水平距離25m以内で階全域を包含）", ""]
