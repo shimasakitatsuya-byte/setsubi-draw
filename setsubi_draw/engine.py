@@ -1636,7 +1636,7 @@ def _frost_drain(cond):
 
 def _trial_kitchen_extinguishers(R, plan):
     """TRIAL標準: 作業室（厨房）の中と、すぐ外（3m以内）の消火器を強化液 3L にする。本数は床全体で数えた本数のまま。
-    作業室ごとに少なくとも1本を近くに確保する。"""
+    火を使う調理の室の1本は _extinguisher_points が先に置く。"""
     works = [r for r in plan.rooms if r.use == "workroom"]
     if not works:
         return
@@ -1650,42 +1650,74 @@ def _trial_kitchen_extinguishers(R, plan):
                       "消防の指示で全部を強化液とした店もあります（名古屋秋葉: 延べ面積/100/2 本以上）。所轄に確認してください。")
 
 
-def _place_extinguishers(R, plan, cond):
-    """消火器（消防法施行規則6条6項: 防火対象物の各部分から歩行距離20m以下）。
-    歩行距離を直線距離 rules.EXT_RADIUS に読み替え、床の各部分を覆うよう貪欲法で置き、最寄りの壁際へ寄せる。"""
+def _extinguisher_points(rooms, walk):
+    """消火器の位置 [mm]。床の各部分（1m 間隔の点）から、縦横に直角に歩いて walk 以内に必ず1本あるように選ぶ。
+    候補は初めから壁際の位置にし、置く位置そのもので範囲を数える（床の中で数えてから壁へ寄せると、寄せた分だけ届かない床ができる）。
+    火を使う調理の室には、室の中に先に1本置く（消防法施行規則6条5項の「多量の火気を使用する場所」に営業用の厨房を含める所轄がある）。"""
     import numpy as np
     import shapely
+    floor_ = unary_union([r.poly for r in rooms])
+    minx, miny, maxx, maxy = floor_.bounds
+
+    def grid(g):
+        X, Y = np.meshgrid(np.arange(minx + g / 2, maxx, g), np.arange(miny + g / 2, maxy, g))
+        X, Y = X.ravel(), Y.ravel()
+        m = shapely.contains_xy(floor_, X, Y)
+        return np.c_[X[m], Y[m]]
+    P = grid(1000.0)
+    if not len(P):
+        return []
+    C = np.r_[grid(2000.0), P[::7]]
+    own = np.full(len(C), -1)
+    for i, r in enumerate(rooms):
+        idx = np.where((own < 0) & shapely.contains_xy(r.poly, C[:, 0], C[:, 1]))[0]
+        own[idx] = i
+        for k in idx:
+            q = r.poly.boundary.interpolate(r.poly.boundary.project(Point(C[k])))
+            d = math.hypot(q.x - C[k][0], q.y - C[k][1])
+            if 300 < d < 6000:          # 壁から 6m 以上離れた所（売場の中）は柱・棚の端に置くので寄せない
+                C[k] += (np.array([q.x, q.y]) - C[k]) * (1 - 300 / d)
+    near = np.abs(C[:, None, :] - P[None, :, :]).sum(-1) <= walk
+    todo = np.ones(len(P), bool)
+    chosen = []
+
+    def put(ks):
+        gain = (near[ks] & todo).sum(1)
+        k = ks[int(gain.argmax())]
+        chosen.append(k)
+        todo[near[k]] = False
+        return gain.max()
+    fixed = 0
+    for i, r in enumerate(rooms):
+        ks = np.where(own == i)[0]
+        if r.use in ("workroom", "kitchen") and any(k in (r.name or "") for k in rules.EXT_FIRE_ROOMS) and len(ks):
+            put(ks)
+            fixed += 1
+    every = np.arange(len(C))
+    while todo.any():
+        if not put(every):              # どの候補からも届かない床の端: その点に置く
+            chosen.pop()
+            i = int(todo.argmax())
+            C, near = np.r_[C, P[i:i + 1]], np.r_[near, (np.abs(P - P[i]).sum(-1) <= walk)[None]]
+            chosen.append(len(C) - 1)
+            todo[near[-1]] = False
+    for k in reversed(chosen[fixed:]):  # 後から置いた分で要らなくなったものを外す
+        rest = [j for j in chosen if j != k]
+        if rest and near[rest].any(0).all():
+            chosen = rest
+    return [(float(C[k][0]), float(C[k][1])) for k in chosen]
+
+
+def _place_extinguishers(R, plan, cond):
+    """消火器（消防法施行規則6条6項: 防火対象物の各部分から歩行距離20m以下）。
+    売場は棚の間を縦横に歩くので、直角に歩く距離 rules.EXT_WALK_PLAN 以内で床の各部分を覆うよう壁際に置く。"""
     rooms = [r for r in plan.rooms if r.use not in ("outdoor", "eave", "void")]
     if not rooms:
         return
-    floor_ = unary_union([r.poly for r in rooms])
-    minx, miny, maxx, maxy = floor_.bounds
-    g = 2000.0
-    X, Y = np.meshgrid(np.arange(minx + g / 2, maxx, g), np.arange(miny + g / 2, maxy, g))
-    X, Y = X.ravel(), Y.ravel()
-    m = shapely.contains_xy(floor_, X, Y)
-    P = np.c_[X[m], Y[m]]
-    if not len(P):
+    out = _extinguisher_points(rooms, rules.EXT_WALK_PLAN * 1000)
+    if not out:
         return
-    rad_m = owner_std.EXT_RADIUS if owner_std.is_trial(cond) else rules.EXT_RADIUS
-    rad = rad_m * 1000
-    todo = np.ones(len(P), bool)
-    chosen = []
-    while todo.any():
-        D = np.sqrt(((P[:, None, :] - P[None, todo, :]) ** 2).sum(-1)) <= rad
-        k = int(D.sum(1).argmax())
-        chosen.append(P[k])
-        todo[todo] &= ~D[k]
-    out = []
-    for x, y in chosen:
-        rm = next((r for r in rooms if r.poly.contains(Point(x, y))), None)
-        if rm is not None:
-            bd = rm.poly.boundary
-            q = bd.interpolate(bd.project(Point(x, y)))
-            d = math.hypot(q.x - x, q.y - y)
-            if d < 6000:
-                x, y = x + (q.x - x) * (1 - 300 / max(d, 300)), y + (q.y - y) * (1 - 300 / max(d, 300))
-        out.append((x, y))
+    for x, y in out:
         R.sources.setdefault((round(x), round(y)), []).append("消火器 ABC10型")
     n_e = 0
     for p in getattr(cond, "elec_points", None) or []:
@@ -1697,7 +1729,8 @@ def _place_extinguishers(R, plan, cond):
     if n_e:
         R.warnings.append(f"屋外の設備（" + "・".join(dict.fromkeys(p[2] if len(p) > 2 else "電気設備" for p in cond.elec_points)) + f"）のそばに消火器 {n_e} 本を置きました（花巻・今宿の消火器の図にならう。要否と種類は所轄に確認）。")
     R.warnings.append(f"消火器（ABC10型）{len(out) - n_e} 本を、床の各部分から歩行距離20m以下（消防法施行規則6条6項）となるよう"
-                      f"直線距離 {rad_m:g}m の範囲で配置しました（棚・壁の回り込みで歩行距離が延びる所は追加）。")
+                      f"配置しました。図の上で縦横に歩く距離を {rules.EXT_WALK_PLAN:g}m 以内とし、残りの {rules.EXT_WALK - rules.EXT_WALK_PLAN:g}m を棚・壁の回り込みの余裕に見ています"
+                      "（扉の位置は計算に入れていないので、回り込みが長い室は実際の動線で確かめて追加）。")
 
 
 def _downspouts(cond, plan):
