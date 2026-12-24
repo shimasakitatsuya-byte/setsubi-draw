@@ -6,6 +6,7 @@
 from __future__ import annotations
 import math
 from shapely.geometry import Point, LineString
+from shapely.ops import unary_union
 
 from . import rules, sizing
 from .model import Route
@@ -102,28 +103,99 @@ def _cluster(pts, dmax):
     return groups
 
 
-def _l(a, b):
-    """床下の管は通り芯に沿わせる（直角に折る）。"""
+def _l(a, b, inside=None):
+    """床下の管は通り芯に沿わせる（直角に折る）。建物の外形 inside があれば、外へ出ない折り方を選ぶ（都農: L字の建物で、管がトラックヤードの下へ出た）。"""
     if abs(a[0] - b[0]) < 1 or abs(a[1] - b[1]) < 1:
         return [(a, b)]
-    m = (b[0], a[1])
+    ms = [(b[0], a[1]), (a[0], b[1])]
+    m = min(ms, key=lambda m: round(_outside([a, m, b], inside))) if inside is not None else ms[0]
     return [(a, m), (m, b)]
+
+
+def _outside(pts, inside):
+    """折れ線のうち、建物の外形の外に出る長さ [mm]。"""
+    return LineString(pts).difference(inside).length
+
+
+# 横主管の出口を外壁に取るときの探し方
+EXIT_STEP = 500          # 出口の候補を外壁に沿って試す間隔 [mm]
+EXIT_REACH = 4000        # 排水点の並びの端から、出口をずらしてよい範囲 [mm]
+EXIT_BACK_MIN = 3000     # 売場から外壁までに通る倉庫・通路・作業室の長さの下限 [mm]。これより短い外壁は売場に面した外壁とみて使わない
+EXIT_RUN_W = 1.5         # 床下の長さの重み。屋外の管は桝で掃除できるが、床下の管は掘り返せないので、床下を短くする方を重く見る
+EXIT_ROOM_W = 2.0        # 作業室・冷蔵庫・便所などの床下を横切る長さの重み（倉庫と通路の床下は数えない）
+OUT_W = 100.0            # 床下の管が建物の外形の外（トラックヤードなど）へ出る長さの重み。ほかに道がないとき以外は選ばない
+BACK_USES = ("workroom", "storage", "corridor", "cold", "kitchen")
+CROSS_USES = ("workroom", "cold", "kitchen", "machine", "elec", "rest", "office", "toilet")
+
+
+def _longest(far, g):
+    """点 far から順につないだ横主管の、最も遠い点までの長さ [mm]（route のつなぎ方と同じ）。"""
+    d, rest = {far: 0.0}, [p for p in g if p != far]
+    while rest:
+        p, c = min(((p, c) for p in rest for c in d), key=lambda pc: math.dist(*pc))
+        d[p] = d[c] + abs(p[0] - c[0]) + abs(p[1] - c[1])
+        rest.remove(p)
+    return max(d.values())
+
+
+def back_exit(plan, g, ring_d):
+    """横主管1系統の出口を、作業室・倉庫の並ぶ側の外壁に取る。戻り値 (つなぐ排水点, 曲がりの点, 外壁の点)。取れなければ None。
+    TRIAL の設備図は、売場の冷ケースの横主管を倉庫か通路の床下に通し、作業室側の外壁のトラップ付き桝へ出している（御所・天理嘉幡・日向日知屋・
+    関片倉・桂川土居・滝沢の 機械-04）。客用出入口のある正面と、売場に面した外壁には出さない。"""
+    from .store_air import front_test
+    rooms = [r for r in getattr(plan, "rooms", None) or [] if r.poly is not None]
+    shop = unary_union([r.poly for r in rooms if r.use == "shop"]).buffer(300)
+    back = unary_union([r.poly for r in rooms if r.use in BACK_USES])
+    cross = unary_union([r.poly for r in rooms if r.use in CROSS_USES])
+    if shop.is_empty or back.is_empty:
+        return None
+    ext, front = plan.outline.exterior, front_test(plan)
+    x0, y0, x1, y1 = plan.outline.bounds
+    reach = (x1 - x0) + (y1 - y0)
+    g = [tuple(p) for p in g]
+    run = {}
+    best = None
+    for ax in (0, 1):                                 # 0: 横向きに出す、1: 縦向きに出す
+        lo, hi = min(p[1 - ax] for p in g), max(p[1 - ax] for p in g)
+        for i in range(int((hi - lo + 2 * EXIT_REACH) // EXIT_STEP) + 1):
+            s = lo - EXIT_REACH + i * EXIT_STEP
+            for sg in (1, -1):
+                for p in {max(g, key=lambda q: sg * q[ax]), min(g, key=lambda q: abs(q[1 - ax] - s))}:
+                    m = (p[0], s) if ax == 0 else (s, p[1])
+                    if not shop.contains(Point(m)):
+                        continue
+                    e = (m[0] + sg * reach, m[1]) if ax == 0 else (m[0], m[1] + sg * reach)
+                    hit = LineString([m, e]).intersection(ext)
+                    hs = [(q.x, q.y) for q in getattr(hit, "geoms", [hit]) if q.geom_type == "Point"]
+                    if not hs:
+                        continue
+                    w = min(hs, key=lambda q: math.dist(m, q))
+                    ln = LineString([m, w])
+                    if front(Point(w)) or ln.intersection(back).length < EXIT_BACK_MIN:
+                        continue
+                    if p not in run:
+                        run[p] = _longest(p, g)
+                    c = EXIT_RUN_W * (run[p] + math.dist(p, m) + ln.length) + EXIT_ROOM_W * ln.intersection(cross).length + ring_d(w)
+                    if best is None or c < best[0]:
+                        best = (c, p, m, w)
+    return best and best[1:]
 
 
 def route(R, plan, pts, sleeves=None, riser_fl=None, main_min=None, proposed=False):
     """排水点を近いものどうし床下横主管にまとめ、最寄りの外壁から屋外へ出す。戻り値 [(外壁の出口, 負荷)]。
     sleeves（構造図の基礎梁貫通孔）があれば、外壁の出口はその孔に限る（ドリームホープ館: 冷ケースの横主管は
     1通り・B通りの孔から屋外の桝へ。孔の外の桝はトラップ付き）。"""
-    ext = plan.outline.exterior
+    ext, inside = plan.outline.exterior, plan.outline.buffer(300)
     outs = []
     vp = main_min or rules.CASE_DRAIN_MIN      # main_min: 主管の最小（TRIAL 100A。立上りは施主標準の印があるので重ねて描かない）
     slv = [tuple(p) for p in (sleeves or [])]
+    n_back = 0                                 # 作業室・倉庫側の外壁へ出した系統の数
     for g in _cluster(pts, rules.CASE_CLUSTER * 1000):
         # 外壁に最も近い点から出す。放流先（公設桝）が分かっていれば、床下の横主管＋外周の屋外管の合計が短くなる外壁から出す
         # （鳥取大杙 機械-04: 売場の冷ケース横主管は床下でバックヤードを横切り、公設桝のある西側の外壁へ出ている）
         far = min(g, key=lambda p: ext.distance(Point(p)))
         q = ext.interpolate(ext.project(Point(far)))
-        wall = (q.x, q.y)
+        wall, bend = (q.x, q.y), None
         sew = (getattr(plan, "site", None) or {}).get("sewer")
         if sew:
             Lr = ext.length
@@ -135,10 +207,14 @@ def route(R, plan, pts, sleeves=None, riser_fl=None, main_min=None, proposed=Fal
             for p in g:
                 for qq in (ext.interpolate(ext.project(Point(p))), ext.interpolate(ss)):
                     w_ = (qq.x, qq.y)
-                    c = abs(p[0] - w_[0]) + abs(p[1] - w_[1]) + ring_d(w_)
+                    c = abs(p[0] - w_[0]) + abs(p[1] - w_[1]) + ring_d(w_) + OUT_W * sum(_outside(s, inside) for s in _l(p, w_, inside))
                     if best is None or c < best[0]:
                         best = (c, p, w_)
             far, wall = best[1], best[2]
+            hit = None if slv else back_exit(plan, g, ring_d)
+            if hit:
+                far, bend, wall = next(p for p in g if tuple(p) == hit[0]), hit[1], hit[2]
+                n_back += 1
         if slv:
             far, wall = min(((p, w_) for p in g for w_ in slv), key=lambda pw: abs(pw[0][0] - pw[1][0]) + abs(pw[0][1] - pw[1][1]))
             q = ext.interpolate(ext.project(Point(wall)))
@@ -150,11 +226,11 @@ def route(R, plan, pts, sleeves=None, riser_fl=None, main_min=None, proposed=Fal
         while rest:
             p, c = min(((p, c) for p in rest for c in done), key=lambda pc: math.dist(*pc))
             sz, sl = sizing.drain_size(rules.CASE_DRAIN_DFU, vp if len(g) > 1 else rules.CASE_DRAIN_MIN)
-            segs += [(a, b, f"D 冷ケース {sz}A {sl} 床下") for a, b in _l(p, c)]
+            segs += [(a, b, f"D 冷ケース {sz}A {sl} 床下") for a, b in _l(p, c, inside)]
             done.append(p); rest.remove(p)
         tot = rules.CASE_DRAIN_DFU * len(g)
         sz, sl = sizing.drain_size(tot, vp)
-        segs += [(a, b, f"D 冷ケース {sz}A {sl} 床下") for a, b in _l(far, wall)]
+        segs += [(a, b, f"D 冷ケース {sz}A {sl} 床下") for a, b in ([(a, b) for a, b in ((far, bend), (bend, wall)) if math.dist(a, b) > 1] if bend else _l(far, wall, inside))]
         R.routes.setdefault("D", []).append(Route("D", wall, [], segs))
         lab = f"冷ケース排水立上り VP65A FL+{riser_fl}（ピット内）" if riser_fl else "冷ケース排水（ピット内）"
         for p in g if not main_min else []:
@@ -163,7 +239,8 @@ def route(R, plan, pts, sleeves=None, riser_fl=None, main_min=None, proposed=Fal
             R.sources.setdefault((round(wall[0]), round(wall[1])), []).append("トラップ付き桝（冷ケース排水・臭気止め）")
         outs.append((wall, tot))
     R.warnings.append(f"冷ケースの排水 {len(pts)} 箇所（ピット内 VP{rules.CASE_DRAIN_MIN}A）を近いものどうし"
-                      f"床下の横主管 {len(outs)} 系統にまとめ、放流先までの合計が短くなる外壁から屋外の排水管へ出しました"
+                      f"床下の横主管 {len(outs)} 系統にまとめ、"
+                      + ("倉庫か通路の床下を通して作業室・倉庫側の外壁から" if n_back == len(outs) else "放流先までの合計が短くなる外壁から") + "屋外の排水管へ出しました"
                       "（油脂を含まないのでグリース阻集器は通さない。冷ケースのトラップ・間接排水は機器側で確認）。"
                       + (f"立上りは冷ケース図の記載どおり VP65A FL+{riser_fl} です。" if riser_fl and not main_min else "")
                       + ("外壁の出口は" + ("設備側で提案した孔" if proposed else "構造図の基礎梁貫通孔") + "に限り、孔の外の桝はトラップ付きとしました（ドリームホープ館 機械-12 の「T」桝）。" if slv else ""))

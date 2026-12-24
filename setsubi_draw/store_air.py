@@ -19,7 +19,8 @@ from shapely.ops import unary_union
 from . import modes, owner_std, rules
 from .model import Route, Terminal
 
-_DIM = re.compile(r"(\d{3,5})\s*[x×X]\s*(\d{3,5})(?:\s*[x×X]\s*H?\s*(\d{3,4}))?")
+# 「1250x1150xH600」のほか、「W1900xD750xH700」のように幅・奥行の記号が付く書き方もある（御所 A-12）
+_DIM = re.compile(r"(\d{3,5})\s*[x×X]\s*D?\s*(\d{3,5})(?:\s*[x×X]\s*H?\s*(\d{3,4}))?")
 
 
 def hood_dims(texts):
@@ -478,7 +479,7 @@ def _store_inlets(R, plan, designs, pts):
         R.routes.setdefault("OA", []).append(Route("OA", (p.x, p.y), [t], [((p.x, p.y), (near.x, near.y), f"OA {a}x{a}")]))
     Q, need = sum(p[2] for p in pts), sum(getattr(d, "pass_m3h", 0) for d in designs)
     R.warnings.append(f"倉庫の外壁に給気口 {len(pts)} か所（計 {Q:,.0f} m3/h）を設け、通路を通して作業室へ外気を入れました（富田林 4,120×4・天理嘉幡 4,070×4・下関長府 3,500×4 と同じ考え方）。"
-                      f"売場から倉庫への送風機は置きません。惣菜のフードの給気ファン（排気と同量・連動）は店で分かれます（富田林・天理嘉幡・関片倉・日向日知屋はなし、下関長府・桂川土居・須恵旅石はあり）。この図には描いていないので、換気の機器表の FS の有無を確かめてください。作業室のパスで受ける量は {need:,.0f} m3/h です。"
+                      f"売場から倉庫への送風機は置きません。惣菜のフードの給気ファン（排気と同量・連動）は店で分かれます（富田林・天理嘉幡・関片倉・日向日知屋・御所はなし、下関長府・桂川土居・須恵旅石・桜井粟殿・滝沢はあり）。この図には描いていないので、換気の機器表の FS の有無を確かめてください。作業室のパスで受ける量は {need:,.0f} m3/h です。"
                       + ("給気口の量が足りません。" if Q < need else "")
                       + "倉庫と通路の扉・シャッターを閉めても空気が通る開口を確かめてください。発電機の排気や車の排気を吸わない位置かどうかも確認します。")
 

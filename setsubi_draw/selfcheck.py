@@ -355,6 +355,9 @@ def run(R, cond):
         add("論理", "便器のない便所", "・".join(map(str, miss)), ASK)
     near_plan = plan.outline.buffer(3000)          # 1枚に新旧の平面図が並ぶ図（天理嘉幡 A-10）では、作図に使わない方の文字を数えない
     ice = [t for t in plan.texts if "製氷機" in t.text and near_plan.contains(Point(t.x, t.y)) and not any(f.kind == "ice" and math.dist((t.x, t.y), (f.x, f.y)) < 4000 for r in plan.rooms for f in r.fixtures)]
+    if not ice and owner_std.is_trial(cond) and (cond.total_area or 0) >= 3000 and not any("製氷機" in t.text for t in plan.texts) \
+            and not any(f.kind == "ice" for r in plan.rooms for f in r.fixtures):
+        add("論理", "製氷機の位置", "平面図に「製氷機」の文字がない。桜井粟殿・御所は平面図に文字がなくても、設備図では正面の外壁の外に製氷機の給水とトラップ付き桝があった。置く場所を施主に確かめる", ASK)
     if ice:                                       # 売場の製氷機は給水15Aと、屋外の桝までの排水が要る（苫小牧錦岡 機械-04 の桝1。A-10 の文字を見落とした）
         add("論理", "図面に「製氷機」の文字があるのに、給水と排水を描いていない所", f"{len(ice)} か所（" + "・".join(f"{t.x:.0f}, {t.y:.0f}" for t in ice[:4]) + "）", ASK)
     noname = sum(1 for r in plan.rooms if not r.name)

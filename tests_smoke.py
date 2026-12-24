@@ -811,4 +811,76 @@ q16_, w16_ = fans16_(early=True, dated=True)
 assert q16_ == [2720] * 6 and "滝沢" in w16_[0], (q16_, w16_)
 q17_, w17_ = fans16_()
 assert len(q17_) == 2 and "design_date" in w17_[0] and "design_date" not in fans16_(dated=True)[1][0]
+# 御所: 冷ケースの横主管は、放流先に近くても正面や売場側の外壁へは出さず、倉庫・通路の床下を通して作業室・倉庫側の外壁へ出す
+R19_ = lambda n_, u_, *b_: Room(id=hash(n_) % 1000, poly=box(*b_), name=n_, use=u_)
+pl19_ = Ns_(outline=box(0, 0, 70000, 60000), site={"sewer": (65000, -40000)}, rooms=[
+    R19_("店舗", "shop", 0, 8000, 59000, 60000), R19_("風除室", "corridor", 20000, 0, 40000, 8000), R19_("休憩室", "rest", 40000, 0, 59000, 8000),
+    R19_("鮮魚作業室", "workroom", 59000, 0, 70000, 30000), R19_("通路", "corridor", 59000, 30000, 70000, 34000), R19_("精肉作業室", "workroom", 59000, 34000, 70000, 45000),
+    R19_("倉庫", "storage", 59000, 45000, 70000, 60000)])
+c19_ = Ns_(routes={}, warnings=[], sources={})
+o19_ = cd15_.route(c19_, pl19_, [(30000 + 6000 * i_, 27000) for i_ in range(4)] + [(30000 + 6000 * i_, 50000) for i_ in range(4)], main_min=100)
+assert sorted(round(w_[0]) for w_, _ in o19_) == [70000, 70000] and all(30000 <= w_[1] <= 34000 or w_[1] >= 45000 for w_, _ in o19_), o19_
+assert all(sc14_._case_run(rt_) < 50000 for rt_ in c19_.routes["D"]) and any("作業室・倉庫側の外壁" in w_ for w_ in c19_.warnings)
+pl19_.rooms = pl19_.rooms[:1]                     # 裏の室が読めない店は、これまでの決め方のまま
+assert len(cd15_.route(Ns_(routes={}, warnings=[], sources={}), pl19_, [(30000, 27000)], main_min=100)) == 1
+#   L字の建物では、床下の管を建物の外形の外（トラックヤード）へ出さない（都農）
+L19_ = box(0, 0, 60000, 40000).difference(box(0, 20000, 40000, 40000))
+p19_ = Ns_(outline=L19_, site={"sewer": (30000, 60000)}, rooms=[])
+c19_ = Ns_(routes={}, warnings=[], sources={})
+cd15_.route(c19_, p19_, [(10000, 15000), (16000, 10000), (43000, 17000), (50000, 25000)], main_min=100)
+assert all(cd15_._outside(s_[:2], L19_.buffer(300)) < 1 for rt_ in c19_.routes["D"] for s_ in rt_.segments), c19_.routes["D"]
+#   温暖地の青果と生ごみ庫の空調は面積で分ける。寒冷地は変えない
+assert [os_.ac_kw("青果作業室", a_, warm=True) for a_ in (44, 51.8, 56, 96)] == [10.0, 12.5, 12.5, 20.0]
+assert [os_.ac_kw("生ごみ庫", a_, warm=True) for a_ in (11, 12.2, 16, 18)] == [2.8, 2.8, 4.0, 5.6] and os_.ac_kw("生ごみ庫", 12.2) == 5.6
+#   「W1900xD750xH700」の書き方のフードも読み、建物条件に写し間違えた1台は詳細図の寸法に直す
+from unittest import mock as mock19_
+h19_ = store_air.hood_dims([(0, 0, "惣菜作業室"), (0, 500, "換気フード"), (0, 300, "W1900xD750xH700"), (4000, 500, "換気フード"), (4000, 300, "W1200xD1350xH500")])
+assert [(h_["w"], h_["d"]) for h_ in h19_["惣菜作業室"]] == [(1900, 750), (1200, 1350)], h19_
+v19_ = [{"room": "惣菜作業室", "x": 0, "y": 0, "m3h": 0, "label": "フード", "hood": [[1350, 1200], [1120, 850]]}]
+with mock19_.patch.object(store_air, "read_hoods", return_value=h19_):
+    n19_ = engine._detail_hoods(Ns_(detail_plans=["x"]), Ns_(rooms=[]), Ns_(vent_units=v19_))
+assert v19_[0]["hood"][1] == [750, 1900] and any("直して計算" in t_ for t_ in n19_), (v19_, n19_)
+#   風量が空の換気扇は、過去の店の回数で室の大きさから決める。大きく違う風量は知らせる
+for q19_, ok19_ in ((0, True), (450, False)):
+    g19_ = Room(id=0, poly=box(0, 0, 4000, 3050), name="生ごみ庫", use="storage")
+    d19_ = design.design_rooms(Ns_(rooms=[g19_]), design.Options(owner="trial", warm=True, sprinkler=False, vent_units=[
+        {"room": "生ごみ庫", "x": 4000, "y": 1000, "m3h": q19_, "label": "EX-20EH5", "at": [2000, 1500], "wall": True}]))[0][0]
+    assert (290 <= d19_.exhaust_m3h <= 310) is ok19_ and any("大きく違います" in w_ for w_ in d19_.warnings) is not ok19_, (d19_.exhaust_m3h, d19_.warnings)
+
+# 桜井粟殿の答え合わせ: 公共桝に最も近い所で届かなければ、最終桝を建物の角へ移す。落としどころ版は 1/150 まで緩めてから中継ポンプ槽にする
+pl20_ = Plan(rooms=rs15_, walls=[], texts=[], fixtures=[], outline=box(0, 0, 70000, 60000))
+def dr20_(dep_, gentle_, yards_=(), sewer_=(-15000, -50000)):
+    pl20_.site, pl20_.single_relay, pl20_.gentle_sewer, pl20_.low_yards = {"sewer": sewer_}, True, gentle_, list(yards_)
+    r_ = Ns_(warnings=[], sources={}, routes={})
+    od14_.drain(r_, pl20_, [((70000, 55000), 60), ((70000, 20000), 60), ((40000, 0), 30)], sewer_depth=dep_, start_depth=0.5)
+    return r_, [k for k, v in r_.sources.items() if any(n_.startswith("最終桝") for n_ in v)][0], sum("中継ポンプ槽（屋外" in n_ for v in r_.sources.values() for n_ in v)
+n20_, c20_, g20_, p20_ = dr20_(3.0, False), dr20_(2.1, False), dr20_(1.7, True), dr20_(1.7, False)
+assert (n20_[2], c20_[2], g20_[2], p20_[2]) == (0, 0, 0, 1), (n20_[1:], c20_[1:], g20_[1:], p20_[1:])
+assert n20_[1][0] < 1000 and c20_[1][0] > 69000 and g20_[1][0] > 69000, (n20_[1], c20_[1], g20_[1])
+assert abs(g20_[0].sewer_profile[1] - 1 / 150) < 1e-9 and g20_[0].sewer_gentle and c20_[0].sewer_profile[1] == 0.01
+assert not LineString([c20_[1], (-15000, -50000)]).intersects(box(0, 0, 70000, 60000)) and any("100A" in s_[2] for rt_ in p20_[0].routes["D"] for s_ in rt_.segments if "圧送" in s_[2])
+#   低い荷受場の手前には落差桝を置き、起点は浅いままにする（滝沢 桝12）。放流先までの接続管が低い地盤を通るときも同じ（都農）。落とすと届かなければ置かずに知らせる
+yd20_ = [{"name": "荷受場", "box": [66000, 28000, 78000, 40000], "gl": -0.85}]
+for y20_, dep20_, want20_ in ((yd20_, None, 1), (yd20_, 2.1, 0), ([dict(yd20_[0], box=[-20000, -45000, 40000, -30000], gl=-1.6)], None, 1)):
+    r20_ = dr20_(dep20_, False, y20_)[0]
+    assert sum("落差桝" in n_ for v_ in r20_.sources.values() for n_ in v_) == want20_ and (want20_ or any("届きません" in w_ for w_ in r20_.warnings)), (want20_, r20_.warnings)
+    lo20_ = sc_._low_yard_sewers(r20_, y20_)
+    assert len(lo20_) == 1 and (lo20_[0][1] >= lo20_[0][2] - 0.005) == bool(want20_) and r20_.sewer_profile[0] == 0.5, (lo20_, r20_.sewer_profile)
+#   冷ケースの長い横主管: 緩めれば全部収まる店だけ、孔のまま外へ出す。法令順守版と、1系統でも収まらない店は梁の下
+for len20_, md20_, want20_ in (((69, 47), "practice", 0.005), ((55, 41), "practice", 1 / 150), ((86, 66), "practice", None), ((69, 47), "law", None)):
+    c20b_ = Ns_(owner_standard="trial", drawing_mode=md20_, drain_start_depth=0.5, slab_t=0.15, beam_sleeves=[(0, 0)], drain_under_beam=0.0)
+    r20_ = Ns_(warnings=[], sources={}, routes={"D": [Rt14_("D", (i_, 0), [], [((i_, 0), (i_, m_ * 1000), "D 冷ケース 100A 1/100 床下")]) for i_, m_ in enumerate(len20_)]})
+    engine._case_gentle(r20_, c20b_)
+    got20_ = getattr(r20_, "case_gentle", {})
+    assert set(got20_.values()) == ({want20_} if want20_ else set()) and len(sc_.case_under_beam(r20_, c20b_)) == (0 if want20_ else 2), (len20_, md20_, got20_)
+    assert all((f"1/{1 / want20_:.0f}" if want20_ else "1/100") in s_[2] for rt_ in r20_.routes["D"] for s_ in rt_.segments)
+#   便所の排水は男・女・便房ごとに出し、掃除流しは隣の便所にまとめる
+rm20_ = [rm15_(0, "客用トイレ(男)", "toilet", 0, 0, 3000, 3000), rm15_(1, "客用トイレ(女)", "toilet", 3000, 0, 6000, 3000), rm15_(2, "掃除用具庫", "storage", 6000, 0, 7000, 1000)]
+g20b_ = engine._by_room(Ns_(rooms=rm20_), [Ns_(x=1000, y=1000, room_id=0), Ns_(x=4500, y=1000, room_id=1), Ns_(x=6500, y=500, room_id=2)], 8000)
+assert sorted(sorted(t_.room_id for t_ in q_) for q_ in g20b_) == [[0], [1, 2]], g20b_
+#   補助散水栓: ほかの物で全部包める物は残さない
+fh20_ = design._place_hydrants(pl15_, 15000, area=[r_ for r_ in rs15_ if r_.use != "shop"], spots=[rs15_[1], rs15_[2], rs15_[4]])
+a20_ = uu_([r_.poly for r_ in rs15_ if r_.use != "shop"])
+cov20_ = lambda ts_: a20_.difference(uu_([Point(t_.x, t_.y).buffer(15000, 64) for t_ in ts_])).area
+assert all(cov20_([t_ for t_ in fh20_ if t_ is not q_]) > cov20_(fh20_) + 1 for q_ in fh20_)
 print("OK")

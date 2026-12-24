@@ -285,7 +285,7 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
     if n_sp and cond.sp_points and not cond.sp_points_fixed:
         R.warnings.append(f"意匠図にスプリンクラーのヘッドが {len(cond.sp_points)} 個"
                           + (f"（散水の円 {cond.sp_plan_radius:g}m）" if cond.sp_plan_radius else "") + f"描かれていますが、参考とし、柱割りで {n_sp} 個を置きました。"
-                          "意匠図の位置は、設備図と合った店（富田林）と、数も半径も違った店（桂川土居 412個・2.8m と 510個・2.6m）があります。"
+                          "意匠図の位置は、設備図と合った店（富田林）と、数も半径も違った店（桂川土居 412個・2.8m と 510個・2.6m、御所 414個・2.8m と 640個・2.6m）があります。"
                           "消火設備の設計者か所轄消防の同意図で確かめ、正しければ sp_points_fixed を指定してください。")
     R.mode = mode
     R.warnings += air_notes + ([grid_note] if grid_note else [])
@@ -1601,7 +1601,8 @@ def _given_holes(cond):
 
 def _by_room(plan, ts, dmax):
     """排水の出口を室ごとに分ける。各室からまっすぐ外壁へ出し、屋外の桝で合流させる（宮田 37桝・名古屋秋葉 22桝の設備図。
-    室内の横引きが短くなり、詰まりが隣の室に及ばない）。便所・掃除用具庫は、隣り合うものを1つにまとめる。"""
+    室内の横引きが短くなり、詰まりが隣の室に及ばない）。便所は男・女・便房ごとに出し、掃除用具庫は隣の便所にまとめる
+    （客用便所の並びの桝は 桜井粟殿3・滝沢3・御所4）。"""
     by, wet = {}, []
     for t in ts:
         r = plan.rooms[t.room_id] if 0 <= t.room_id < len(plan.rooms) else None
@@ -1620,7 +1621,19 @@ def _by_room(plan, ts, dmax):
     out = []
     for g in by.values():
         out += [q for c in _cluster(g, dmax * 2) for q in _split_long(c, rules.PERIM_SPAN * 1000)]
-    return out + _cluster(wet, dmax)
+    for c in _cluster(wet, dmax):
+        wc = {}
+        for t in c:
+            if plan.rooms[t.room_id].use == "toilet" and "掃除" not in (plan.rooms[t.room_id].name or ""):
+                wc.setdefault(t.room_id, []).append(t)
+        if len(wc) < 2:
+            out.append(c)
+            continue
+        for t in c:
+            if t.room_id not in wc:
+                wc[min(wc, key=lambda i: gap([t], [s for s in wc[i] if s.room_id == i]))].append(t)
+        out += wc.values()
+    return out
 
 
 def _split_long(ts, span):
@@ -1645,6 +1658,21 @@ def _detail_hoods(cond, plan, opt):
         txt = "・".join(f"{h['w']:.0f}×{h['d']:.0f}" for h in hs)
         vu = [v for v in opt.vent_units if v["room"] == nm]
         used = [v for v in vu if v.get("hood")]
+        # 建物条件に写したフードの寸法が詳細図と1つだけ違えば、詳細図の値に直す（御所 A-12: 1900×750 を 1120×850 と入れて、排気が約500m3/h 少なかった）
+        size = lambda a, b: (min(a, b), max(a, b))
+        ours = [(v, i, size(*wd)) for v in used for i, wd in enumerate(v["hood"] if isinstance(v["hood"][0], (list, tuple)) else [v["hood"]])]
+        left = [size(h["w"], h["d"]) for h in hs]
+        diff = []
+        for o in ours:
+            hit = next((z for z in left if abs(z[0] - o[2][0]) < 1 and abs(z[1] - o[2][1]) < 1), None)
+            left.remove(hit) if hit else diff.append(o)
+        if len(diff) == 1 and len(left) == 1:
+            v, i, z = diff[0]
+            v["hood"] = [list(w) for w in v["hood"]] if isinstance(v["hood"][0], (list, tuple)) else [list(v["hood"])]
+            v["hood"][i] = list(left[0])
+            out.append(f"[{nm}] 建物条件のフード {z[0]:.0f}×{z[1]:.0f} は平面詳細図にないので、詳細図の {left[0][0]:.0f}×{left[0][1]:.0f} に直して計算しました。")
+        elif ours and (diff or left):
+            out.append(f"[{nm}] 建物条件のフードの寸法が平面詳細図（{txt}）と合いません。建物条件 vent_units の hood を確かめてください。")
         for r in plan.rooms:
             if r.name == nm and not vu and not getattr(r, "hood_spec", None):
                 r.hood_spec = hs
