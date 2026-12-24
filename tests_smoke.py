@@ -774,4 +774,22 @@ if hasattr(signal, "SIGALRM"):
     signal.alarm(0)
 pu13_ = sum(n.startswith("PU 汚水ポンプ槽") for v in R13_.sources.values() for n in v)
 assert 1 <= pu13_ <= 3, pu13_
+# 滝沢の答え合わせ: 意匠図が2019年までの寒冷地の大きい店は、売場の換気・客用トイレ・売場の空調の組数が温暖地の大きい店の式と合う。日付のない店と2020年からの店は変えない
+cold16_ = dataclasses.replace(warm_, total_area=5300, cold_region=True)
+early16_ = dataclasses.replace(cold16_, design_date="2019-09-30")
+assert [os_.is_cold_early(c_) for c_ in (cold16_, early16_, dataclasses.replace(cold16_, design_date="2020-05-13"), dataclasses.replace(early16_, cold_region=False),
+                                         dataclasses.replace(early16_, total_area=2000), dataclasses.replace(early16_, owner_standard=""))] == [False, True, False, False, False, False]
+assert os_.ac_kw("青果作業室", 52.9, cold=True) == 12.5 and os_.ac_kw("青果作業室", 52.9) == 10.0 and os_.ac_kw("青果作業室", 28, True, cold=True) == 2.2
+def fans16_(**k_):
+    r_ = [NS_(id=0, name="店舗(1)", use="shop", area_m2=4074.7, poly=box_(0, 0, 70000, 58000)), NS_(id=1, name="風除室", use="corridor", area_m2=50, poly=box_(30000, -5000, 40000, 0))]
+    v_ = [{"room": "店舗(1)", "x": 70000, "y": y_, "m3h": 2160, "wall": True, "design_model": True} for y_ in (30000, 36000, 42000, 48000)] \
+        + [{"room": "店舗(1)", "x": x_, "y": 58000, "m3h": 2160, "wall": True, "design_model": True} for x_ in (55000, 64000)]
+    d_ = NS_(room=r_[0], vent_units=v_, exhaust_m3h=12960, exhaust_basis="")
+    w_ = []
+    store_air.trim_shop_exhaust(NS_(outline=box_(0, 0, 70000, 58000), rooms=r_, desiccant=False), [d_], w_, cold=True, **k_)
+    return [v["m3h"] for v in d_.vent_units], w_
+q16_, w16_ = fans16_(early=True, dated=True)
+assert q16_ == [2720] * 6 and "滝沢" in w16_[0], (q16_, w16_)
+q17_, w17_ = fans16_()
+assert len(q17_) == 2 and "design_date" in w17_[0] and "design_date" not in fans16_(dated=True)[1][0]
 print("OK")

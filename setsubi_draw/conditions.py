@@ -130,6 +130,7 @@ class BuildingConditions:
     #   名古屋秋葉 A-10 の層 E-8/E-9（売場の有圧換気扇・惣菜のフード系統）。ある室は計算値・標準値より優先
     #   図面になく設計側で足した換気扇は "assumed": true（計算書に「仮定」と書く）
     #   意匠図に印がなく、売場の台数・位置を過去の店から仮定したときは "design_model": true と "unmarked": true（風量の決め方は印のある店と同じで、計算書に「仮定」と書く）
+    # vent_units の m3h は、図か機器表に風量があるときだけ入れる。型番の印だけなら入れない（None）と、TRIAL標準の風量になる
     vent_units: list = field(default_factory=list)
     # 売場の給気ファン [{"room": 室名, "x", "y": 外壁の取入口, "to": [x, y] 吹出口, "m3h": 風量, "label": "FS-1", "via": [[x, y], ...]}]
     #   図面に売場の外気の記載がない店で、1人毎時30m3 の外気を機械で入れる（上熊本 2026-12-22 ユーザー指示）
@@ -213,6 +214,7 @@ class BuildingConditions:
     kubun: list = field(default_factory=list)
     ac_units_note: str = ""            # ac_units の位置と能力が図面の記載でないときの根拠
     renovation: bool = False           # 既存建物の改修（伊勢崎 2026-12-17: 屋外排水を新設しにくいので GT は作業室ごとの室内型。機器表 GT-1〜3 室内）
+    design_date: str = ""              # 意匠図のいちばん新しい日付 "YYYY-MM-DD"。TRIAL の寒冷地の大きい店は、2019年までと2020年からで売場の換気が違う（owner_std.is_cold_early）
     cold_region: bool = False          # 寒冷地（給水の地下型水抜栓・凍結深度・SP不凍液の注記）
     water_depth: float = 0.0           # 図面に描かれた給水の埋設の深さ [m]（GLから管まで）。寒冷地の TRIAL は標準の 1.2m と深い方（花巻 A-09 は FL-750、機械-03 は1.2m）
     water_depth_note: str = ""         # その根拠

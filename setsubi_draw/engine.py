@@ -254,9 +254,9 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
     opt = design.Options.from_conditions(cond, judg)
     ac_diff, shop_ac, grid_note, roof_n = [], "", "", 0
     if owner_std.is_trial(cond) and opt.ac_units:
-        opt.ac_units, ac_diff = owner_std.standard_ac(opt.ac_units, {r.name: r.area_m2 for r in plan.rooms}, opt.small, opt.warm)
+        opt.ac_units, ac_diff = owner_std.standard_ac(opt.ac_units, {r.name: r.area_m2 for r in plan.rooms}, opt.small, opt.warm, opt.cold_large)
         opt.ac_units, shop_ac = owner_std.shop_ac_count(opt.ac_units, [r for r in plan.rooms if r.use == "shop"],
-                                                        opt.warm and getattr(cond, "drawing_mode", "") == modes.PRACTICE, opt.warm)
+                                                        (opt.warm or opt.cold_early) and getattr(cond, "drawing_mode", "") == modes.PRACTICE, opt.warm or opt.cold_early)
     plan.sp_layout = getattr(cond, "sp_layout", "") or rules.SP_LAYOUT
     plan.sp_layout_explicit = bool(getattr(cond, "sp_layout", ""))   # 明示指定なら売場もその並べ方（北見は柱割り）
     for r in plan.rooms:
@@ -304,7 +304,8 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
     if mode == modes.LAW and owner_std.is_trial(cond) and opt.ventilation and not getattr(cond, "supply_fans", None):
         store_air.fill_shop_exhaust(plan, designs, terms, opt, R.warnings, sum(p[2] for p in store_in))
     if mode == modes.PRACTICE and owner_std.is_trial(cond):
-        store_air.trim_shop_exhaust(plan, designs, R.warnings, opt.small, opt.cold_region, sum(p[2] for p in store_in))
+        store_air.trim_shop_exhaust(plan, designs, R.warnings, opt.small, opt.cold_region, sum(p[2] for p in store_in), opt.cold_early,
+                                    bool(getattr(cond, "design_date", "")))
     R.warnings += hood_note
     R.warnings += finish_notes
     for ksh in cond.kitchen_sheets:
@@ -1072,7 +1073,7 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
     _given_items(R, cond)
     if owner_std.is_trial(cond) and opt.ventilation:
         store_air.place(R, plan, designs, getattr(cond, "supply_fans", None), opt.small, mode == modes.PRACTICE, getattr(cond, "shop_inlet_avoid", None),
-                        store_in, opt.warm, cond)
+                        store_in, opt.warm, cond, opt.cold_early)
     if owner_std.is_trial(cond) and getattr(cond, "cold_region", False):
         _cold_heaters(R, plan)
     _place_extinguishers(R, plan, cond)
@@ -2538,6 +2539,11 @@ def run_building(cond: BuildingConditions, res: float = 200.0, **load_kw) -> Bui
         spec_reader.apply_to_conditions(spec, cond)
     floors = sorted([f for f in cond.floors if f.path], key=lambda f: -f.level)
     align_notes = _align_floors(floors, load_kw)
+    if owner_std.is_trial(cond) and cond.cold_region and cond.frost_depth_drain < 0 and cond.frost_depth >= owner_std.COLD_WATER_DEPTH:
+        # 給水の深さ（1.2m）を排水にも当てると、起点が GL-1.35m と深くなり、公共桝や基礎梁の孔に合わなくなる
+        cond.frost_depth_drain = owner_std.COLD_DRAIN_DEPTH
+        align_notes.append(f"屋外の排水管の凍結深度は {owner_std.COLD_DRAIN_DEPTH}m としました（建物条件 frost_depth は {cond.frost_depth:g}m で、給水の深さとして使います。"
+                           "過去の寒冷地の店の図の注記は、滝沢 0.5m と 0.3m、郡山八山田・おいらせ 0.3m）。下水道の担当の基準があれば、建物条件 frost_depth_drain に入れてください。")
     if cond.water_depth > 0 and owner_std.is_trial(cond) and cond.cold_region and cond.water_depth < owner_std.COLD_WATER_DEPTH:
         align_notes.append(f"屋外の給水管の深さは {owner_std.COLD_WATER_DEPTH}m としました。図面は {cond.water_depth:g}m（{cond.water_depth_note or '根拠は未入力'}）ですが、"
                            "寒冷地の過去の店の配置図は 1.2m（郡山八山田・おいらせ・花巻）で、凍結しない深い方を採ります。水道の事業者に確認してください。")
