@@ -347,7 +347,8 @@ def run(R, cond):
         m = max(L, key=lambda q: q[0])[0]
         add("理論", "冷媒管の最長（分岐を含む平面の長さ）", f"{m:.0f}m", OK if m <= rules.REFRIGERANT_LEN_CHECK else ASK)
     # ---- 論理: 室と機器の対応
-    miss = [d.room.name for d in designs if d.room.use in rules.HABITABLE and not d.indoor_units and d.cooling_kw]
+    miss = [d.room.name for d in designs if d.room.use in rules.HABITABLE and not d.indoor_units and d.cooling_kw
+            and not (owner_std.is_trial(cond) and owner_std.no_ac(d.room.name))]
     if miss and R.routes.get("R"):
         add("論理", "人がいる室で空調機のない室", "・".join(map(str, miss)), ASK)
     miss = [r.name for r in plan.rooms if r.use == "toilet" and not any(f.kind in ("wc_tank", "wc_fv") for f in r.fixtures)]

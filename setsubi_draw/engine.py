@@ -235,7 +235,7 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
             if k != "meter_via":                 # 引込み管の経路の点の列は位置ではない
                 plan.site[k] = tuple(v)
         finish_notes.append("放流先・引込み位置を建物条件の指定で設定: " + "・".join(
-            {"sewer": "浄化槽" if getattr(cond, "septic", False) else "公設汚水桝", "meter": "量水器", "rain": "雨水の放流先", "main": "給水本管", "meter_via": "給水引込みの経路", "sewer_via": "公共桝までの汚水管の経路", "sewer_relay": "汚水の中継ポンプ槽"}.get(k, k) for k in sp_))
+            {"sewer": "浄化槽" if getattr(cond, "septic", False) else "公設汚水桝", "meter": "量水器", "rain": "雨水の放流先", "main": "給水本管", "meter_via": "給水引込みの経路", "sewer_via": "公共桝までの汚水管の経路", "sewer_relay": "汚水の中継ポンプ槽", "trackyard_pit": "トラックヤードの排水ピット", "trackyard_ditch": "トラックヤードの排水を流す側溝"}.get(k, k) for k in sp_))
     plan.site_boundary = getattr(cond, "site_boundary", None) or []
     plan.sewer_offset, plan.rain_offset = getattr(cond, "sewer_offset", 0), getattr(cond, "rain_offset", 0)
     plan.shop_ceiling_h = getattr(cond, "shop_ceiling_h", 0)
@@ -243,6 +243,7 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
     plan.single_relay = owner_std.is_trial(cond)
     plan.sewer_crossings = list(getattr(cond, "sewer_crossings", None) or [])
     plan.low_yards = getattr(cond, "low_yards", None) or []
+    plan.sewer_avoid = getattr(cond, "sewer_avoid", None) or []
     plan.gentle_sewer = owner_std.is_trial(cond) and getattr(cond, "drawing_mode", "") == modes.PRACTICE
     floor_area = sum(r.area_m2 for r in plan.rooms)
     if not cond.total_area:
@@ -674,6 +675,9 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
                     R.warnings.append("トラックヤードの排水は平面図の排水ポンプ槽の位置に PD-1（ピット 600×600×1000H 程度、"
                                       "TRIAL標準図）を置きました。ポンプの吐出し先（雨水系か汚水系か）は荷受場の汚れの程度で決まるため、"
                                       "設計者に確認してください（油・洗浄水を含むなら汚水系）。")
+                td, tp_ = (cond.site_points or {}).get("trackyard_ditch"), (cond.site_points or {}).get("trackyard_pit")
+                if td and tp_:
+                    outdoor.trackyard_gravity(R, tp_, td, max([-y["gl"] for y in plan.low_yards if y["box"][0] <= tp_[0] <= y["box"][2] and y["box"][1] <= tp_[1] <= y["box"][3]] or [0]))
                 kind = cond.septic_kind
                 kn = rules.SEPTIC_N_PER_M2.get(kind, 0.075)
                 given_n = getattr(cond, "septic_people", 0)
@@ -682,7 +686,7 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
                     hi = math.ceil(owner_std.SEPTIC_N_HIGH * A_s / 10) * 10
                     R.warnings.append((f"浄化槽の処理対象人員は、浄化槽の図のとおり {given_n} 人としました（{given_n / A_s:.4f}人/m2）。" if given_n else
                                        f"浄化槽の処理対象人員は、物販の {kn:g}人/m2 で見込みました。作業室の分を足した店もあるので、最大 約{hi} 人まで見てください"
-                                       "（答えの図は 苫小牧錦岡 435人＝0.076人/m2、おいらせ 490人・宮田 450人＝0.093人/m2、桂川土居 565人＝0.104人/m2）。"
+                                       "（答えの図は 苫小牧錦岡 435人＝0.076人/m2、おいらせ 490人・宮田 450人＝0.093人/m2、桂川土居 565人＝0.104人/m2。都農だけ 260人＝0.045人/m2 と少なく、算定の方法が違う）。"
                                        + ("501人をまたぐので、水質汚濁防止法の届出が要るかは人員の決め方で変わります（要確認）。" if hi >= 501 > kn * A_s else ""))
                                       + f"処理水は放流ポンプ（吐出 {owner_std.SEPTIC_PUMP_A}A・2台交互、屋外の圧送管は65A）で放流先へ圧送します。"
                                       "人員の算定根拠は浄化槽の届出書で確認してください。")
@@ -713,7 +717,7 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
                     if n >= 501:
                         R.warnings.append(f"浄化槽の処理対象人員が 約{n} 人で 501人以上になるため、水質汚濁防止法の特定施設（施行令別表第一 72号"
                                           " し尿処理施設）に当たります。設置の届出（工事着手の60日前まで）と排水基準を県・政令市に確認してください。")
-                if any("トラックヤード" in t.text for t in plan.texts) and not tpp:
+                if any("トラックヤード" in t.text for t in plan.texts) and not tpp and not (td and tp_):
                     R.warnings.append("トラックヤードの排水ピット・排水ポンプ（北見・岩出・足利の設計図では PD-1）は、ピットの資料がないため"
                                       "作図していません。トラックヤードの排水計画（ピット位置・放流先）の資料を共有してください。")
                 if getattr(floor, "case_drain", None):
@@ -766,7 +770,7 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
                     outs += [(p, rules.AC_DRAIN_DFU * len(g), False) for p, g in _ac_drain_outlets(cond, plan, terms["DR"])]
                 if getattr(cond, "sewer_pits", None) and not gt_out:
                     outdoor.drain_pits(R, cond.sewer_pits, (cond.site_points or {}).get("sewer"), [(a, w) for a, w, _ in outs],
-                                       main=cond.sewer_main, as_drawn=mode == modes.PRACTICE, sewer_depth=cond.sewer_depth or None, frost_depth=_frost_drain(cond), exit_depth=ub_, deep=deep_)
+                                       main=cond.sewer_main, as_drawn=mode == modes.PRACTICE, septic=getattr(cond, "septic", False), sewer_depth=cond.sewer_depth or None, frost_depth=_frost_drain(cond), exit_depth=ub_, deep=deep_)
                 elif gt_out and any(o[2] for o in outs):
                     outdoor.drain(R, plan, [(a, w) for a, w, gr in outs if not gr],
                                   grease=[(a, w) for a, w, gr in outs if gr], sewer_depth=cond.sewer_depth or None, frost_depth=_frost_drain(cond), septic=getattr(cond, "septic", False) and not getattr(cond, "renovation", False),
@@ -850,7 +854,7 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
                     entry = (q.x, q.y)
                     if not L:         # 引込みは1か所。防火区画ごとに室内の系統を分けても、屋外の管は1本だけ描く（苫小牧錦岡で二重に拾っていた）
                         L = outdoor.water_entry(R, plan, org, entry, via=via, cold=getattr(cond, "cold_region", False),
-                                                 frost_depth=getattr(cond, "frost_depth", 0.0), depth=cond.water_depth,
+                                                 frost_depth=getattr(cond, "frost_depth", 0.0), depth=cond.water_depth, size=cond.water_entry,
                                                  label="受水槽・加圧給水ポンプ（屋外）" if tank_out is not None else "量水器（位置は仮）" if site.get("assumed") else "量水器（配置図）")
                     _route_pipe(sysk, entry, tg, True, "給水引込み（外壁）→ 1階天井配管")
                 R.warnings.append(("給水はTRIAL標準により、" if owner_std.is_trial(cond) else "給水は物販店舗の標準（ドリームホープ館 機械-13・14）により、") + ("屋外の受水槽（加圧給水ポンプ）" if tank_out is not None else "量水器")
@@ -864,7 +868,7 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
                 for tg in tgroups:
                     entry = _outfall_clear(plan, tg)
                     L += outdoor.water_entry(R, plan, tank_out, entry, cold=getattr(cond, "cold_region", False),
-                                             frost_depth=getattr(cond, "frost_depth", 0.0), depth=cond.water_depth,
+                                             frost_depth=getattr(cond, "frost_depth", 0.0), depth=cond.water_depth, size=cond.water_entry,
                                              label="受水槽・加圧給水ポンプ（屋外）")
                     _route_pipe(sysk, entry, tg, True, "給水引込み（外壁）")
                 R.warnings.append(f"給水は屋外の受水槽（加圧給水ポンプ）を起点に、建物の外周を地中（埋設、延長 約{L:.0f}m）で回し、"
@@ -878,7 +882,7 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
                 for tg in tgroups:
                     entry = _outfall_clear(plan, tg)
                     L += outdoor.water_entry(R, plan, site["meter"], entry, label="量水器（位置は仮）" if site.get("assumed") else "量水器（配置図）", cold=getattr(cond, "cold_region", False),
-                                             frost_depth=getattr(cond, "frost_depth", 0.0), depth=cond.water_depth)
+                                             frost_depth=getattr(cond, "frost_depth", 0.0), depth=cond.water_depth, size=cond.water_entry)
                     _route_pipe(sysk, entry, tg, True, "給水引込み（外壁）")
                 R.warnings.append(f"給水は量水器から建物の外周を地中（埋設、延長 約{L:.0f}m）で回し、"
                                   + (f"防火区画ごと（{len(tgroups)} か所）に" if len(tgroups) > 1 else "")

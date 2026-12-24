@@ -913,4 +913,51 @@ fh20_ = design._place_hydrants(pl15_, 15000, area=[r_ for r_ in rs15_ if r_.use 
 a20_ = uu_([r_.poly for r_ in rs15_ if r_.use != "shop"])
 cov20_ = lambda ts_: a20_.difference(uu_([Point(t_.x, t_.y).buffer(15000, 64) for t_ in ts_])).area
 assert all(cov20_([t_ for t_ in fh20_ if t_ is not q_]) > cov20_(fh20_) + 1 for q_ in fh20_)
+
+# 都農の答え合わせ: 避ける範囲（冷凍機置場の基礎など）と建物の下を通らずに、放流先まで汚水管を回す
+def av21_(avoid_, sewer_=(95000, 65000), boundary_=()):
+    pl20_.site, pl20_.single_relay, pl20_.gentle_sewer, pl20_.low_yards, pl20_.sewer_avoid, pl20_.site_boundary = {"sewer": sewer_}, True, False, [], avoid_, list(boundary_)
+    r_ = Ns_(warnings=[], sources={}, routes={})
+    od14_.drain(r_, pl20_, [((70000, 55000), 60), ((70000, 20000), 60), ((40000, 0), 30)], septic=True, start_depth=0.5)
+    return r_, [LineString(s_[:2]) for rt_ in r_.routes["D"] for s_ in rt_.segments]
+bx21_ = [[78000, 45000, 90000, 75000]]
+hit21_ = lambda ls_, b_: sum(l_.intersection(box(*b_)).length for l_ in ls_)
+assert hit21_(av21_([])[1], bx21_[0]) > 10000
+r21_, l21_ = av21_(bx21_)
+assert hit21_(l21_, bx21_[0]) == 0 and hit21_(l21_, [500, 500, 69500, 59500]) == 0 and any("sewer_avoid" in w_ for w_ in r21_.warnings), r21_.warnings
+assert any(l_.distance(Point(95000, 65000)) < 1 for l_ in l21_)
+#   敷地の中で回れる道がないときは、まっすぐ引いて知らせる。放流先が範囲の中にあるときは、その範囲を数えない
+r21_ = av21_([[78000, -9000, 90000, 75000]], boundary_=[(-5000, -9500), (99000, -9500), (99000, 75500), (-5000, 75500)])[0]
+assert any("見つからない" in w_ for w_ in r21_.warnings), r21_.warnings
+assert not any("見つからない" in w_ for w_ in av21_([[90000, 60000, 99000, 70000]])[0].warnings)
+#   公共桝の深さが分かる店でも、範囲を避けたまま、足りなければ落としどころ版だけ1/150を試す
+pl20_.sewer_avoid, pl20_.site_boundary = bx21_, []
+for dep21_, gen21_, want21_ in ((3.0, False, (0.01, 0)), (1.35, True, (1 / 150, 0)), (0.9, True, (0.01, 1))):
+    r21_, _, rel21_ = dr20_(dep21_, gen21_, sewer_=(95000, 65000))
+    ls21_ = [LineString(s_[:2]) for rt_ in r21_.routes["D"] for s_ in rt_.segments]
+    assert (r21_.sewer_profile[1], rel21_) == want21_ and hit21_(ls21_, bx21_[0]) == 0, (dep21_, r21_.sewer_profile, rel21_)
+pl20_.sewer_avoid, pl20_.site_boundary = [], []
+#   トラックヤードの排水ピットから側溝への自然流下と、給水引込みの口径
+r21_ = Ns_(warnings=[], sources={}, routes={})
+od14_.trackyard_gravity(r21_, (0, 0), (25000, 0), 0.85)
+assert "200A" in r21_.routes["RD"][0].segments[0][2] and "GL-1.40m" in r21_.warnings[0], r21_.warnings
+for q21_, w21_ in ((0, "CW 50A"), (40, "CW 40A")):
+    r21_ = Ns_(warnings=[], sources={}, routes={})
+    od14_.water_entry(r21_, pl20_, (-20000, 0), (0, 5000), size=q21_)
+    assert all(s_[2].startswith(w21_) for s_ in r21_.routes["CW"][0].segments)
+for bad21_ in (dict(sewer_avoid=[[5, 0, 1, 1]]), dict(site_points={"trackyard_pit": (0, 0)}), dict(site_points={"trackyard_pump": (0, 0), "trackyard_pit": (0, 0), "trackyard_ditch": (1, 0)})):
+    try:
+        BuildingConditions(**bad21_)
+    except ValueError:
+        continue
+    raise AssertionError(f"入れ方の誤りを見逃した: {bad21_}")
+#   テナント事務室には空調機を置かない（TRIAL だけ）
+for own21_, n21_ in (("trial", 0), ("", 1)):
+    g21_ = Room(id=0, poly=box(0, 0, 3700, 2000), name="テナント事務室", use="office")
+    d21_ = design.design_rooms(Ns_(rooms=[g21_]), design.Options(owner=own21_, warm=True, sprinkler=False))[0][0]
+    assert len(d21_.indoor_units) == n21_, (own21_, d21_.indoor_units, d21_.warnings)
+#   便房の換気の下限は広さで分ける（日向日知屋 5.0m2・都農 4.6m2 は 130、6.2m2 の店は 160）
+for a21_, q21_ in ((4.62, 130), (5.0, 130), (6.24, 160)):
+    g21_ = Room(id=0, poly=box(0, 0, 2000, a21_ * 500), name="福祉型便房", use="toilet")
+    assert design.design_rooms(Ns_(rooms=[g21_]), design.Options(owner="trial", warm=True, sprinkler=False))[0][0].exhaust_m3h == q21_, (a21_, q21_)
 print("OK")
