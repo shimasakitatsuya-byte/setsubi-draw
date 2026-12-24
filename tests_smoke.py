@@ -596,6 +596,14 @@ from setsubi_draw import case_drain as cd15_
 R15_ = Ns_(routes={}, warnings=[], sources={})
 o15_ = cd15_.route(R15_, Ns_(outline=box(0, 0, 60000, 40000), site={"sewer": (70000, -5000)}), [(40000, 5000 + 4000 * i_) for i_ in range(4)], main_min=100)
 assert len(o15_) == 1 and any("トラップ付き" in v_ for vs_ in R15_.sources.values() for v_ in vs_) and all("100A" in s_[2] for s_ in R15_.routes["D"][0].segments), o15_
+#   ピット掘込図のない店は、仮定した排水点を直接渡せる。建物の外の点は入力の誤りとして止める（都農）
+pl15_ = Ns_(outline=box(0, 0, 60000, 40000))
+assert cd15_.read({"points": [[40000, 5000], [40000, 9000]]}, pl15_) == [(40000.0, 5000.0), (40000.0, 9000.0)]
+try:
+    cd15_.read({"points": [[40000, 5000], [70000, 9000]]}, pl15_)
+    raise AssertionError("建物の外の排水点を通した")
+except ValueError as ex_:
+    assert "70000" in str(ex_)
 #   梁下通しの範囲の指定: 範囲の中の出口だけを深くする
 R15_ = Ns_(routes={}, warnings=[], sources={})
 c15_ = dataclasses.replace(warm_, drain_under_beam=1.0, drain_under_beam_boxes=[[59000, 0, 61000, 20000]])
