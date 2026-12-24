@@ -68,6 +68,7 @@ class FloorInfo:
     fixture_points: list = field(default_factory=list)
     # 冷ケース（ショーケース）の排水: ピット掘込図（JWW）とその排水点の層・円の半径
     #   例 {"path": "A-22.jww", "layer": "3-1", "radius": 100}（排水点は小円。平面図と共通の文字で位置合わせ）
+    #   図が届いていない店は {"points": [[x, y], ...], "note": 根拠}（平面図座標 mm。計算書に仮定と書く）
     case_drain: dict = field(default_factory=dict)
 
 

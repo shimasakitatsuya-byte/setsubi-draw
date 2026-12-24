@@ -12,8 +12,14 @@ from .model import Route
 
 
 def read(spec: dict, plan) -> list:
-    """ピット掘込図の排水点（指定層の半径 r の小円）を平面図の座標で返す。"""
+    """ピット掘込図の排水点（指定層の半径 r の小円）を平面図の座標で返す。points があれば、その位置を使う。"""
     from . import jww_reader as jr, site_reader
+    if spec.get("points"):                      # ピット掘込図が届いていない店: 平面図の冷ケースの並びから仮定した位置
+        pts = [(float(x), float(y)) for x, y in spec["points"]]
+        out = [p for p in pts if not plan.outline.contains(Point(p))]
+        if out:
+            raise ValueError("case_drain の points に建物の外の点があります: " + "・".join(f"({x:.0f}, {y:.0f})" for x, y in out))
+        return pts
     if spec.get("marker") == "star":
         return _read_stars(spec, plan)
     doc = jr.read(spec["path"])

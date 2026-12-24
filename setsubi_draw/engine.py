@@ -718,6 +718,9 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
                     cold = [f[:2] for f in getattr(floor, "fixture_points", None) or [] if f[2] == "cold_drain"]
                     cpts = [p for p in case_drain.read(floor.case_drain, plan) if all(math.dist(p, c) > 500 for c in cold)]
                     rfl = floor.case_drain.get("_riser_fl") if isinstance(floor.case_drain, dict) else None
+                    if cpts and floor.case_drain.get("points"):
+                        R.warnings.append(f"冷ケースの排水点 {len(cpts)} か所の位置は仮定です（{floor.case_drain.get('note') or '冷ケースピット掘込図がないため、平面図の冷ケースの並びから置いた'}）。"
+                                          "冷ケースピット掘込図が届いたら、位置と数を合わせてください。")
                     if cpts and owner_std.is_trial(cond):
                         slv = getattr(cond, "beam_sleeves", None)
                         case_drain.risers(R, cpts, rfl, main=True)
