@@ -231,7 +231,12 @@ class BuildingConditions:
     #   （図面に経路があるときだけ。なければ最寄りの外壁から入り天井内を通す。桂川土居は屋外の回り道を推定で入れて外れた）、
     #   "sewer_via": [(x, y), ...] は建物の最終桝から公共桝までの経路の点（まっすぐ引くと隣地を通る店。天理嘉幡）
     #   "sewer_relay": (x, y) は汚水の中継ポンプ槽（公共桝が浅い店。外周の汚水を1台に集めて圧送する。関片倉・須恵旅石）
+    #   "trackyard_pit" と "trackyard_ditch": (x, y) は、側溝がヤードの床より深い店で、ピットから側溝へ自然流下で流すとき（都農。trackyard_pump の代わりに入れる）
     site_points: dict = field(default_factory=dict)
+    # 放流先までの屋外の汚水管を通さない範囲 [[x0, y0, x1, y1], ...]（平面図座標 mm）: 冷凍機置場の基礎、キュービクル、車路の勾配部分など、掘り返せない所
+    sewer_avoid: list = field(default_factory=list)
+    # 量水器から建物までの給水引込み管 [A]（配置図・給水計画に口径があればその値。0=標準の50A）。量水器の口径とは別の値
+    water_entry: int = 0
     # 配置図・屋外排水図に描かれた汚水桝 [{"no": 番号, "xy": [x, y], "to": 次の桝の番号 または "sewer"（公設桝）}]。
     #   あれば外周の環を使わず、この桝のつながりのとおりに屋外の汚水管を引く（花巻 A-09 の桝1〜27）。sewer_main は図面の主管の口径 [A]
     #   桝リストに高さがあれば "gl"（桝の天端・地盤の高さ）と "inv"（管底の高さ）を設計GLからの m で入れる（下が負）。
@@ -270,6 +275,13 @@ class BuildingConditions:
         for y in self.low_yards:
             if len(y.get("box") or []) != 4 or not -5 < y.get("gl", 0) < 0:
                 raise ValueError('low_yards は {"name": "荷受場", "box": [x0, y0, x1, y1], "gl": -0.85} の形で、gl は設計GLからの高さをメートル（下が負）で入れてください')
+        for x in self.sewer_avoid:
+            if len(x) != 4 or not (x[0] < x[2] and x[1] < x[3]):
+                raise ValueError("sewer_avoid は [[x0, y0, x1, y1], ...] の形で、左下・右上の順に入れてください")
+        if ("trackyard_pit" in self.site_points) != ("trackyard_ditch" in self.site_points):
+            raise ValueError("site_points の trackyard_pit（排水ピット）と trackyard_ditch（側溝）は、両方を入れてください")
+        if "trackyard_pump" in self.site_points and "trackyard_ditch" in self.site_points:
+            raise ValueError("トラックヤードの排水は、trackyard_pump（ポンプ）か trackyard_ditch（側溝へ自然流下）のどちらか一方を入れてください")
         if not 0 <= self.drain_under_beam < 5 or not 0 <= self.drain_under_beam_gap < 2:
             raise ValueError("drain_under_beam（基礎梁の下端の深さ）と drain_under_beam_gap はメートルで入れてください（例: 下端 GL-350 は 0.35）")
         if self.drain_under_beam_boxes and (not self.drain_under_beam or any(len(b) != 4 for b in self.drain_under_beam_boxes)):

@@ -441,12 +441,12 @@ def design_rooms(plan: Plan, opt: Options):
                                    f"1人30m3 なら同時に {rate[0] // 30} 人まで。これより多く使う室は増やす）")
                 sa = rate[0]
             elif ach:
-                low = owner_std.BARRIER_FREE_MIN_WARM if (opt.warm or opt.cold_early) and any(k in nm_ for k in ("便房", "福祉")) else 0
+                low = owner_std.barrier_free_min(A) if (opt.warm or opt.cold_early) and any(k in nm_ for k in ("便房", "福祉")) else 0
                 d.exhaust_m3h = max(ach[0], low, d.exhaust_m3h if u in rules.HABITABLE else 0)
                 d.exhaust_basis = (f"TRIAL標準: 天井換気扇 {ach[1]}回/h × {A:.1f}m2 × {room.ceiling_h or owner_std.VENT_CH}m = {ach[0]} m3/h"
                                    "（" + ("小型店の今宿" if opt.small and "客用" in nm_ else "滝沢・名古屋秋葉・天理嘉幡" if opt.cold_early and "客用" in nm_ else "名古屋秋葉・天理嘉幡" if opt.warm and "客用" in nm_ else "名古屋秋葉・上熊本・おいらせ・花巻") + "の機器表から逆算した回数）")
                 if low > ach[0]:
-                    d.exhaust_basis += f" → 便房の下限 {low} m3/h（天理嘉幡・関片倉の機器表）"
+                    d.exhaust_basis += f" → 便房の下限 {low} m3/h（{"日向日知屋・都農" if low < owner_std.BARRIER_FREE_MIN_WARM else "天理嘉幡・関片倉"}の機器表）"
             elif u == "workroom" and not any(k in nm_ for k in ("惣菜", "検収")) and not (nm_ and "寿司" in nm_ and opt.sushi_hood_m3h) \
                     and math.ceil(owner_std.VENT_ACH_WORK * A * h / 10) * 10 > d.exhaust_m3h:
                 d.exhaust_m3h = math.ceil(owner_std.VENT_ACH_WORK * A * h / 10) * 10
@@ -656,7 +656,11 @@ def design_rooms(plan: Plan, opt: Options):
                 d.warnings.append(f"空調の能力 {t_kw:g}kW は、TRIALの過去の機器表の能力÷面積から決めた目安です（負荷計算ではありません）。"
                                   + (f"事務室に氷蓄熱マルチを使う店は {owner_std.AC_OFFICE_ICE:g}kW でした（富田林・天理嘉幡・御所）。" if opt.warm and t_kw == owner_std.AC_OFFICE_WARM and "事務" in (room.name or "") else ""))
             au = [a for a in opt.ac_units if a["room"] == room.name]
-            if opt.ac_units and not au:
+            if opt.owner == owner_std.TRIAL and not au and owner_std.no_ac(room.name):
+                d.warnings = [w for w in d.warnings if not w.startswith("空調の能力 ")]
+                d.warnings.append("この室には空調機を置きません（天理嘉幡・関片倉・日向日知屋・桜井粟殿・滝沢・都農の機器表と同じ。換気だけ）。人が長くいる使い方なら、暑さの対策を施主に確かめてください。")
+                n = 0
+            elif opt.ac_units and not au:
                 d.warnings = [w for w in d.warnings if not w.startswith("売場の空調は空冷パッケージ")]
                 d.warnings.append(f"平面図にこの室の空調機の記載がないため、空調は作図していません（概算の冷房負荷 {kw:.1f}kW）。")
                 n = 0
