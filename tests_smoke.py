@@ -760,4 +760,18 @@ assert min(math.dist(a_, b_) for i_, a_ in enumerate(wc15_) for b_ in wc15_[i_ +
 roof15_ = lambda r_: [p_ for p_, v_ in r_.sources.items() if "屋外機（屋上へ）" in v_]
 assert len(roof15_(p15_)) == 1 and not roof15_(q15_) and any("屋上の荷重" in w for w in p15_.warnings)
 assert sum("屋外機" in v_ for v_ in p15_.sources.values()) == 1 and sum("屋外機" in v_ for v_ in q15_.sources.values()) == 2
+# 汚水: 公共桝が浅く自然流下でまったく届かない店（施主標準なし）でも計算が終わり、遠い出口をポンプ槽にまとめる（御所 開発図11）
+from types import SimpleNamespace as NS_
+from shapely.geometry import box as box_
+pl13_ = NS_(outline=box_(0, 0, 60000, 40000), texts=[], site={"sewer": (30000, -80000), "sewer_depth": 1.15}, rooms=[])
+R13_ = NS_(routes={}, sources={}, warnings=[])
+import signal
+if hasattr(signal, "SIGALRM"):
+    signal.signal(signal.SIGALRM, lambda *_: (_ for _ in ()).throw(AssertionError("遠い出口をまとめる繰り返しが終わらない")))
+    signal.alarm(20)
+od_.drain(R13_, pl13_, [((60000, y_), 20) for y_ in (5000, 15000, 25000, 35000)] + [((5000, 0), 20)])
+if hasattr(signal, "SIGALRM"):
+    signal.alarm(0)
+pu13_ = sum(n.startswith("PU 汚水ポンプ槽") for v in R13_.sources.values() for n in v)
+assert 1 <= pu13_ <= 3, pu13_
 print("OK")

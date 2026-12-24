@@ -384,12 +384,15 @@ def drain(R, plan, outlets, grease=None, label="汚水・雑排水", sewer_depth
                      "（外周の管の総延長が最小。ドリームホープ館 機械-12 の桝1〜22）。桝は各出口・曲がり・管径の120倍以内に置きます。")
     segs += g0; pits += p0
     if far:
-        # 向きごとに、遠い出口を延長 lmax 以内のまとまりに分け、まとまりの最下流にポンプ槽を置く
+        # 向きごとに、遠い出口を延長 lmax 以内のまとまりに分け、まとまりの最下流にポンプ槽を置く。
+        #   公共桝が浅いと lmax が短いか 0 以下になる（御所 開発図11: 桝の管底 GL-1.15m・接続管 約73m）。ポンプ槽の深さは公共桝で決まらないので、
+        #   集める長さは rules.PUMP_GROUP_MIN を下回らせない（0 以下のままだと、まとまりが空になって終わらない）
+        span = max(lmax * 0.9, rules.PUMP_GROUP_MIN * 1000)
         for side in (True, False):
             fs = sorted([(s, w) for s, w in far if rg.fwd(s, sD)[0] == side], key=lambda q: rg.fwd(q[0], sD)[1])
             while fs:
                 head = fs[0]
-                grp = [q for q in fs if rg.fwd(head[0], q[0])[1] <= lmax * 0.9]
+                grp = [q for q in fs if rg.fwd(head[0], q[0])[1] <= span]
                 fs = [q for q in fs if q not in grp]
                 d0 = rg.fwd(head[0], sD)[1]
                 sp = (head[0] + (2000 if side else -2000)) % rg.L if d0 > 2000 else head[0]
