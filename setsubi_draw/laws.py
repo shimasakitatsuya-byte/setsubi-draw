@@ -169,9 +169,14 @@ def run(R, cond):
     add("水道法施行令 6条", "取付口は他の取付口から30cm以上。ポンプに直結しない。他の管につながない", "取付口の位置は水道局との協議で決まる", ASK)
     if not cond.septic:
         bad = drain_spacing(R)
-        sl = [int(m.group(1)) for _, _, lab in _labels(R, "D") for m in [re.search(r"1/(\d+)", lab)] if m]
-        add("下水道法施行令 8条5号", "排水管の勾配は1/100以上（やむを得ない場合を除く）", f"汚水管の最も緩い勾配 1/{max(sl)}" if sl else "勾配の記載なし",
-            ASK if not sl else OK if max(sl) <= 100 else NG)
+        sl = [int(m.group(2)) / float(m.group(1)) for _, _, lab in _labels(R, "D") for m in [re.search(r"([\d.]+)/(\d+)", lab)] if m]
+        # 1/100 より緩いのは「やむを得ない場合」だけ。何が当たるかは条文にないので、○ にも × にもせず、理由を付けて下水道の担当に確かめる。法令順守版では使わない
+        chosen = (0 < (getattr(cond, "outdoor_drain_slope", 0) or 0) < 0.01 or getattr(R, "sewer_gentle", False) or getattr(R, "case_gentle", None)) \
+            and getattr(cond, "drawing_mode", "") != "law"
+        loose = sl and max(sl) > 100.001
+        add("下水道法施行令 8条5号", "排水管の勾配は1/100以上（やむを得ない場合を除く）", (f"汚水管の最も緩い勾配 1/{max(sl):.0f}" if sl else "勾配の記載なし")
+            + ("。1/100 では公共桝の深さに届かないなど、やむを得ない理由を示して下水道の担当に確認する" if loose and chosen else ""),
+            ASK if not sl or loose and chosen else NG if loose else OK)
         add("下水道法施行令 8条8号", "桝は、管径の120倍以内ごと・曲がり・勾配の変わる所", "桝の間が長すぎる区間: " + (
             "・".join(f"{g:.0f}m（上限{l:.0f}m）" for g, l in bad) if bad else "なし"), NG if bad else OK)
         add("下水道法施行令 8条6号", "管の内径は、公共下水道の管理者の条例で決まる", "市の条例・排水設備の基準で確認", ASK)

@@ -72,8 +72,9 @@ def case_deep(R, cond):
     out = []
     hole = cond.drain_start_depth or 0.45
     rise = case_rise(cond)
+    soft = getattr(R, "case_gentle", None) or {}
     for rt in R.routes.get("D", []):
-        if any("冷ケース" in lab for *_, lab in rt.segments):
+        if rt.source not in soft and any("冷ケース" in lab for *_, lab in rt.segments):
             m = _case_run(rt) / 1000
             if m / 100 > rise + 0.005:
                 out.append((rt.source, m, hole + m / 100 - rise))
@@ -111,20 +112,37 @@ def _low_yard_sewers(R, yards):
                 L = math.dist(p, q)
                 order.append((p, q, d, L, lab))
                 todo.append((q, d + L))
+    drop = {key(p): (v - start) / S * 1000 for p, v in getattr(R, "sewer_drops", None) or []}      # 落差桝で落とした深さ（起点からの延長に直す）
     up = {}                                # 点 → そこより上流のいちばん長い管の延長 [mm]
     for p, q, d, L, lab in reversed(order):
-        up[p] = max(up.get(p, 0.0), up.get(q, 0.0) + L)
+        up[p] = max(up.get(p, 0.0), max(up.get(q, 0.0), drop.get(q, 0.0)) + L)
+    # 最終桝から放流先までの接続管（上流から順につながる）
+    conn, eq = [], up.get(root, 0.0)
+    for rt in R.routes["D"]:
+        for a, b, lab in rt.segments:
+            if "接続" in lab and "圧送" not in lab:
+                conn.append((a, b, eq, lab))
+                for p, v in getattr(R, "sewer_drops", None) or []:
+                    if LineString([a, b]).distance(Point(p)) < 1:
+                        eq = max(eq, (v - start) / S * 1000 - math.dist(a, p))
+                        conn[-1] = (a, b, eq, lab)
+                eq += math.dist(a, b)
     out = []
     for y in yards:
         area = box(*y["box"])
         hit = []
+        for a, b, e, lab in conn:
+            x = LineString([a, b]).intersection(area)
+            if not x.is_empty and x.length >= 100:
+                s = min(math.dist(a, c) for c in x.coords)
+                hit.append((start + S * (e + s) / 1000, -y["gl"] + rules.YARD_COVER + int(re.search(r"(\d+)A", lab).group(1)) / 1000, 0.0))
         for p, q, d, L, lab in order:
             x = LineString([q, p]).intersection(area)
             if x.is_empty or x.length < 100:
                 continue
             s = min(math.dist(q, c) for c in x.coords)       # 上流側の端から、荷受場に入る点まで（ここがいちばん浅い）
             size = int(re.search(r"(\d+)A", lab).group(1)) / 1000
-            hit.append((start + S * (up.get(q, 0.0) + s) / 1000, -y["gl"] + rules.YARD_COVER + size, (d + L - s) / 1000))
+            hit.append((start + S * (max(up.get(q, 0.0), drop.get(q, 0.0)) + s) / 1000, -y["gl"] + rules.YARD_COVER + size, (d + L - s) / 1000))
         if hit:
             v, need, rest = min(hit, key=lambda h: h[0] - h[1])
             out.append((y.get("name", "荷受場"), v, need, rest))
@@ -238,14 +256,16 @@ def run(R, cond):
         rise = case_rise(cond)
         cu = getattr(R, "case_under", None) or []
         far = sorted((round(_case_run(rt) / 1000) for rt in R.routes.get("D", []) if any("冷ケース" in l for _, _, l in rt.segments)), reverse=True)
-        over = [m for m in far if m / 100 > rise + 0.005]
+        soft = getattr(R, "case_gentle", None) or {}
+        over = [] if soft else [m for m in far if m / 100 > rise + 0.005]
         if far:
             add("自然法則", "冷ケースの床下の横主管が、床スラブの下に収まるか",
                 f"孔の管底から床スラブの下まで使える高さ 約{rise:.2f}m（1階の床を設計GL+{CASE_FL}m と見て）。1/100 で入る長さは約{rise * 100:.0f}mまで。"
                 + (f"超える系統: 孔まで {'・'.join(f'{m}m' for m in over)}。" if over else f"最も長い系統 {far[0]}m")
+                + (f"。{len(soft)} 系統は 1/{1 / min(soft.values()):.0f} に緩めて収めた。1/100 より緩いことを下水道の担当に確かめる" if soft else "")
                 + ("この系統は孔を使わず梁の下を通した（管底 " + "・".join(f"GL-{d:.2f}m" for _, d, _ in cu) + "）。"
                    + (f"梁の下端から決まる深さ GL-{max(v for *_, v in cu):.2f}m 以深にしてある" if cond.drain_under_beam else "基礎梁の下端の深さを構造図で確かめ、これより浅ければ管を下げる") if cu else ""),
-                OK if not over or cu and cond.drain_under_beam else ASK)
+                ASK if soft else OK if not over or cu and cond.drain_under_beam else ASK)
     # ---- 設計GLより低い荷受場の床下を通る汚水管（下関長府: 荷受場 GL-0.85m に対し、管底が約 GL-1.0m で床のすぐ下になった）
     for nm, v, need, rest in _low_yard_sewers(R, getattr(cond, "low_yards", None)):
         ok = v >= need - 0.005
@@ -335,6 +355,9 @@ def run(R, cond):
         add("論理", "便器のない便所", "・".join(map(str, miss)), ASK)
     near_plan = plan.outline.buffer(3000)          # 1枚に新旧の平面図が並ぶ図（天理嘉幡 A-10）では、作図に使わない方の文字を数えない
     ice = [t for t in plan.texts if "製氷機" in t.text and near_plan.contains(Point(t.x, t.y)) and not any(f.kind == "ice" and math.dist((t.x, t.y), (f.x, f.y)) < 4000 for r in plan.rooms for f in r.fixtures)]
+    if not ice and owner_std.is_trial(cond) and (cond.total_area or 0) >= 3000 and not any("製氷機" in t.text for t in plan.texts) \
+            and not any(f.kind == "ice" for r in plan.rooms for f in r.fixtures):
+        add("論理", "製氷機の位置", "平面図に「製氷機」の文字がない。桜井粟殿・御所は平面図に文字がなくても、設備図では正面の外壁の外に製氷機の給水とトラップ付き桝があった。置く場所を施主に確かめる", ASK)
     if ice:                                       # 売場の製氷機は給水15Aと、屋外の桝までの排水が要る（苫小牧錦岡 機械-04 の桝1。A-10 の文字を見落とした）
         add("論理", "図面に「製氷機」の文字があるのに、給水と排水を描いていない所", f"{len(ice)} か所（" + "・".join(f"{t.x:.0f}, {t.y:.0f}" for t in ice[:4]) + "）", ASK)
     noname = sum(1 for r in plan.rooms if not r.name)

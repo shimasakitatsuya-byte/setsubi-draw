@@ -241,6 +241,8 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
     plan.shop_ceiling_h = getattr(cond, "shop_ceiling_h", 0)
     plan.septic = bool(getattr(cond, "septic", False))
     plan.single_relay = owner_std.is_trial(cond)
+    plan.low_yards = getattr(cond, "low_yards", None) or []
+    plan.gentle_sewer = owner_std.is_trial(cond) and getattr(cond, "drawing_mode", "") == modes.PRACTICE
     floor_area = sum(r.area_m2 for r in plan.rooms)
     if not cond.total_area:
         cond.total_area = floor_area * max(1, cond.total_floors)
@@ -254,9 +256,9 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
     opt = design.Options.from_conditions(cond, judg)
     ac_diff, shop_ac, grid_note, roof_n = [], "", "", 0
     if owner_std.is_trial(cond) and opt.ac_units:
-        opt.ac_units, ac_diff = owner_std.standard_ac(opt.ac_units, {r.name: r.area_m2 for r in plan.rooms}, opt.small, opt.warm)
+        opt.ac_units, ac_diff = owner_std.standard_ac(opt.ac_units, {r.name: r.area_m2 for r in plan.rooms}, opt.small, opt.warm, opt.cold_large)
         opt.ac_units, shop_ac = owner_std.shop_ac_count(opt.ac_units, [r for r in plan.rooms if r.use == "shop"],
-                                                        opt.warm and getattr(cond, "drawing_mode", "") == modes.PRACTICE, opt.warm)
+                                                        (opt.warm or opt.cold_early) and getattr(cond, "drawing_mode", "") == modes.PRACTICE, opt.warm or opt.cold_early)
     plan.sp_layout = getattr(cond, "sp_layout", "") or rules.SP_LAYOUT
     plan.sp_layout_explicit = bool(getattr(cond, "sp_layout", ""))   # 明示指定なら売場もその並べ方（北見は柱割り）
     for r in plan.rooms:
@@ -283,7 +285,7 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
     if n_sp and cond.sp_points and not cond.sp_points_fixed:
         R.warnings.append(f"意匠図にスプリンクラーのヘッドが {len(cond.sp_points)} 個"
                           + (f"（散水の円 {cond.sp_plan_radius:g}m）" if cond.sp_plan_radius else "") + f"描かれていますが、参考とし、柱割りで {n_sp} 個を置きました。"
-                          "意匠図の位置は、設備図と合った店（富田林）と、数も半径も違った店（桂川土居 412個・2.8m と 510個・2.6m）があります。"
+                          "意匠図の位置は、設備図と合った店（富田林）と、数も半径も違った店（桂川土居 412個・2.8m と 510個・2.6m、御所 414個・2.8m と 640個・2.6m）があります。"
                           "消火設備の設計者か所轄消防の同意図で確かめ、正しければ sp_points_fixed を指定してください。")
     R.mode = mode
     R.warnings += air_notes + ([grid_note] if grid_note else [])
@@ -304,7 +306,8 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
     if mode == modes.LAW and owner_std.is_trial(cond) and opt.ventilation and not getattr(cond, "supply_fans", None):
         store_air.fill_shop_exhaust(plan, designs, terms, opt, R.warnings, sum(p[2] for p in store_in))
     if mode == modes.PRACTICE and owner_std.is_trial(cond):
-        store_air.trim_shop_exhaust(plan, designs, R.warnings, opt.small, opt.cold_region, sum(p[2] for p in store_in))
+        store_air.trim_shop_exhaust(plan, designs, R.warnings, opt.small, opt.cold_region, sum(p[2] for p in store_in), opt.cold_early,
+                                    bool(getattr(cond, "design_date", "")))
     R.warnings += hood_note
     R.warnings += finish_notes
     for ksh in cond.kitchen_sheets:
@@ -718,6 +721,9 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
                     cold = [f[:2] for f in getattr(floor, "fixture_points", None) or [] if f[2] == "cold_drain"]
                     cpts = [p for p in case_drain.read(floor.case_drain, plan) if all(math.dist(p, c) > 500 for c in cold)]
                     rfl = floor.case_drain.get("_riser_fl") if isinstance(floor.case_drain, dict) else None
+                    if cpts and floor.case_drain.get("points"):
+                        R.warnings.append(f"冷ケースの排水点 {len(cpts)} か所の位置は仮定です（{floor.case_drain.get('note') or '冷ケースピット掘込図がないため、平面図の冷ケースの並びから置いた'}）。"
+                                          "冷ケースピット掘込図が届いたら、位置と数を合わせてください。")
                     if cpts and owner_std.is_trial(cond):
                         slv = getattr(cond, "beam_sleeves", None)
                         case_drain.risers(R, cpts, rfl, main=True)
@@ -739,6 +745,7 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
                 part_ = R.under_beam["need"] if ub_ and cond.drain_under_beam_boxes else None     # 範囲の指定があるときは、その出口だけを深くする
                 if ub_ > sd_ and not part_:
                     sd_, sn_ = ub_, f"排水管を基礎梁の下端 GL-{cond.drain_under_beam:.2f}m より下に通す（梁下通し）"
+                _case_gentle(R, cond)
                 deep_ = _case_under_beam(R, cond)
                 if not cond.beam_sleeves:                # 孔の指定がない店も、長い冷ケースの主管は外壁での深さを屋外の管に伝える
                     long_ = selfcheck.case_deep(R, cond)
@@ -1072,7 +1079,7 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
     _given_items(R, cond)
     if owner_std.is_trial(cond) and opt.ventilation:
         store_air.place(R, plan, designs, getattr(cond, "supply_fans", None), opt.small, mode == modes.PRACTICE, getattr(cond, "shop_inlet_avoid", None),
-                        store_in, opt.warm, cond)
+                        store_in, opt.warm, cond, opt.cold_early)
     if owner_std.is_trial(cond) and getattr(cond, "cold_region", False):
         _cold_heaters(R, plan)
     _place_extinguishers(R, plan, cond)
@@ -1549,6 +1556,28 @@ def _under_beam(R, cond, outs):
     return top
 
 
+def _case_gentle(R, cond):
+    """落としどころ版の TRIAL の店: 冷ケースの横主管が 1/100 では床下の高さに収まらず、owner_std.CASE_GENTLE の勾配なら全部の系統が収まるとき、
+    その勾配にして孔（起点の深さ）のまま外へ出す。1系統でも収まらなければ何もしない（梁の下を通す）。
+    梁下通し（_under_beam）で外へ出す系統は、起点を浅く保つ理由がないので 1/100 のままにする（御所の答えの桝は管底 GL-0.70〜-1.25m）。"""
+    from . import selfcheck
+    if not owner_std.is_trial(cond) or getattr(cond, "drawing_mode", "") != modes.PRACTICE:
+        return
+    beam = [a for *_, a in (getattr(R, "under_beam", None) or {}).get("need", [])]
+    long_ = [q for q in selfcheck.case_deep(R, cond) if all(math.dist(q[0], a) >= 1 for a in beam)]
+    s = next((s for s in owner_std.CASE_GENTLE if long_ and all(m * s <= selfcheck.case_rise(cond) + 0.005 for _, m, _ in long_)), None)
+    if not s:
+        return
+    R.case_gentle = {a: s for a, *_ in long_}
+    txt = outdoor.slope_text(s)
+    for rt in R.routes["D"]:
+        if rt.source in R.case_gentle:
+            rt.segments = [(a, b, re.sub(r"\d+/100", txt, lab) if "冷ケース" in lab else lab) for a, b, lab in rt.segments]
+    R.warnings.append(f"冷ケースの床下の横主管 {len(long_)} 系統（最長 {max(m for _, m, _ in long_):.0f}m）は、1/100 では床スラブの下に収まらないため {txt} にし、"
+                      f"外壁での管底は GL-{cond.drain_start_depth or 0.45:.2f}m のままとしました（桜井粟殿・桂川土居の設備図は、同じくらい長い系統も浅いまま外へ出している）。"
+                      "1/100 より緩いので、詰まりにくさ（掃除口の数、流量）と下水道の担当の扱いを確認してください（要確認）。")
+
+
 def _case_under_beam(R, cond):
     """冷ケースの横主管が長く、基礎梁の孔では落差が足りない系統を、梁の下に通す（須恵旅石 機械-04「梁下」管底 GL-0.80〜-1.08m）。
     ほかの排水は孔のまま。戻り値 [(出口, 管底 m)] は、屋外の管の深さに使う。"""
@@ -1574,7 +1603,8 @@ def _given_holes(cond):
 
 def _by_room(plan, ts, dmax):
     """排水の出口を室ごとに分ける。各室からまっすぐ外壁へ出し、屋外の桝で合流させる（宮田 37桝・名古屋秋葉 22桝の設備図。
-    室内の横引きが短くなり、詰まりが隣の室に及ばない）。便所・掃除用具庫は、隣り合うものを1つにまとめる。"""
+    室内の横引きが短くなり、詰まりが隣の室に及ばない）。便所は男・女・便房ごとに出し、掃除用具庫は隣の便所にまとめる
+    （客用便所の並びの桝は 桜井粟殿3・滝沢3・御所4）。"""
     by, wet = {}, []
     for t in ts:
         r = plan.rooms[t.room_id] if 0 <= t.room_id < len(plan.rooms) else None
@@ -1593,7 +1623,19 @@ def _by_room(plan, ts, dmax):
     out = []
     for g in by.values():
         out += [q for c in _cluster(g, dmax * 2) for q in _split_long(c, rules.PERIM_SPAN * 1000)]
-    return out + _cluster(wet, dmax)
+    for c in _cluster(wet, dmax):
+        wc = {}
+        for t in c:
+            if plan.rooms[t.room_id].use == "toilet" and "掃除" not in (plan.rooms[t.room_id].name or ""):
+                wc.setdefault(t.room_id, []).append(t)
+        if len(wc) < 2:
+            out.append(c)
+            continue
+        for t in c:
+            if t.room_id not in wc:
+                wc[min(wc, key=lambda i: gap([t], [s for s in wc[i] if s.room_id == i]))].append(t)
+        out += wc.values()
+    return out
 
 
 def _split_long(ts, span):
@@ -1618,6 +1660,21 @@ def _detail_hoods(cond, plan, opt):
         txt = "・".join(f"{h['w']:.0f}×{h['d']:.0f}" for h in hs)
         vu = [v for v in opt.vent_units if v["room"] == nm]
         used = [v for v in vu if v.get("hood")]
+        # 建物条件に写したフードの寸法が詳細図と1つだけ違えば、詳細図の値に直す（御所 A-12: 1900×750 を 1120×850 と入れて、排気が約500m3/h 少なかった）
+        size = lambda a, b: (min(a, b), max(a, b))
+        ours = [(v, i, size(*wd)) for v in used for i, wd in enumerate(v["hood"] if isinstance(v["hood"][0], (list, tuple)) else [v["hood"]])]
+        left = [size(h["w"], h["d"]) for h in hs]
+        diff = []
+        for o in ours:
+            hit = next((z for z in left if abs(z[0] - o[2][0]) < 1 and abs(z[1] - o[2][1]) < 1), None)
+            left.remove(hit) if hit else diff.append(o)
+        if len(diff) == 1 and len(left) == 1:
+            v, i, z = diff[0]
+            v["hood"] = [list(w) for w in v["hood"]] if isinstance(v["hood"][0], (list, tuple)) else [list(v["hood"])]
+            v["hood"][i] = list(left[0])
+            out.append(f"[{nm}] 建物条件のフード {z[0]:.0f}×{z[1]:.0f} は平面詳細図にないので、詳細図の {left[0][0]:.0f}×{left[0][1]:.0f} に直して計算しました。")
+        elif ours and (diff or left):
+            out.append(f"[{nm}] 建物条件のフードの寸法が平面詳細図（{txt}）と合いません。建物条件 vent_units の hood を確かめてください。")
         for r in plan.rooms:
             if r.name == nm and not vu and not getattr(r, "hood_spec", None):
                 r.hood_spec = hs
@@ -2538,6 +2595,11 @@ def run_building(cond: BuildingConditions, res: float = 200.0, **load_kw) -> Bui
         spec_reader.apply_to_conditions(spec, cond)
     floors = sorted([f for f in cond.floors if f.path], key=lambda f: -f.level)
     align_notes = _align_floors(floors, load_kw)
+    if owner_std.is_trial(cond) and cond.cold_region and cond.frost_depth_drain < 0 and cond.frost_depth >= owner_std.COLD_WATER_DEPTH:
+        # 給水の深さ（1.2m）を排水にも当てると、起点が GL-1.35m と深くなり、公共桝や基礎梁の孔に合わなくなる
+        cond.frost_depth_drain = owner_std.COLD_DRAIN_DEPTH
+        align_notes.append(f"屋外の排水管の凍結深度は {owner_std.COLD_DRAIN_DEPTH}m としました（建物条件 frost_depth は {cond.frost_depth:g}m で、給水の深さとして使います。"
+                           "過去の寒冷地の店の図の注記は、滝沢 0.5m と 0.3m、郡山八山田・おいらせ 0.3m）。下水道の担当の基準があれば、建物条件 frost_depth_drain に入れてください。")
     if cond.water_depth > 0 and owner_std.is_trial(cond) and cond.cold_region and cond.water_depth < owner_std.COLD_WATER_DEPTH:
         align_notes.append(f"屋外の給水管の深さは {owner_std.COLD_WATER_DEPTH}m としました。図面は {cond.water_depth:g}m（{cond.water_depth_note or '根拠は未入力'}）ですが、"
                            "寒冷地の過去の店の配置図は 1.2m（郡山八山田・おいらせ・花巻）で、凍結しない深い方を採ります。水道の事業者に確認してください。")

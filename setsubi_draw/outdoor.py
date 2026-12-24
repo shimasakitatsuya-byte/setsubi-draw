@@ -12,7 +12,7 @@ from __future__ import annotations
 import math
 import re
 
-from shapely.geometry import LineString, Point, Polygon
+from shapely.geometry import LineString, Point, Polygon, box
 from shapely.ops import substring, unary_union
 
 from . import modes, owner_std, rules, sizing
@@ -156,7 +156,13 @@ def _spare_holes(rg, holes, used):
     return out
 
 
-def gravity_net(R, rg, sink, outlets, label_prefix="D", trunk=False, obstacles=None, min_size=None, pit_gap=0.0, holes=None):
+def slope_text(s):
+    """勾配の計算値を図の文字にする: 0.01 → 1/100、1/150 → 1/150、0.017 → 1.7/100。"""
+    n = round(1 / s)
+    return f"1/{n}" if abs(s * n - 1) < 1e-3 else f"{s * 100:g}/100"
+
+
+def gravity_net(R, rg, sink, outlets, label_prefix="D", trunk=False, obstacles=None, min_size=None, pit_gap=0.0, holes=None, slope_set=0.0):
     """outlets = [(s, w)] を弧に沿って sink（位置 s）へ自然流下で集める。区間ごとに負荷を積み上げて管径を決める。
     trunk=True なら、出口ごとの最短の向きではなく、外周の管の総延長が最小になる向き（1本の幹線）で流す。
     holes = 出口にしていない基礎梁の孔の位置 [s]。管がその前を通る孔にだけ桝を置く（管は延ばさない）。
@@ -182,7 +188,9 @@ def gravity_net(R, rg, sink, outlets, label_prefix="D", trunk=False, obstacles=N
         if w <= 0:
             continue
         size, slope = sizing.drain_size(w, min_size or rules.PERIM_MIN)
-        if min_size and size == min_size:
+        if slope_set:
+            slope = slope_text(slope_set)      # 建物条件 outdoor_drain_slope。深さの計算と同じ勾配を書く
+        elif min_size and size == min_size:
             slope = "1/100"      # 屋外の主管は 1/100（宅地内。答えの 150φ も 1/100）
         pts = rg.arc_pts(a % rg.L, b % rg.L, True)
         for p, q in zip(pts[:-1], pts[1:]):
@@ -210,6 +218,7 @@ def drain(R, plan, outlets, grease=None, label="汚水・雑排水", sewer_depth
         return
     rg = Ring(ring_of(plan, _off(plan, "sewer_offset", rules.PERIM_OFFSET)))
     notes = []
+    pump_a = owner_std.RELAY_PIPE if getattr(plan, "single_relay", False) else rules.PUMP_PIPE
     site = getattr(plan, "site", None) or {}
     road = [t for t in list(plan.texts) + list(getattr(plan, "other_texts", [])) if "道路境界" in t.text]
     pos = [(rg.proj(xy), w) for xy, w in outlets]
@@ -222,8 +231,8 @@ def drain(R, plan, outlets, grease=None, label="汚水・雑排水", sewer_depth
         notes.append(f"同じ敷地の {nm} の排水（{w:.0f} DFU）を外周の排水管に合流させ、管径に含めました（建物条件 site_buildings）。")
     for xy, w in list(outlets) + list(grease or []):     # 外壁の出口 → 外周の桝
         q = rg.pt(rg.proj(xy))
-        size, slope = sizing.drain_size(w, max(75, _pipe_at(R, xy)))        # 室内から来た管より細くしない（排水は下流で細くしない）
-        R.routes.setdefault("D", []).append(Route("D", xy, [], [(xy, q, f"D {size}A {slope}")]))
+        size, sl = sizing.drain_size(w, max(75, _pipe_at(R, xy)))        # 室内から来た管より細くしない（排水は下流で細くしない）
+        R.routes.setdefault("D", []).append(Route("D", xy, [], [(xy, q, f"D {size}A {sl}")]))
     # ---- グリース阻集器: 油脂系統を作業室の近く（負荷の重心の出口）に集める
     if grease:
         gp = sorted([(rg.proj(xy), w) for xy, w in grease])
@@ -240,7 +249,7 @@ def drain(R, plan, outlets, grease=None, label="汚水・雑排水", sewer_depth
         mlen = 0
         for grp in groups:
             sc = min((s_ for s_, _ in grp), key=lambda c: sum(w * rg.fwd(s_, c)[1] for s_, w in grp))
-            segs, pits, ml = gravity_net(R, rg, sc, [(s_, w) for s_, w in grp if abs(s_ - sc) > 1])
+            segs, pits, ml = gravity_net(R, rg, sc, [(s_, w) for s_, w in grp if abs(s_ - sc) > 1], slope_set=slope)
             mlen = max(mlen, ml)
             R.routes.setdefault("D", []).append(Route("D", rg.pt(sc), [], segs))
             for p in pits:
@@ -289,12 +298,13 @@ def drain(R, plan, outlets, grease=None, label="汚水・雑排水", sewer_depth
         # 最終桝から公設桝までの接続管（取付管）も同じ勾配で下がる分を差し引く
         conn = sum(math.dist(a, b) for a, b in way(rg.pt(sD))) / 1000
         depth = known - S * conn
-    lmax = (depth - start) / S * 1000      # 自然流下で届く延長 [mm]
     # 冷ケースの梁下通しのように起点より深い出口は、深い分だけ届く延長が短い {外周の位置: 短くなる延長 mm}
     lost = {}
     for a_, d_ in deep or []:
         k_ = rg.proj(a_)
         lost[k_] = max(lost.get(k_, 0.0), (d_ - start) / S * 1000, 0.0)
+    obst = [(t.x, t.y) for t in list(plan.texts) + list(getattr(plan, "other_texts", []))
+            if any(k in t.text for k in ("隣地境界", "冷凍機置場", "室外機置場", "キュービクル"))]
     # 平面図・配置図に「汚水ポンプ槽」が描かれていれば、その位置を中継点として使う（郡山八山田 A-101/A-09: 北・南の2か所）。
     # 各出口は外周延長で最も近い行き先（最終桝またはポンプ槽）へ自然流下し、ポンプ槽からは圧送管で最終桝へ送る。
     import unicodedata
@@ -310,31 +320,66 @@ def drain(R, plan, outlets, grease=None, label="汚水・雑排水", sewer_depth
     # 中継ポンプ槽1台: 外周の汚水を全部1か所へ自然流下で集め、そこから公共桝まで圧送する（関片倉・須恵旅石の答え）。
     #   位置は建物条件 site_points.sewer_relay。なければ、TRIAL の店で公共桝が浅くて届かないときに、外周の下流の端に置く
     relay = None if septic or drawn or not site.get("sewer") else site.get("sewer_relay")
+    # TRIAL の店で、公共桝に最も近い最終桝では届かないとき: ポンプを置く前に、建物の角などへ最終桝を移して自然流下で届くかを見る（桜井粟殿 機械-04）
+    if not relay and known and site.get("sewer") and not septic and not drawn and not via and getattr(plan, "single_relay", False):
+        got = _final_pit(rg, pos, site["sewer"], sD, lost, trunk, obst, known - start, S, getattr(plan, "gentle_sewer", False) and not slope)
+        if got:
+            s_, t_, trunk = got
+            if s_ != sD:
+                notes.append("最終桝は、公共桝にいちばん近い所では自然流下で届かないため、管の全長が短くなる所（建物の角など）に移しました（桜井粟殿の設備図と同じ考え方）。")
+            if t_ != S:
+                notes.append(f"屋外の汚水管は、1/100 では公共桝の深さ GL-{known:.2f}m に届かないため、{slope_text(t_)} の自然流下にしました"
+                             "（桜井粟殿・下関長府・今宿の設備図の注記と同じ勾配）。法令は1/100以上が原則なので、下水道の担当に確認してください（要確認）。認められないときは中継ポンプ槽が要ります。")
+                lost = {k: v * S / t_ for k, v in lost.items()}
+                S = slope = t_
+                R.sewer_profile, R.sewer_gentle = (start, S), True
+            sD = s_
+            conn = math.dist(rg.pt(sD), site["sewer"]) / 1000
+            depth = known - S * conn
+    lmax = (depth - start) / S * 1000      # 自然流下で届く延長 [mm]
     if not relay and known and site.get("sewer") and not septic and not drawn and getattr(plan, "single_relay", False) \
             and any(rg.fwd(s, sD)[1] + lost.get(s, 0.0) > lmax for s, _ in pos):
         relay = rg.pt(sD)
     spare = _spare_holes(rg, holes or [], [s for s, _ in pos] + [sD])
-    obst = [(t.x, t.y) for t in list(plan.texts) + list(getattr(plan, "other_texts", []))
-            if any(k in t.text for k in ("隣地境界", "冷凍機置場", "室外機置場", "キュービクル"))]
 
     def deep_run(sink, outs_):
         """梁の下を通すなど深い出口から sink までの下がりを、起点の深さからの延長 [m] に直した値（深い出口がなければ 0）。"""
-        if not lost or not outs_:
+        if not (lost or drops) or not outs_:
             return 0.0
         dirs = _trunk_dirs(rg, sink, outs_, obst) if trunk else [(s, w, *rg.fwd(s, sink)) for s, w in outs_]
-        return max(d + lost.get(s, 0.0) for s, _, _, d in dirs) / 1000
+        return max([d + lost.get(s, 0.0) for s, _, _, d in dirs] + [v + far_ for v, far_ in drops.values()]) / 1000
+
+    # 設計GLより低い荷受場の床下を通る管: 起点から深くせず、荷受場の手前の落差桝で必要な深さまで落とす（滝沢の設備図: 桝12で GL-1.55m → -2.10m、起点は GL-0.59m のまま）
+    drops = {}                             # 外周の位置 → (起点からの延長に直した深さ mm, 行き先までの延長 mm)
+    if not drawn and pos and getattr(plan, "low_yards", None):
+        sk = rg.proj(relay) if relay else sD
+        dirs_ = _trunk_dirs(rg, sk, pos, obst) if trunk else [(s, w, *rg.fwd(s, sk)) for s, w in pos]
+        for y in plan.low_yards:
+            nm_, need_ = y.get("name", "荷受場"), -y["gl"] + rules.YARD_COVER + max(perim_min or 0, rules.PERIM_MIN_STORE) / 1000
+            for e, up_, far_ in _yard_entries(rg, y["box"], sk, dirs_, lost):
+                if start + S * up_ / 1000 >= need_ - 0.005:
+                    continue
+                if not relay and known and need_ + S * far_ / 1000 > depth + 0.005:
+                    notes.append(f"{nm_}の床下を通る汚水管は、床から深さを取るには GL-{need_:.2f}m 以深が要りますが、そこまで落とすと公共桝へ自然流下で届きません。"
+                                 "管が床の下に収まるかを、荷受場の床の高さと合わせて確認してください（要確認）。")
+                    continue
+                drops[e] = ((need_ - start) / S * 1000, far_)
+                R.sewer_drops = getattr(R, "sewer_drops", []) + [(rg.pt(e), need_)]
+                R.sources.setdefault(tuple(round(v) for v in rg.pt(e)), []).append(f"落差桝（管底 GL-{need_:.2f}m へ落とす）")
+                notes.append(f"{nm_}の床が低いので、手前に落差桝を置き、管底を GL-{start + S * up_ / 1000:.2f}m から GL-{need_:.2f}m へ落としました（滝沢の設備図と同じ形。起点は GL-{start:.2f}m のまま）。")
+        spare = spare + [e for e in drops if e not in spare]
 
     if relay:
         d = rg.proj(relay)
         mdeep = deep_run(d, pos)
-        segs, pits, mlen_p = gravity_net(R, rg, d, pos, trunk=trunk, obstacles=obst, min_size=perim_min, pit_gap=pit_gap, holes=spare)
+        segs, pits, mlen_p = gravity_net(R, rg, d, pos, trunk=trunk, obstacles=obst, min_size=perim_min, pit_gap=pit_gap, holes=spare, slope_set=slope)
         pxy = rg.pt(d)
         R.sources.setdefault((round(pxy[0]), round(pxy[1])), []).append("PU 汚水の中継ポンプ槽（屋外・水中ポンプ2台交互）")
         pts = rg.arc_pts(d, sD, rg.fwd(d, sD)[0]) if abs(d - sD) > 1 else []
-        segs += [(p, q, f"D 圧送 {rules.PUMP_PIPE}A") for p, q in zip(pts[:-1], pts[1:])]
+        segs += [(p, q, f"D 圧送 {pump_a}A") for p, q in zip(pts[:-1], pts[1:])]
         near = far = []
         need = start + S * max(mlen_p, mdeep)
-        notes.append(f"外周の汚水は、屋外の中継ポンプ槽1台に自然流下で集め、公共桝まで圧送管 {rules.PUMP_PIPE}A で送ります。槽までの最長は {mlen_p:.0f}m で、"
+        notes.append(f"外周の汚水は、屋外の中継ポンプ槽1台に自然流下で集め、公共桝まで圧送管 {pump_a}A で送ります。槽までの最長は {mlen_p:.0f}m で、"
                      f"流入の管底は GL-{need:.2f}m 程度です。{owner_std.SEWER_RELAY}。槽の大きさとポンプの量・揚程は流入量から選びます。"
                      + ("槽の位置は、公共桝に近い外周の端に仮に置きました（建物条件 site_points.sewer_relay で指定できます）。" if not site.get("sewer_relay") else ""))
     elif drawn:
@@ -349,7 +394,7 @@ def drain(R, plan, outlets, grease=None, label="汚水・雑排水", sewer_depth
             grp = dest.get(i, [])
             if not grp:
                 continue
-            g2, p2, ml2 = gravity_net(R, rg, d, [q for q in grp if abs(q[0] - d) > 1])
+            g2, p2, ml2 = gravity_net(R, rg, d, [q for q in grp if abs(q[0] - d) > 1], slope_set=slope)
             segs += g2; pits += p2
             mlen_p = max(mlen_p, ml2)
             pxy = rg.pt(d)
@@ -358,14 +403,14 @@ def drain(R, plan, outlets, grease=None, label="汚水・雑排水", sewer_depth
                 "PU 汚水ポンプ槽（平面図の記載位置・水中ポンプ2台交互）")
             side = rg.fwd(d, sD)[0]
             pts = rg.arc_pts(d, sD, side)
-            segs += [(p, q, f"D 圧送 {rules.PUMP_PIPE}A") for p, q in zip(pts[:-1], pts[1:])]
+            segs += [(p, q, f"D 圧送 {pump_a}A") for p, q in zip(pts[:-1], pts[1:])]
         notes.append(f"平面図・配置図の汚水ポンプ槽 {len(drawn)} か所を中継点とし、外周延長で近い出口をポンプ槽へ自然流下で集め、"
-                     f"圧送管 {rules.PUMP_PIPE}A で最終桝へ送りました（ポンプ槽に集めた出口 {sum(len(v) for k, v in dest.items() if k >= 0)} 系統、"
+                     f"圧送管 {pump_a}A で最終桝へ送りました（ポンプ槽に集めた出口 {sum(len(v) for k, v in dest.items() if k >= 0)} 系統、"
                      f"最終桝へ直接 {len(near)} 系統）。圧送管の行き先（公設桝）は設計図で確認してください。")
     else:
         near = [(s, w) for s, w in pos if rg.fwd(s, sD)[1] + lost.get(s, 0.0) <= lmax]
         far = [(s, w) for s, w in pos if rg.fwd(s, sD)[1] + lost.get(s, 0.0) > lmax]
-    g0, p0, mlen = gravity_net(R, rg, sD, near, trunk=trunk, obstacles=obst, min_size=perim_min, pit_gap=pit_gap, holes=spare)
+    g0, p0, mlen = gravity_net(R, rg, sD, near, trunk=trunk, obstacles=obst, min_size=perim_min, pit_gap=pit_gap, holes=spare, slope_set=slope)
     if not relay:
         mdeep = deep_run(sD, near)
     on_hole = [q for q in (rg.pt(s) for s in spare) if any(math.dist(q, p) < 1 for p in p0)]
@@ -374,10 +419,10 @@ def drain(R, plan, outlets, grease=None, label="汚水・雑排水", sewer_depth
                      "（過去の店の設備図は孔ごとに桝がある）。つなぐ排水（通路・冷蔵庫の床排水、冷ケースの主管など）は決めていないので、"
                      "孔の用途を構造図・設備図で確かめ、使わない孔の桝は消してください。")
     if perim_min and perim_min < rules.PERIM_MIN_STORE:
-        notes.append(f"屋外の汚水主管は {perim_min}A 以上・勾配1/100 としました（取付管・公共桝が 150A より細いため、負荷 "
+        notes.append(f"屋外の汚水主管は {perim_min}A 以上・勾配{slope_text(S)} としました（取付管・公共桝が 150A より細いため、負荷 "
                      f"{sum(w for _, w in pos):.0f} DFU で足りる口径まで下げた。名古屋秋葉 機械-03 と同じ）。")
     elif perim_min and perim_min > rules.PERIM_MIN:
-        notes.append(f"屋外の汚水主管は {perim_min}A・勾配1/100 としました（物販店舗の大型の屋外主管。ドリームホープ館 機械-12 の桝1〜22 は全て150φ、"
+        notes.append(f"屋外の汚水主管は {perim_min}A・勾配{slope_text(S)} としました（物販店舗の大型の屋外主管。ドリームホープ館 機械-12 の桝1〜22 は全て150φ、"
                      "小口径塩ビ桝200φ。負荷単位では100Aに収まっても、冷ケース・作業室の連続した排水と他棟の合流を見込む）。")
     if trunk and len(near) > 1:
         notes.append("屋外の排水は、出口（基礎梁の孔）を外周順につなぐ1本の幹線とし、出口のない区間には管を敷かない向きに流しました"
@@ -396,14 +441,15 @@ def drain(R, plan, outlets, grease=None, label="汚水・雑排水", sewer_depth
                 fs = [q for q in fs if q not in grp]
                 d0 = rg.fwd(head[0], sD)[1]
                 sp = (head[0] + (2000 if side else -2000)) % rg.L if d0 > 2000 else head[0]
-                g2, p2, _ = gravity_net(R, rg, sp, grp)
+                g2, p2, _ = gravity_net(R, rg, sp, grp, slope_set=slope)
                 segs += g2; pits += p2
                 pxy = rg.pt(sp)
                 pumps.append((sp, sum(w for _, w in grp)))
                 R.sources.setdefault((round(pxy[0]), round(pxy[1])), []).append("PU 汚水ポンプ槽（屋外・水中ポンプ2台交互）")
                 pts = rg.arc_pts(sp, sD, side)
-                segs += [(p, q, f"D 圧送 {rules.PUMP_PIPE}A") for p, q in zip(pts[:-1], pts[1:])]
+                segs += [(p, q, f"D 圧送 {pump_a}A") for p, q in zip(pts[:-1], pts[1:])]
     pD = rg.pt(sD)
+    conn_drop = 0.0                        # 接続管の途中の落差桝で深くなる分 [m]
     for p in pits:
         R.sources.setdefault((round(p[0]), round(p[1])), []).append("屋外桝")
     pL = rg.pt(rg.proj(relay)) if relay else pD      # 自然流下の末端（中継ポンプ槽の店は槽の所）
@@ -413,11 +459,17 @@ def drain(R, plan, outlets, grease=None, label="汚水・雑排水", sewer_depth
         size = max((int(m.group(1)) for *_, lab in segs if "圧送" not in lab for m in [re.search(r"(\d+)A", lab)] if m), default=rules.PERIM_MIN)
         gap_c = min(size * 120, pit_gap * 1000 or 1e9)          # TRIAL は外周と同じ間隔（過去の店は120倍より細かい）
         mids = [pD]
+        for p_, need_, nm_ in [] if relay else _connection_drops(plan, [pD] + [q for _, q in way(pD)], start + S * max(mlen, mdeep), S, perim_min, known):
+            R.sewer_drops = getattr(R, "sewer_drops", []) + [(p_, need_)]
+            R.sources.setdefault(tuple(round(v) for v in p_), []).append(f"落差桝（屋外桝。管底 GL-{need_:.2f}m へ落とす）")
+            pits.append(p_)
+            conn_drop = need_ + S * _rest(p_, [pD] + [q for _, q in way(pD)]) - (start + S * max(mlen, mdeep) + S * sum(math.dist(a, b) for a, b in way(pD)) / 1000)
+            notes.append(f"最終桝から放流先までの管が通る{nm_}の地盤が低いので、手前に落差桝を置き、管底を GL-{need_:.2f}m まで落としました（管の上の土かぶり {rules.YARD_COVER:g}m）。")
         for q0, q1 in way(pD):
             n_c = max(1, math.ceil(math.dist(q0, q1) / gap_c))
             n_c = 1 if relay else n_c
             mids += [(q0[0] + (q1[0] - q0[0]) * i / n_c, q0[1] + (q1[1] - q0[1]) * i / n_c) for i in range(1, n_c + 1)]
-        segs += [(a, b, f"D 圧送 {rules.PUMP_PIPE}A" if relay else f"D {size}A 接続") for a, b in zip(mids[:-1], mids[1:])]
+        segs += [(a, b, f"D 圧送 {pump_a}A" if relay else f"D {size}A 接続" + (f" {slope_text(S)}" if slope else "")) for a, b in zip(mids[:-1], mids[1:])]
         for p in [] if relay else mids[1:-1]:
             R.sources.setdefault((round(p[0]), round(p[1])), []).append("屋外桝")
             pits.append(p)
@@ -425,7 +477,7 @@ def drain(R, plan, outlets, grease=None, label="汚水・雑排水", sewer_depth
             "合併浄化槽（配置図）" if septic else "公設汚水桝（位置は仮）" if site.get("assumed") else "公設汚水桝（配置図）")
     R.routes.setdefault("D", []).append(Route("D", pL, [], segs))
     tot = sum(w for _, w in pos)
-    if mdeep > max(mlen, mlen_p):
+    if mdeep > max(mlen, mlen_p) and not drops:
         notes.append(f"{'中継ポンプ槽へ入る管' if relay else '最終桝'}の管底は、梁の下を通す排水で決まります（起点 GL-{start:.2f}m より深く出るため、延長 {mdeep:.0f}m に相当する下がり）。")
     msg = (f"{label}は平屋のため器具群ごとに最寄りの外壁から屋外へ出し（外壁貫通 {len(outlets) + len(grease or [])} 箇所、"
            f"冷凍庫・冷蔵庫・売場の下は、冷ケースの床下の主管のほかは通さない）、外周の屋外排水管（{rules.PERIM_MIN}A以上）で{why}へ集めました"
@@ -435,7 +487,7 @@ def drain(R, plan, outlets, grease=None, label="汚水・雑排水", sewer_depth
         msg += (" 下水道処理区域外のため放流先は敷地内の合併浄化槽です。雨水は浄化槽に入れない（浄化槽法・構造基準）。"
                 "処理水の放流先（側溝・水路）と放流同意は浄化槽設備図で確認してください。")
     if septic and not known:
-        need = start + S * max(mlen, mdeep) + (S * sum(math.dist(a, b) for a, b in way(pD)) / 1000 if site.get("sewer") else 0)
+        need = start + S * max(mlen, mdeep) + (S * sum(math.dist(a, b) for a, b in way(pD)) / 1000 + conn_drop if site.get("sewer") else 0)
         msg += (f" 下水道処理区域外のため放流先は敷地内の合併浄化槽です。浄化槽は原水ポンプ槽付き（大型の合併浄化槽の標準）とし、"
                 f"建物側の屋外排水は全て自然流下（建物側に汚水ポンプなし）。起点 {start:.2f}m{fr}＋勾配{S * 100:g}/100×最長 {mlen:.0f}m"
                 f"（接続管を含む）から、浄化槽の流入管底は GL-{need:.2f}m 程度です（浄化槽の選定条件として設計者・メーカーへ渡す）"
@@ -458,19 +510,89 @@ def drain(R, plan, outlets, grease=None, label="汚水・雑排水", sewer_depth
         need = start + S * max(mlen, mdeep)
         tgt = "接続先の既設排水桝" if existing else "公設汚水桝"
         if site.get("sewer"):
-            R.sewer_arrival = need + S * sum(math.dist(a, b) for a, b in way(pD)) / 1000     # 自動の点検で、公共桝の深さと比べるよう促す
+            R.sewer_arrival = need + conn_drop + S * sum(math.dist(a, b) for a, b in way(pD)) / 1000     # 自動の点検で、公共桝の深さと比べるよう促す
         msg += (f" {tgt}の管底深さが資料にないため全て自然流下としました。起点 {start:.2f}m{fr}＋勾配"
                 f"{S * 100:g}/100×最長 {mlen:.0f}m で、最終桝の管底は GL-{need:.2f}m 程度になります。"
                 + (f"{tgt}までの接続管 約{sum(math.dist(a, b) for a, b in way(pD)) / 1000:.0f}m を加えると、{tgt}に入る管底は"
-                   f" GL-{need + S * sum(math.dist(a, b) for a, b in way(pD)) / 1000:.2f}m 程度です。" if site.get("sewer") else "")
+                   f" GL-{need + conn_drop + S * sum(math.dist(a, b) for a, b in way(pD)) / 1000:.2f}m 程度です。" if site.get("sewer") else "")
                 + f"{tgt}がこれより浅い場合は汚水ポンプ槽で圧送が必要です（"
                 + ("既存図・現地で既設桝の深さを確認）。" if existing else "下水道課で既設桝の深さを確認）。"))
     if pumps and not drawn:
         msg += (f" それより遠い {sum(1 for _ in far)} 系統は屋外の汚水ポンプ槽 {len(pumps)} 箇所に集め、"
-                f"圧送管 {rules.PUMP_PIPE}A で最終桝へ送ります（汚水・汚物用水中ポンプ、2台交互運転。容量は流入量から選定）。")
+                f"圧送管 {pump_a}A で最終桝へ送ります（汚水・汚物用水中ポンプ、2台交互運転。容量は流入量から選定）。")
     R.warnings.append(msg)
     R.warnings += notes
     R.pumps = getattr(R, "pumps", []) + pumps
+
+
+def _rest(p, path):
+    """折れ線 path の上の点 p から終点までの延長 [m]。"""
+    ln = LineString(path)
+    return (ln.length - ln.project(Point(p))) / 1000
+
+
+def _connection_drops(plan, path, depth0, S, perim_min, known):
+    """最終桝から放流先までの管が低い地盤（low_yards）を通るとき、手前に置く落差桝 [(点, 管底 m, 名前)]。放流先が浅くて落とせない所には置かない。"""
+    ln, out, add = LineString(path), [], 0.0
+    if ln.length < 1:
+        return out
+    hits = []
+    for y in getattr(plan, "low_yards", None) or []:
+        x = ln.intersection(box(*y["box"]))
+        if not x.is_empty and x.length >= 100:
+            hits.append((min(ln.project(Point(c)) for g in getattr(x, "geoms", [x]) for c in g.coords), y))
+    for a, y in sorted(hits, key=lambda h: h[0]):
+        need = -y["gl"] + rules.YARD_COVER + max(perim_min or 0, rules.PERIM_MIN_STORE) / 1000
+        at = max(a - 1000, 0.0)
+        have = depth0 + S * at / 1000 + add
+        if have >= need - 0.005 or known and need + S * (ln.length - at) / 1000 > known + 0.005:
+            continue
+        p = ln.interpolate(at)
+        out.append(((p.x, p.y), need, y.get("name", "荷受場")))
+        add += need - have
+    return out
+
+
+def _yard_entries(rg, bx, sink, dirs, lost):
+    """外周の管が範囲 bx に入る点（行き先と逆側の端の手前）。[(外周の位置, 上流の最長の延長 mm（深い出口の分を含む）, 行き先までの延長 mm)]"""
+    x = rg.r.intersection(box(*bx))
+    out = []
+    for g in getattr(x, "geoms", [x]):
+        if g.is_empty or g.length < 100:
+            continue
+        a, b = rg.proj(g.interpolate(0.5)), rg.proj(g.interpolate(g.length - 0.5))
+        for fwd in (True, False):
+            use = [(s, d) for s, _, f, d in dirs if f == fwd]
+            dist = lambda p: (sink - p) % rg.L if fwd else (p - sink) % rg.L
+            e = max((a, b), key=dist)                  # 上流側の端
+            if min(dist(a), dist(b)) + g.length + 100 < dist(e):
+                continue                               # 行き先（ポンプ槽）が範囲の中にある
+            e = (e - 1000 if fwd else e + 1000) % rg.L
+            up = [d - dist(e) + lost.get(s, 0.0) for s, d in use if d > dist(e)]
+            if up:
+                out.append((e, max(up), dist(e)))
+    return out
+
+
+def _final_pit(rg, pos, sewer, sD, lost, trunk, obst, drop, S, gentle):
+    """公共桝まで自然流下で届く最終桝の位置を探す。戻り値 (外周の位置, 勾配, 1本の幹線にするか)。届く所がなければ None。
+
+    いちばん遠い出口からの延長＋公共桝までの接続管が最も短い所を、外周の角と出口から選ぶ。接続管が建物を横切る所は使わない。
+    drop = 公共桝の管底 − 起点の管底 [m]。gentle = 1/100 で届かないとき、owner_std.SEWER_GENTLE まで緩めてよいか。"""
+    inner = Polygon(rg.r).buffer(-100)
+
+    def run(c, tr):
+        dirs = _trunk_dirs(rg, c, pos, obst) if tr else [(s, w, *rg.fwd(s, c)) for s, w in pos]
+        return max((d + lost.get(s, 0.0) * k for s, _, _, d in dirs), default=0.0) + math.dist(rg.pt(c), sewer)
+
+    for t in (S, owner_std.SEWER_GENTLE) if gentle else (S,):
+        k = S / t                       # 深い出口の余分な下がりは、緩い勾配ほど長い延長に当たる
+        for near in (True, False) if t == S else (False,):       # 緩い勾配を使うときは、少しでも短くなる所を選ぶ
+            cs = [sD] if near else [sD] + [v for v in {*rg.verts, *(s for s, _ in pos)} if not LineString([rg.pt(v), sewer]).intersects(inner)]
+            best = min(((run(v, tr), not tr, v) for v in cs for tr in ({trunk, False})), default=None)
+            if best and best[0] / 1000 * t <= drop + 0.005:
+                return best[2], t, not best[1]
+    return None
 
 
 def under_beam_depth(size, beam_bottom, gap):
