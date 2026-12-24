@@ -774,4 +774,34 @@ if hasattr(signal, "SIGALRM"):
     signal.alarm(0)
 pu13_ = sum(n.startswith("PU 汚水ポンプ槽") for v in R13_.sources.values() for n in v)
 assert 1 <= pu13_ <= 3, pu13_
+# 御所: 冷ケースの横主管は、放流先に近くても正面や売場側の外壁へは出さず、倉庫・通路の床下を通して作業室・倉庫側の外壁へ出す
+R19_ = lambda n_, u_, *b_: Room(id=hash(n_) % 1000, poly=box(*b_), name=n_, use=u_)
+pl19_ = Ns_(outline=box(0, 0, 70000, 60000), site={"sewer": (65000, -40000)}, rooms=[
+    R19_("店舗", "shop", 0, 8000, 59000, 60000), R19_("風除室", "corridor", 20000, 0, 40000, 8000), R19_("休憩室", "rest", 40000, 0, 59000, 8000),
+    R19_("鮮魚作業室", "workroom", 59000, 0, 70000, 30000), R19_("通路", "corridor", 59000, 30000, 70000, 34000), R19_("精肉作業室", "workroom", 59000, 34000, 70000, 45000),
+    R19_("倉庫", "storage", 59000, 45000, 70000, 60000)])
+c19_ = Ns_(routes={}, warnings=[], sources={})
+o19_ = cd15_.route(c19_, pl19_, [(30000 + 6000 * i_, 27000) for i_ in range(4)] + [(30000 + 6000 * i_, 50000) for i_ in range(4)], main_min=100)
+assert sorted(round(w_[0]) for w_, _ in o19_) == [70000, 70000] and all(30000 <= w_[1] <= 34000 or w_[1] >= 45000 for w_, _ in o19_), o19_
+assert all(sc14_._case_run(rt_) < 50000 for rt_ in c19_.routes["D"]) and any("作業室・倉庫側の外壁" in w_ for w_ in c19_.warnings)
+pl19_.rooms = pl19_.rooms[:1]                     # 裏の室が読めない店は、これまでの決め方のまま
+assert len(cd15_.route(Ns_(routes={}, warnings=[], sources={}), pl19_, [(30000, 27000)], main_min=100)) == 1
+#   温暖地の青果と生ごみ庫の空調は面積で分ける。寒冷地は変えない
+assert [os_.ac_kw("青果作業室", a_, warm=True) for a_ in (44, 51.8, 56, 96)] == [10.0, 12.5, 12.5, 20.0]
+assert [os_.ac_kw("生ごみ庫", a_, warm=True) for a_ in (11, 12.2, 16, 18)] == [2.8, 2.8, 4.0, 5.6] and os_.ac_kw("生ごみ庫", 12.2) == 5.6
+#   「W1900xD750xH700」の書き方のフードも読み、建物条件に写し間違えた1台は詳細図の寸法に直す
+from unittest import mock as mock19_
+h19_ = store_air.hood_dims([(0, 0, "惣菜作業室"), (0, 500, "換気フード"), (0, 300, "W1900xD750xH700"), (4000, 500, "換気フード"), (4000, 300, "W1200xD1350xH500")])
+assert [(h_["w"], h_["d"]) for h_ in h19_["惣菜作業室"]] == [(1900, 750), (1200, 1350)], h19_
+v19_ = [{"room": "惣菜作業室", "x": 0, "y": 0, "m3h": 0, "label": "フード", "hood": [[1350, 1200], [1120, 850]]}]
+with mock19_.patch.object(store_air, "read_hoods", return_value=h19_):
+    n19_ = engine._detail_hoods(Ns_(detail_plans=["x"]), Ns_(rooms=[]), Ns_(vent_units=v19_))
+assert v19_[0]["hood"][1] == [750, 1900] and any("直して計算" in t_ for t_ in n19_), (v19_, n19_)
+#   風量が空の換気扇は、過去の店の回数で室の大きさから決める。大きく違う風量は知らせる
+for q19_, ok19_ in ((0, True), (450, False)):
+    g19_ = Room(id=0, poly=box(0, 0, 4000, 3050), name="生ごみ庫", use="storage")
+    d19_ = design.design_rooms(Ns_(rooms=[g19_]), design.Options(owner="trial", warm=True, sprinkler=False, vent_units=[
+        {"room": "生ごみ庫", "x": 4000, "y": 1000, "m3h": q19_, "label": "EX-20EH5", "at": [2000, 1500], "wall": True}]))[0][0]
+    assert (290 <= d19_.exhaust_m3h <= 310) is ok19_ and any("大きく違います" in w_ for w_ in d19_.warnings) is not ok19_, (d19_.exhaust_m3h, d19_.warnings)
+
 print("OK")

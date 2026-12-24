@@ -283,7 +283,7 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
     if n_sp and cond.sp_points and not cond.sp_points_fixed:
         R.warnings.append(f"意匠図にスプリンクラーのヘッドが {len(cond.sp_points)} 個"
                           + (f"（散水の円 {cond.sp_plan_radius:g}m）" if cond.sp_plan_radius else "") + f"描かれていますが、参考とし、柱割りで {n_sp} 個を置きました。"
-                          "意匠図の位置は、設備図と合った店（富田林）と、数も半径も違った店（桂川土居 412個・2.8m と 510個・2.6m）があります。"
+                          "意匠図の位置は、設備図と合った店（富田林）と、数も半径も違った店（桂川土居 412個・2.8m と 510個・2.6m、御所 414個・2.8m と 640個・2.6m）があります。"
                           "消火設備の設計者か所轄消防の同意図で確かめ、正しければ sp_points_fixed を指定してください。")
     R.mode = mode
     R.warnings += air_notes + ([grid_note] if grid_note else [])
@@ -1618,6 +1618,21 @@ def _detail_hoods(cond, plan, opt):
         txt = "・".join(f"{h['w']:.0f}×{h['d']:.0f}" for h in hs)
         vu = [v for v in opt.vent_units if v["room"] == nm]
         used = [v for v in vu if v.get("hood")]
+        # 建物条件に写したフードの寸法が詳細図と1つだけ違えば、詳細図の値に直す（御所 A-12: 1900×750 を 1120×850 と入れて、排気が約500m3/h 少なかった）
+        size = lambda a, b: (min(a, b), max(a, b))
+        ours = [(v, i, size(*wd)) for v in used for i, wd in enumerate(v["hood"] if isinstance(v["hood"][0], (list, tuple)) else [v["hood"]])]
+        left = [size(h["w"], h["d"]) for h in hs]
+        diff = []
+        for o in ours:
+            hit = next((z for z in left if abs(z[0] - o[2][0]) < 1 and abs(z[1] - o[2][1]) < 1), None)
+            left.remove(hit) if hit else diff.append(o)
+        if len(diff) == 1 and len(left) == 1:
+            v, i, z = diff[0]
+            v["hood"] = [list(w) for w in v["hood"]] if isinstance(v["hood"][0], (list, tuple)) else [list(v["hood"])]
+            v["hood"][i] = list(left[0])
+            out.append(f"[{nm}] 建物条件のフード {z[0]:.0f}×{z[1]:.0f} は平面詳細図にないので、詳細図の {left[0][0]:.0f}×{left[0][1]:.0f} に直して計算しました。")
+        elif ours and (diff or left):
+            out.append(f"[{nm}] 建物条件のフードの寸法が平面詳細図（{txt}）と合いません。建物条件 vent_units の hood を確かめてください。")
         for r in plan.rooms:
             if r.name == nm and not vu and not getattr(r, "hood_spec", None):
                 r.hood_spec = hs

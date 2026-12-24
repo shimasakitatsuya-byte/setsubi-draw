@@ -549,6 +549,17 @@ def design_rooms(plan: Plan, opt: Options):
         vu = [dict(v, m3h=store_air.unit_m3h(v) or ((owner_std.SHOP_EA_SMALL_M3H if opt.small else owner_std.SHOP_EA_MAX_M3H) if u == "shop" and v.get("assumed") else 0.0))
               for v in (store_air.split_hoods([v for v in opt.vent_units if v["room"] == room.name], getattr(getattr(plan, "outline", None), "exterior", None))
                         if opt.owner == owner_std.TRIAL else [v for v in opt.vent_units if v["room"] == room.name])]
+        if vu and opt.ventilation and opt.owner == owner_std.TRIAL and u != "shop":
+            # 意匠図の換気扇は位置と型番だけが確かな店が多い。風量が空（0）なら、過去の店の回数で室の大きさから決める。
+            #   御所は過去の店の風量をそのまま入れて外れた（生ごみ庫 450 に対し答え 310。回数で決めれば 12.2m2 で 310）
+            std_ = math.ceil(owner_std.VENT_ACH_WORK * A * h / 10) * 10 if u == "workroom" else d.exhaust_m3h
+            gen_ = [v for v in vu if not v.get("hood")]
+            blank = [v for v in gen_ if not v["m3h"]]
+            for v in blank:
+                v["m3h"] = max(0.0, std_ - sum(w["m3h"] for w in gen_ if w not in blank)) / len(blank)
+            if gen_ and not blank and std_ and abs(sum(v["m3h"] for v in gen_) - std_) > 0.25 * std_:
+                d.warnings.append(f"換気扇の風量 {sum(v['m3h'] for v in gen_):.0f} m3/h は、過去の店の回数で決めた {std_:.0f} m3/h と大きく違います。"
+                                  "この店の機器表の値でなければ、建物条件 vent_units の m3h を 0 にすると、室の大きさから決めます。")
         if vu and opt.ventilation:
             q = sum(v["m3h"] for v in vu)
             d.exhaust_m3h = q
@@ -640,7 +651,7 @@ def design_rooms(plan: Plan, opt: Options):
             if t_kw:
                 n, unit = 1, t_kw
                 d.warnings.append(f"空調の能力 {t_kw:g}kW は、TRIALの過去の機器表の能力÷面積から決めた目安です（負荷計算ではありません）。"
-                                  + (f"事務室に氷蓄熱マルチを使う店は {owner_std.AC_OFFICE_ICE:g}kW でした（富田林・天理嘉幡）。" if opt.warm and t_kw == owner_std.AC_OFFICE_WARM and "事務" in (room.name or "") else ""))
+                                  + (f"事務室に氷蓄熱マルチを使う店は {owner_std.AC_OFFICE_ICE:g}kW でした（富田林・天理嘉幡・御所）。" if opt.warm and t_kw == owner_std.AC_OFFICE_WARM and "事務" in (room.name or "") else ""))
             au = [a for a in opt.ac_units if a["room"] == room.name]
             if opt.ac_units and not au:
                 d.warnings = [w for w in d.warnings if not w.startswith("売場の空調は空冷パッケージ")]
