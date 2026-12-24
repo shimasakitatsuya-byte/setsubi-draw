@@ -996,7 +996,7 @@ def _place_hydrants(plan: Plan, r_mm: float, area=None, fixed=(), spots=None):
     gx, gy = np.meshgrid(np.arange(minx, maxx, 1000.0), np.arange(miny, maxy, 1000.0))
     gx, gy = gx.ravel(), gy.ravel()
     m = contains_xy(floor, gx, gy)
-    S = np.c_[gx[m], gy[m]]
+    S = S0 = np.c_[gx[m], gy[m]]
     C = np.array([(p.x, p.y) for p, _ in cands])
     cen = floor.centroid   # 被覆数が同じなら階の中心に近い（共用部中央の）位置を優先
     dc = np.hypot(C[:, 0] - cen.x, C[:, 1] - cen.y)
@@ -1017,4 +1017,12 @@ def _place_hydrants(plan: Plan, r_mm: float, area=None, fixed=(), spots=None):
         i = int(np.lexsort((dc, -cnt))[0])
         chosen.append(cands[i])
         S = S[~D[i]]
+    if spots is not None:              # 後から置いた物で全部包めるようになった先の物は、置かない（桜井粟殿: 小さな漏れのために4か所が近くに並んだ）
+        d = np.array([np.hypot(S0[:, 0] - p.x, S0[:, 1] - p.y) <= r_mm for p, _ in chosen])
+        keep = list(range(len(chosen)))
+        for i in sorted(range(len(fixed or ()), len(chosen)), key=lambda i: d[i].sum()):
+            rest = [k for k in keep if k != i]
+            if rest and not (d[i] & ~d[rest].any(axis=0)).any():
+                keep = rest
+        chosen = [chosen[k] for k in keep]
     return [Terminal("FH", p.x, p.y, rid, 1, "消火栓", radius=r_mm) for p, rid in chosen]

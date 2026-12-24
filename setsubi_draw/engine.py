@@ -241,6 +241,8 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
     plan.shop_ceiling_h = getattr(cond, "shop_ceiling_h", 0)
     plan.septic = bool(getattr(cond, "septic", False))
     plan.single_relay = owner_std.is_trial(cond)
+    plan.low_yards = getattr(cond, "low_yards", None) or []
+    plan.gentle_sewer = owner_std.is_trial(cond) and getattr(cond, "drawing_mode", "") == modes.PRACTICE
     floor_area = sum(r.area_m2 for r in plan.rooms)
     if not cond.total_area:
         cond.total_area = floor_area * max(1, cond.total_floors)
@@ -740,6 +742,7 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
                 part_ = R.under_beam["need"] if ub_ and cond.drain_under_beam_boxes else None     # 範囲の指定があるときは、その出口だけを深くする
                 if ub_ > sd_ and not part_:
                     sd_, sn_ = ub_, f"排水管を基礎梁の下端 GL-{cond.drain_under_beam:.2f}m より下に通す（梁下通し）"
+                _case_gentle(R, cond)
                 deep_ = _case_under_beam(R, cond)
                 if not cond.beam_sleeves:                # 孔の指定がない店も、長い冷ケースの主管は外壁での深さを屋外の管に伝える
                     long_ = selfcheck.case_deep(R, cond)
@@ -1548,6 +1551,26 @@ def _under_beam(R, cond, outs):
                       f"いちばん太い出口 {max(s for _, s, _ in need)}A の管底は GL-{top:.2f}m 以深）。離れは捨てコンクリートと砕石の厚さの見込みです。"
                       "独立基礎・杭頭の位置と深さは見ていないので、出口がその真下に来ないか、基礎の下の地盤を緩めないかを、構造設計者に確認してください。")
     return top
+
+
+def _case_gentle(R, cond):
+    """落としどころ版の TRIAL の店: 冷ケースの横主管が 1/100 では床下の高さに収まらず、owner_std.CASE_GENTLE の勾配なら全部の系統が収まるとき、
+    その勾配にして孔（起点の深さ）のまま外へ出す。1系統でも収まらなければ何もしない（梁の下を通す）。"""
+    from . import selfcheck
+    if not owner_std.is_trial(cond) or getattr(cond, "drawing_mode", "") != modes.PRACTICE:
+        return
+    long_ = selfcheck.case_deep(R, cond)
+    s = next((s for s in owner_std.CASE_GENTLE if long_ and all(m * s <= selfcheck.case_rise(cond) + 0.005 for _, m, _ in long_)), None)
+    if not s:
+        return
+    R.case_gentle = {a: s for a, *_ in long_}
+    txt = outdoor.slope_text(s)
+    for rt in R.routes["D"]:
+        if rt.source in R.case_gentle:
+            rt.segments = [(a, b, re.sub(r"\d+/100", txt, lab) if "冷ケース" in lab else lab) for a, b, lab in rt.segments]
+    R.warnings.append(f"冷ケースの床下の横主管 {len(long_)} 系統（最長 {max(m for _, m, _ in long_):.0f}m）は、1/100 では床スラブの下に収まらないため {txt} にし、"
+                      f"外壁での管底は GL-{cond.drain_start_depth or 0.45:.2f}m のままとしました（桜井粟殿・桂川土居の設備図は、同じくらい長い系統も浅いまま外へ出している）。"
+                      "1/100 より緩いので、詰まりにくさ（掃除口の数、流量）と下水道の担当の扱いを確認してください（要確認）。")
 
 
 def _case_under_beam(R, cond):
