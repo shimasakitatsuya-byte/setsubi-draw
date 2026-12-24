@@ -259,7 +259,7 @@ class BuildingConditions:
     law_checklist: str = ""             # 法規チェックリスト（JWW/DXF）: 排煙・換気の方針を読み取る
     # 施主標準（"trial" = TRIAL店舗の標準。郡山八山田・草津矢橋の答え合わせから。owner_std.py）
     owner_standard: str = ""
-    outdoor_drain_slope: float = 0.0   # 屋外の汚水管の最小勾配（配置図の注記。郡山八山田「1.7/100以上」→ 0.017。0=SHASE）
+    outdoor_drain_slope: float = 0.0   # 屋外の汚水管の最小勾配（配置図の注記。郡山八山田「1.7/100以上」→ 0.017。0=標準の1/100。図の文字と法規の確認表にもこの勾配が出る。1/100 より緩くすると「要確認」）
     spec_pdf: str = ""                  # 特記仕様書PDF（指定すると設備の有無を自動で読み取る）
     spec_pages: list = field(default_factory=list)
 

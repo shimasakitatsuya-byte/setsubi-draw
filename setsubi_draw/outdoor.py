@@ -156,7 +156,13 @@ def _spare_holes(rg, holes, used):
     return out
 
 
-def gravity_net(R, rg, sink, outlets, label_prefix="D", trunk=False, obstacles=None, min_size=None, pit_gap=0.0, holes=None):
+def slope_text(s):
+    """勾配の計算値を図の文字にする: 0.01 → 1/100、1/150 → 1/150、0.017 → 1.7/100。"""
+    n = round(1 / s)
+    return f"1/{n}" if abs(s * n - 1) < 1e-3 else f"{s * 100:g}/100"
+
+
+def gravity_net(R, rg, sink, outlets, label_prefix="D", trunk=False, obstacles=None, min_size=None, pit_gap=0.0, holes=None, slope_set=0.0):
     """outlets = [(s, w)] を弧に沿って sink（位置 s）へ自然流下で集める。区間ごとに負荷を積み上げて管径を決める。
     trunk=True なら、出口ごとの最短の向きではなく、外周の管の総延長が最小になる向き（1本の幹線）で流す。
     holes = 出口にしていない基礎梁の孔の位置 [s]。管がその前を通る孔にだけ桝を置く（管は延ばさない）。
@@ -182,7 +188,9 @@ def gravity_net(R, rg, sink, outlets, label_prefix="D", trunk=False, obstacles=N
         if w <= 0:
             continue
         size, slope = sizing.drain_size(w, min_size or rules.PERIM_MIN)
-        if min_size and size == min_size:
+        if slope_set:
+            slope = slope_text(slope_set)      # 建物条件 outdoor_drain_slope。深さの計算と同じ勾配を書く
+        elif min_size and size == min_size:
             slope = "1/100"      # 屋外の主管は 1/100（宅地内。答えの 150φ も 1/100）
         pts = rg.arc_pts(a % rg.L, b % rg.L, True)
         for p, q in zip(pts[:-1], pts[1:]):
@@ -222,8 +230,8 @@ def drain(R, plan, outlets, grease=None, label="汚水・雑排水", sewer_depth
         notes.append(f"同じ敷地の {nm} の排水（{w:.0f} DFU）を外周の排水管に合流させ、管径に含めました（建物条件 site_buildings）。")
     for xy, w in list(outlets) + list(grease or []):     # 外壁の出口 → 外周の桝
         q = rg.pt(rg.proj(xy))
-        size, slope = sizing.drain_size(w, max(75, _pipe_at(R, xy)))        # 室内から来た管より細くしない（排水は下流で細くしない）
-        R.routes.setdefault("D", []).append(Route("D", xy, [], [(xy, q, f"D {size}A {slope}")]))
+        size, sl = sizing.drain_size(w, max(75, _pipe_at(R, xy)))        # 室内から来た管より細くしない（排水は下流で細くしない）
+        R.routes.setdefault("D", []).append(Route("D", xy, [], [(xy, q, f"D {size}A {sl}")]))
     # ---- グリース阻集器: 油脂系統を作業室の近く（負荷の重心の出口）に集める
     if grease:
         gp = sorted([(rg.proj(xy), w) for xy, w in grease])
@@ -240,7 +248,7 @@ def drain(R, plan, outlets, grease=None, label="汚水・雑排水", sewer_depth
         mlen = 0
         for grp in groups:
             sc = min((s_ for s_, _ in grp), key=lambda c: sum(w * rg.fwd(s_, c)[1] for s_, w in grp))
-            segs, pits, ml = gravity_net(R, rg, sc, [(s_, w) for s_, w in grp if abs(s_ - sc) > 1])
+            segs, pits, ml = gravity_net(R, rg, sc, [(s_, w) for s_, w in grp if abs(s_ - sc) > 1], slope_set=slope)
             mlen = max(mlen, ml)
             R.routes.setdefault("D", []).append(Route("D", rg.pt(sc), [], segs))
             for p in pits:
@@ -327,7 +335,7 @@ def drain(R, plan, outlets, grease=None, label="汚水・雑排水", sewer_depth
     if relay:
         d = rg.proj(relay)
         mdeep = deep_run(d, pos)
-        segs, pits, mlen_p = gravity_net(R, rg, d, pos, trunk=trunk, obstacles=obst, min_size=perim_min, pit_gap=pit_gap, holes=spare)
+        segs, pits, mlen_p = gravity_net(R, rg, d, pos, trunk=trunk, obstacles=obst, min_size=perim_min, pit_gap=pit_gap, holes=spare, slope_set=slope)
         pxy = rg.pt(d)
         R.sources.setdefault((round(pxy[0]), round(pxy[1])), []).append("PU 汚水の中継ポンプ槽（屋外・水中ポンプ2台交互）")
         pts = rg.arc_pts(d, sD, rg.fwd(d, sD)[0]) if abs(d - sD) > 1 else []
@@ -349,7 +357,7 @@ def drain(R, plan, outlets, grease=None, label="汚水・雑排水", sewer_depth
             grp = dest.get(i, [])
             if not grp:
                 continue
-            g2, p2, ml2 = gravity_net(R, rg, d, [q for q in grp if abs(q[0] - d) > 1])
+            g2, p2, ml2 = gravity_net(R, rg, d, [q for q in grp if abs(q[0] - d) > 1], slope_set=slope)
             segs += g2; pits += p2
             mlen_p = max(mlen_p, ml2)
             pxy = rg.pt(d)
@@ -365,7 +373,7 @@ def drain(R, plan, outlets, grease=None, label="汚水・雑排水", sewer_depth
     else:
         near = [(s, w) for s, w in pos if rg.fwd(s, sD)[1] + lost.get(s, 0.0) <= lmax]
         far = [(s, w) for s, w in pos if rg.fwd(s, sD)[1] + lost.get(s, 0.0) > lmax]
-    g0, p0, mlen = gravity_net(R, rg, sD, near, trunk=trunk, obstacles=obst, min_size=perim_min, pit_gap=pit_gap, holes=spare)
+    g0, p0, mlen = gravity_net(R, rg, sD, near, trunk=trunk, obstacles=obst, min_size=perim_min, pit_gap=pit_gap, holes=spare, slope_set=slope)
     if not relay:
         mdeep = deep_run(sD, near)
     on_hole = [q for q in (rg.pt(s) for s in spare) if any(math.dist(q, p) < 1 for p in p0)]
@@ -374,10 +382,10 @@ def drain(R, plan, outlets, grease=None, label="汚水・雑排水", sewer_depth
                      "（過去の店の設備図は孔ごとに桝がある）。つなぐ排水（通路・冷蔵庫の床排水、冷ケースの主管など）は決めていないので、"
                      "孔の用途を構造図・設備図で確かめ、使わない孔の桝は消してください。")
     if perim_min and perim_min < rules.PERIM_MIN_STORE:
-        notes.append(f"屋外の汚水主管は {perim_min}A 以上・勾配1/100 としました（取付管・公共桝が 150A より細いため、負荷 "
+        notes.append(f"屋外の汚水主管は {perim_min}A 以上・勾配{slope_text(S)} としました（取付管・公共桝が 150A より細いため、負荷 "
                      f"{sum(w for _, w in pos):.0f} DFU で足りる口径まで下げた。名古屋秋葉 機械-03 と同じ）。")
     elif perim_min and perim_min > rules.PERIM_MIN:
-        notes.append(f"屋外の汚水主管は {perim_min}A・勾配1/100 としました（物販店舗の大型の屋外主管。ドリームホープ館 機械-12 の桝1〜22 は全て150φ、"
+        notes.append(f"屋外の汚水主管は {perim_min}A・勾配{slope_text(S)} としました（物販店舗の大型の屋外主管。ドリームホープ館 機械-12 の桝1〜22 は全て150φ、"
                      "小口径塩ビ桝200φ。負荷単位では100Aに収まっても、冷ケース・作業室の連続した排水と他棟の合流を見込む）。")
     if trunk and len(near) > 1:
         notes.append("屋外の排水は、出口（基礎梁の孔）を外周順につなぐ1本の幹線とし、出口のない区間には管を敷かない向きに流しました"
@@ -396,7 +404,7 @@ def drain(R, plan, outlets, grease=None, label="汚水・雑排水", sewer_depth
                 fs = [q for q in fs if q not in grp]
                 d0 = rg.fwd(head[0], sD)[1]
                 sp = (head[0] + (2000 if side else -2000)) % rg.L if d0 > 2000 else head[0]
-                g2, p2, _ = gravity_net(R, rg, sp, grp)
+                g2, p2, _ = gravity_net(R, rg, sp, grp, slope_set=slope)
                 segs += g2; pits += p2
                 pxy = rg.pt(sp)
                 pumps.append((sp, sum(w for _, w in grp)))
@@ -417,7 +425,7 @@ def drain(R, plan, outlets, grease=None, label="汚水・雑排水", sewer_depth
             n_c = max(1, math.ceil(math.dist(q0, q1) / gap_c))
             n_c = 1 if relay else n_c
             mids += [(q0[0] + (q1[0] - q0[0]) * i / n_c, q0[1] + (q1[1] - q0[1]) * i / n_c) for i in range(1, n_c + 1)]
-        segs += [(a, b, f"D 圧送 {rules.PUMP_PIPE}A" if relay else f"D {size}A 接続") for a, b in zip(mids[:-1], mids[1:])]
+        segs += [(a, b, f"D 圧送 {rules.PUMP_PIPE}A" if relay else f"D {size}A 接続" + (f" {slope_text(S)}" if slope else "")) for a, b in zip(mids[:-1], mids[1:])]
         for p in [] if relay else mids[1:-1]:
             R.sources.setdefault((round(p[0]), round(p[1])), []).append("屋外桝")
             pits.append(p)

@@ -774,4 +774,15 @@ if hasattr(signal, "SIGALRM"):
     signal.alarm(0)
 pu13_ = sum(n.startswith("PU 汚水ポンプ槽") for v in R13_.sources.values() for n in v)
 assert 1 <= pu13_ <= 3, pu13_
+# 屋外の汚水管の勾配を条件で変えたら、図の文字・注記・法規の確認表が、深さの計算と同じ勾配になる（桜井粟殿 1/150。下水道法施行令8条5号）
+from setsubi_draw.selfcheck import ASK as ASK18_, NG as NG18_, OK as OK18_
+assert [od_.slope_text(v_) for v_ in (0.01, 1 / 150, 0.017)] == ["1/100", "1/150", "1.7/100"]
+for slope18_, mode18_, text18_, mark18_ in ((0, "practice", "1/100", OK18_), (1 / 150, "practice", "1/150", ASK18_), (1 / 150, "law", "1/150", NG18_)):
+    r18_ = engine.run_building(BuildingConditions(**k15_, drawing_mode=mode18_, site_points={"sewer": [30000, -20000]}, outdoor_drain_slope=slope18_))
+    fl18_ = r18_.floors[0]
+    pl18_ = [lab for rt in fl18_.routes["D"] for _, _, lab in rt.segments if "圧送" not in lab]
+    assert (text18_ in " ".join(pl18_)) and ("1/150" in " ".join(pl18_)) == bool(slope18_), pl18_
+    assert any(f"勾配{text18_} としました" in w for w in fl18_.warnings), fl18_.warnings
+    row18_ = next(r_ for r_ in fl18_.laws if r_[0] == "下水道法施行令 8条5号")
+    assert text18_ in row18_[2] and row18_[3] == mark18_, row18_
 print("OK")
