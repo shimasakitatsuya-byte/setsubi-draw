@@ -241,6 +241,7 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
     plan.shop_ceiling_h = getattr(cond, "shop_ceiling_h", 0)
     plan.septic = bool(getattr(cond, "septic", False))
     plan.single_relay = owner_std.is_trial(cond)
+    plan.sewer_crossings = list(getattr(cond, "sewer_crossings", None) or [])
     plan.low_yards = getattr(cond, "low_yards", None) or []
     plan.gentle_sewer = owner_std.is_trial(cond) and getattr(cond, "drawing_mode", "") == modes.PRACTICE
     floor_area = sum(r.area_m2 for r in plan.rooms)
@@ -256,7 +257,7 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
     opt = design.Options.from_conditions(cond, judg)
     ac_diff, shop_ac, grid_note, roof_n = [], "", "", 0
     if owner_std.is_trial(cond) and opt.ac_units:
-        opt.ac_units, ac_diff = owner_std.standard_ac(opt.ac_units, {r.name: r.area_m2 for r in plan.rooms}, opt.small, opt.warm, opt.cold_large)
+        opt.ac_units, ac_diff = owner_std.standard_ac(opt.ac_units, {r.name: r.area_m2 for r in plan.rooms}, opt.small, opt.warm, opt.cold_large, opt.kinki)
         opt.ac_units, shop_ac = owner_std.shop_ac_count(opt.ac_units, [r for r in plan.rooms if r.use == "shop"],
                                                         (opt.warm or opt.cold_early) and getattr(cond, "drawing_mode", "") == modes.PRACTICE, opt.warm or opt.cold_early)
     plan.sp_layout = getattr(cond, "sp_layout", "") or rules.SP_LAYOUT
@@ -740,6 +741,11 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
                                                                           riser_fl=rfl)]
                     else:
                         R.warnings.append("冷ケースの排水点を読み取れませんでした（ピット掘込図の層・円の半径を確認）。")
+                tank_ = _outdoor_tank(plan)
+                extra_ = _site_extra(cond)
+                if tank_ and owner_std.is_trial(cond) and not cond.septic:
+                    # 屋外の受水槽の水抜き・オーバーフロー: 間接排水で受けて、そばのトラップ付き桝から外周の汚水管へ（橿原豊田 機械-03・04 の桝1）
+                    extra_ = extra_ + [(tank_, rules.TANK_DRAIN_DFU, outdoor.TANK_DRAIN)]
                 sd_, sn_ = getattr(cond, "drain_start_depth", 0.0), getattr(cond, "drain_start_note", "")
                 ub_ = _under_beam(R, cond, [(a, w) for a, w, _ in outs])
                 part_ = R.under_beam["need"] if ub_ and cond.drain_under_beam_boxes else None     # 範囲の指定があるときは、その出口だけを深くする
@@ -765,12 +771,12 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
                     outdoor.drain(R, plan, [(a, w) for a, w, gr in outs if not gr],
                                   grease=[(a, w) for a, w, gr in outs if gr], sewer_depth=cond.sewer_depth or None, frost_depth=_frost_drain(cond), septic=getattr(cond, "septic", False) and not getattr(cond, "renovation", False),
                                   slope=getattr(cond, "outdoor_drain_slope", 0.0), existing=getattr(cond, "renovation", False),
-                                  trunk=_trunk(cond), extra=_site_extra(cond), perim_min=_perim_min(cond), pit_gap=owner_std.PIT_GAP_M if owner_std.is_trial(cond) else 0.0, holes=_given_holes(cond),
+                                  trunk=_trunk(cond), extra=extra_, perim_min=_perim_min(cond), pit_gap=owner_std.PIT_GAP_M if owner_std.is_trial(cond) else 0.0, holes=_given_holes(cond),
                                   start_depth=sd_, start_note=sn_, deep=deep_)
                 else:
                     outdoor.drain(R, plan, [(a, w) for a, w, _ in outs], sewer_depth=cond.sewer_depth or None, frost_depth=_frost_drain(cond), septic=getattr(cond, "septic", False) and not getattr(cond, "renovation", False),
                                   slope=getattr(cond, "outdoor_drain_slope", 0.0), existing=getattr(cond, "renovation", False),
-                                  trunk=_trunk(cond), extra=_site_extra(cond), perim_min=_perim_min(cond), pit_gap=owner_std.PIT_GAP_M if owner_std.is_trial(cond) else 0.0, holes=_given_holes(cond),
+                                  trunk=_trunk(cond), extra=extra_, perim_min=_perim_min(cond), pit_gap=owner_std.PIT_GAP_M if owner_std.is_trial(cond) else 0.0, holes=_given_holes(cond),
                                   start_depth=sd_, start_note=sn_, deep=deep_)
                 if not any(g.get("sys") == "RD" for g in getattr(cond, "given_pipes", None) or []):
                     outdoor.rain(R, plan, downspouts=_downspouts(cond, plan), septic=getattr(cond, "septic", False),
@@ -815,15 +821,10 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
             # 平屋で受水槽なし: 水道本管から量水器を経て直結給水。屋外（量水器側）から最寄りの外壁で引き込む
             site = getattr(plan, "site", None) or {}
             # 屋外の受水槽（平面図の建物外に「受水槽」の文字。草津矢橋: 東側の屋外機置場に受水槽・加圧給水ポンプ）
-            tank_out = None
-            if plan.outline is not None:
-                for t in plan.texts + getattr(plan, "other_texts", []):
-                    if "受水槽" in t.text and not plan.outline.contains(Point(t.x, t.y)) \
-                            and plan.outline.distance(Point(t.x, t.y)) < 20000:
-                        tank_out = (t.x, t.y)
-                        break
-            if tank_out is None and site.get("tank"):
-                tank_out = tuple(site["tank"])      # 配置図の受水槽（平面図に描かれていない。ドリームホープ館 A-11）
+            tank_out = _outdoor_tank(plan)
+            if tank_out and site.get("meter") and not site.get("well") and math.dist(site["meter"], tank_out) > rules.METER_TANK_FAR:
+                R.warnings.append(f"量水器から屋外の受水槽まで、直線で約{math.dist(site['meter'], tank_out) / 1000:.0f}m あります。橿原豊田店の設備図は、開発の図に描かれた量水器を使わず、"
+                                  "受水槽にいちばん近い道路の本管から引き込み、量水器も受水槽のそばに置いていました。給水本管の位置を確かめ、近くから引き込めるかを水道の事業者に確認してください（要確認）。")
             if site.get("well"):
                 R.warnings.append("給水源は敷地内の井戸（配置図「井戸新規掘削」）です。井戸ポンプ→ろ過器・滅菌装置→受水槽→給水ポンプの"
                                   "水質浄化システムを経て建物へ送るものとし、建物への給水は受水槽・給水ポンプを起点に作図しました。"
@@ -1697,6 +1698,16 @@ def _perim_min(cond):
     if cond.fire_use == "4" and (cond.total_area or 0) >= rules.PERIM_STORE_AREA:
         return rules.PERIM_MIN_STORE
     return None
+
+
+def _outdoor_tank(plan):
+    """屋外の受水槽の位置（平面図の建物外に「受水槽」の文字、なければ配置図）。なければ None。"""
+    if plan.outline is not None:
+        for t in list(plan.texts) + list(getattr(plan, "other_texts", [])):
+            if "受水槽" in t.text and not plan.outline.contains(Point(t.x, t.y)) and plan.outline.distance(Point(t.x, t.y)) < 20000:
+                return (t.x, t.y)
+    t = (getattr(plan, "site", None) or {}).get("tank")
+    return tuple(t) if t else None
 
 
 def _site_extra(cond):

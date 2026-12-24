@@ -238,19 +238,29 @@ AC_SEIKA_SHOP_KW = 14.0
 AC_KW_M2_WARM = (("精肉", 0.225), ("青果", 0.22))
 AC_GARBAGE_WARM = ((14.0, 2.8), (17.0, 4.0))      # (この面積未満 [m2], 能力 [kW])。これより広ければ AC_KW_FIX の 5.6kW
 AC_OFFICE_WARM = 7.1
-AC_OFFICE_ICE = 14.0             # 氷蓄熱マルチの店の事務室（富田林・天理嘉幡・御所。桜井粟殿は氷蓄熱で 12.5kW）
+AC_OFFICE_ICE = 14.0             # 氷蓄熱マルチの店の事務室（富田林・天理嘉幡・御所・橿原豊田。桜井粟殿は氷蓄熱で 12.5kW）
+# 近畿の大きい店（大阪・奈良の5店）は、事務室が全部氷蓄熱マルチで、惣菜作業室も他の地域（14kW）と違う。
+#   富田林・天理嘉幡・御所・橿原豊田の4店が 事務14・惣菜12.5、桜井粟殿だけ 事務12.5・惣菜14。ほかの地域で氷蓄熱なのは下関長府（7.1kW）だけ
+#   惣菜の12.5kWは名古屋秋葉・都農にもあり、近畿だけの値ではない。ほかの地域は14kWの店が多い（4店）ので14kWのまま
+KINKI = ("滋賀", "京都", "大阪", "兵庫", "奈良", "和歌山")
+AC_KINKI = (("惣菜", 12.5), ("事務", AC_OFFICE_ICE))
 # 作業室天井内・売場の除湿機（今宿 機械-08 2.2L/h×6台。大きい店の機器表にはない）
 DEHUMID_SMALL = "除湿機 2.2L/h×6台（天井内）"
 AC_SIZES = (2.8, 3.6, 4.0, 5.0, 5.6, 7.1, 10.0, 12.5, 14.0, 20.0, 25.0)     # 国内の店舗用エアコンの冷房能力（P280 は 25.0、P160 は 14.0）
 
 
-def standard_ac(units, area_of, small: bool = False, warm: bool = False, cold: bool = False):
+def is_kinki(cond) -> bool:
+    """建物条件 prefecture が近畿の、TRIAL の大きい店か。"""
+    return is_warm_large(cond) and str(getattr(cond, "prefecture", "") or "").startswith(KINKI)
+
+
+def standard_ac(units, area_of, small: bool = False, warm: bool = False, cold: bool = False, kinki: bool = False):
     """意匠図の型番から読んだ能力（ac_units の design_model）を、過去の機器表の値に直す。戻り値 (直した一覧, [(室名, 型番のkW, 直したkW)])。
     苫小牧錦岡 A-10 は精肉・鮮魚・青果・事務・休憩とも 14kW の型番だったが、設備図の機器表は 7.1〜12.5kW で、過去の店の「能力÷面積」と合った。
     売場は型番のとおり（25kW・14kW）で、直さない。"""
     out, diff = [], []
     for a in units:
-        kw = ac_kw(a["room"], area_of.get(a["room"], 0), small, warm, cold) if a.get("design_model") and area_of.get(a["room"]) else None
+        kw = ac_kw(a["room"], area_of.get(a["room"], 0), small, warm, cold, kinki) if a.get("design_model") and area_of.get(a["room"]) else None
         if kw and kw != a["kw"]:
             diff.append((a["room"], a["kw"], kw))
             a = dict(a, kw=kw, label=f"{kw:g}kW 級（意匠図の型番 {a['label']}）")
@@ -291,9 +301,11 @@ def shop_ac_count(units, shops, cut: bool, warm: bool):
     return [a for a in units if not any(a is d for d in drop)], s + f"設備図に合わせて {want} 組にし、売場に面していない壁の屋外機から外しました。負荷計算は空調の設計者に確かめてください。"
 
 
-def ac_kw(name: str, area_m2: float, small: bool = False, warm: bool = False, cold: bool = False):
+def ac_kw(name: str, area_m2: float, small: bool = False, warm: bool = False, cold: bool = False, kinki: bool = False):
     """TRIAL の室の空調能力の目安 [kW]。能力の並びのうち、面積から出した値に最も近いもの。表にない室は None。"""
     n = name or ""
+    if kinki and "テナント" not in n and any(k in n for k, _ in AC_KINKI):
+        return next(kw for k, kw in AC_KINKI if k in n)
     if warm and not small and re.search("生ごみ|生ゴミ", n) and area_m2:
         kw = next((kw for a, kw in AC_GARBAGE_WARM if area_m2 < a), None)
         if kw:

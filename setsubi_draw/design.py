@@ -51,6 +51,7 @@ class Options:
     warm: bool = False                # TRIAL の温暖地の大きい店（owner_std.is_warm_large）
     cold_early: bool = False          # TRIAL の寒冷地の大きい店で、意匠図が2019年まで（owner_std.is_cold_early）
     cold_large: bool = False          # TRIAL の寒冷地の大きい店
+    kinki: bool = False               # TRIAL の近畿の大きい店（owner_std.is_kinki）
     small: bool = False               # TRIAL の小型店（延べ 3,000m2 未満。owner_std.is_small）
     store_rules: bool = True          # 物販店舗（TRIAL等）の売場の実績値を使う（売場に換気扇なし・25kWツイン）
 
@@ -71,7 +72,7 @@ class Options:
                    aux_points=list(getattr(c, "aux_points", None) or []),
                    sp_points=[tuple(p[:2]) for p in getattr(c, "sp_points", None) or []] if getattr(c, "sp_points_fixed", False) else [],
                    law=getattr(c, "drawing_mode", "") == "law",
-                   warm=owner_std.is_warm_large(c), cold_early=owner_std.is_cold_early(c), cold_large=owner_std.is_cold_large(c),
+                   warm=owner_std.is_warm_large(c), kinki=owner_std.is_kinki(c), cold_early=owner_std.is_cold_early(c), cold_large=owner_std.is_cold_large(c),
                    small=owner_std.is_trial(c) and owner_std.is_small(c.total_area),
                    store_transfer=c.store_transfer if getattr(c, "store_transfer", None) is not None else
                    not ((getattr(c, "cold_region", False) or (owner_std.is_trial(c) and owner_std.is_small(c.total_area))) and any(v.get("wall") for v in getattr(c, "vent_units", None) or [])),
@@ -650,11 +651,12 @@ def design_rooms(plan: Plan, opt: Options):
             unit = next(c for c in rules.INDOOR_UNIT_KW if c >= kw / n - 1e-6) if kw / n <= rules.INDOOR_UNIT_KW[-1] else rules.INDOOR_UNIT_KW[-1]
             if is_store:
                 unit = rules.SHOP_PAC_KW
-            t_kw = owner_std.ac_kw(room.name, A, opt.small, opt.warm, opt.cold_large) if opt.owner == owner_std.TRIAL and not is_store else None
+            t_kw = owner_std.ac_kw(room.name, A, opt.small, opt.warm, opt.cold_large, opt.kinki) if opt.owner == owner_std.TRIAL and not is_store else None
             if t_kw:
                 n, unit = 1, t_kw
                 d.warnings.append(f"空調の能力 {t_kw:g}kW は、TRIALの過去の機器表の能力÷面積から決めた目安です（負荷計算ではありません）。"
-                                  + (f"事務室に氷蓄熱マルチを使う店は {owner_std.AC_OFFICE_ICE:g}kW でした（富田林・天理嘉幡・御所）。" if opt.warm and t_kw == owner_std.AC_OFFICE_WARM and "事務" in (room.name or "") else ""))
+                                  + (f"事務室に氷蓄熱マルチを使う店は {owner_std.AC_OFFICE_ICE:g}kW でした（富田林・天理嘉幡・御所・橿原豊田）。所在地が近畿なら建物条件 prefecture を入れてください。" if opt.warm and t_kw == owner_std.AC_OFFICE_WARM and "事務" in (room.name or "") else "")
+                                  + ("近畿の大きい店（富田林・天理嘉幡・御所・橿原豊田）の設備図の値です。桜井粟殿は違う値（事務12.5・惣菜14kW）だったので、空調の設計者に確かめてください。" if opt.kinki and re.search("事務|惣菜", room.name or "") and "テナント" not in (room.name or "") else ""))
             au = [a for a in opt.ac_units if a["room"] == room.name]
             if opt.ac_units and not au:
                 d.warnings = [w for w in d.warnings if not w.startswith("売場の空調は空冷パッケージ")]

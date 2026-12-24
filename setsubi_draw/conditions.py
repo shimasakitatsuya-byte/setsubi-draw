@@ -195,6 +195,11 @@ class BuildingConditions:
     roof_condensers: list = field(default_factory=list)
     # 給気の取入口の位置 {室名: [x, y]}（図面に描かれている店）。なければ室に近い側面の外壁
     oa_inlets: dict = field(default_factory=dict)
+    # 最終桝から公共桝までの管が下をくぐる側溝・水路など [{"name": "南の側溝", "line": [[x, y], [x, y]], "bottom": 1.45}]（平面図座標 mm、bottom は外側の底の設計GLからの深さ m）。
+    # 離れが小さければ知らせる（橿原豊田: 側溝の下が狭く、設備図は中継ポンプ槽だった）
+    sewer_crossings: list = field(default_factory=list)
+    # 所在地の都道府県（例: "奈良県"）。TRIAL の近畿の大きい店は、事務室と惣菜作業室の空調の値が他の地域と違う（owner_std.AC_KINKI）
+    prefecture: str = ""
     # 売場と倉庫（自動のとき）の給気口を付けない範囲 [[x0, y0, x1, y1], ...]（平面図座標 mm）: 正面のポーチ・看板の壁・ガラス面・冷凍機の置場など（立面図で確かめる）
     shop_inlet_avoid: list = field(default_factory=list)
     # 意匠図の配置図・立面図に印がある、売場の給気口の位置 [[x, y], ...] と、作業室の天井内の有圧換気扇の位置 [[x, y], ...]（平面図座標 mm）。

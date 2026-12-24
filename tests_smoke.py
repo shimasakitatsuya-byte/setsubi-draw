@@ -568,6 +568,29 @@ st13_ = sa12_.store_inlet_list(pl13_, [Ns_(room=rm13_[3], exhaust_m3h=10040), Ns
 assert [q_ for *_, q_ in st13_] == [4070] * 4 and all(abs(y_ - 30000) < 5 and math.dist((x_, y_), (-43000, 33000)) >= 3000 for x_, y_, _ in st13_), st13_
 #   倉庫の給気口は、冷凍機の置場の前でも動かさない（桂川土居の答えと同じ。知らせるだけ）
 assert sa12_._store_spots(pl13_, dataclasses.replace(c13_, shop_inlet_avoid=[[-45000, 29500, -32000, 36000]])) == sa12_._store_spots(pl13_, c13_)
+#   キュービクルと屋外の受水槽の前は、壁に余裕があれば避ける。余裕がなければ今までの位置（橿原豊田）
+q16_ = dataclasses.replace(c13_, elec_points=[[-43000, 33000, "キュービクル"]])
+s16_ = sa12_._store_spots(pl13_, q16_)
+assert all(math.dist(p_, (-43000, 33000)) >= 4000 for p_ in s16_) and sa12_._store_spots(pl13_, dataclasses.replace(c13_, elec_points=[])) != s16_, s16_
+t16_ = Ns_(rooms=rm13_, outline=pl13_.outline, texts=[Ns_(text="受水槽", x=-43000, y=33000)], other_texts=[])
+assert sa12_._store_spots(t16_, dataclasses.replace(c13_, elec_points=[])) == s16_
+assert sa12_._store_spots(pl13_, dataclasses.replace(c13_, elec_points=[[x_, 33000, "キュービクル"] for x_ in range(-45000, -15000, 5000)])) == sa12_._store_spots(pl13_, dataclasses.replace(c13_, elec_points=[]))
+#   近畿の大きい店の空調（富田林・天理嘉幡・御所・橿原豊田）。ほかの地域と、所在地を入れない店は変えない
+assert os_.is_kinki(dataclasses.replace(warm_, prefecture="奈良県")) and not os_.is_kinki(dataclasses.replace(warm_, prefecture="宮崎県")) and not os_.is_kinki(warm_)
+assert [os_.ac_kw(n_, 35, warm=True, kinki=True) for n_ in ("事務室", "惣菜作業室")] == [14.0, 12.5] and [os_.ac_kw(n_, 35, warm=True) for n_ in ("事務室", "惣菜作業室")] == [7.1, 14.0]
+assert os_.ac_kw("テナント事務室", 8, warm=True, kinki=True) == os_.ac_kw("テナント事務室", 8, warm=True)
+#   側溝の下をくぐる管の離れと、屋外の受水槽の水抜き
+from setsubi_draw import outdoor as od16_
+assert abs(od16_._crossing_gap([(0, 0), (0, -20000)], {"line": [(-5000, -10000), (5000, -10000)], "bottom": 1.45}, 1.6, 0.01, 150) - 0.1) < 1e-6
+assert od16_._crossing_gap([(0, 0), (0, -5000)], {"line": [(-5000, -10000), (5000, -10000)], "bottom": 1.45}, 1.6, 0.01, 150) is None
+for d_, want_ in ((1.6, True), (3.5, False)):
+    pl16_ = Ns_(outline=box(0, 0, 40000, 30000), texts=[], other_texts=[], site={"sewer": (20000, -20000)}, single_relay=True, sewer_crossings=[{"name": "側溝", "line": [[0, -10000], [40000, -10000]], "bottom": 1.45}])
+    R16_ = Ns_(routes={}, warnings=[], sources={})
+    od16_.drain(R16_, pl16_, [((0, 15000), 10), ((20000, 0), 10)], sewer_depth=d_, perim_min=150, extra=[((-5000, 28000), 2.0, od16_.TANK_DRAIN)])
+    assert any("余裕は約" in w_ for w_ in R16_.warnings) is want_, (d_, R16_.warnings)
+    assert any("受水槽の水抜き" in v_ and "トラップ付き桝" in v_ for vs_ in R16_.sources.values() for v_ in vs_)
+    if want_:
+        assert any("側溝の下をくぐり" in w_ for w_ in R16_.warnings)
 #   給気口の並びの下に屋外機があっても、別の壁へ移さずに知らせる（答えも地上の屋外機の上に並ぶ）
 ds13_ = [Ns_(room=r_, exhaust_m3h=0, vent_req_m3h=0, warnings=[], exhaust_basis="", vent_units=[]) for r_ in rm13_]
 ds13_[1].vent_units = [v_ for v_ in op13_.vent_units]

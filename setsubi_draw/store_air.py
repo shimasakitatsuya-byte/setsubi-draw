@@ -226,6 +226,8 @@ WARM_INLETS = (27.0, 31.0, 35.0, 39.0, 43.0)
 WARM_INLET_GAP = 8.0
 STORE_INLET_PITCH = 2700.0
 STORE_INLET_START = 1100.0
+STORE_INLET_SIDE = 1500.0        # キュービクル・受水槽から離す距離 [mm]
+OUT_UNIT_HALF = 2500.0           # キュービクル・受水槽の大きさの半分の見込み [mm]
 
 
 def _walls(plan):
@@ -382,12 +384,19 @@ def _store_spots(plan, cond, avoid=()):
     a, b = ln.coords[0], ln.coords[-1]
     if Point(a).distance(S) < Point(b).distance(S):        # 売場から遠い端から並べる
         a, b = b, a
-    gen = [Point(p[0], p[1]) for p in getattr(cond, "elec_points", None) or [] if "発電機" in (p[2] if len(p) > 2 else "")]
+    el = [(Point(p[0], p[1]), p[2] if len(p) > 2 else "") for p in getattr(cond, "elec_points", None) or []]
+    gen = [p for p, n in el if "発電機" in n]
+    # 壁に余裕があれば、キュービクル・受水槽の前も避ける（橿原豊田: 北の壁の、機器のない所に4か所）。余裕がなければ今までどおり。
+    #   冷凍機の置場の前は避けない（桂川土居の設備図は置場の前に並ぶ）
+    big = [p.buffer(OUT_UNIT_HALF) for p, n in el if "キュービクル" in n]
+    big += [Point(t.x, t.y).buffer(OUT_UNIT_HALF) for t in list(getattr(plan, "texts", [])) + list(getattr(plan, "other_texts", []))
+            if "受水槽" in t.text and not plan.outline.contains(Point(t.x, t.y))]
+    open_ = lambda r: all(g.distance(Point(p)) >= STORE_INLET_SIDE for g in big for p in r)
     at = lambda s: (a[0] + (b[0] - a[0]) * s / ln.length, a[1] + (b[1] - a[1]) * s / ln.length)
     rows = [[at(s + i * STORE_INLET_PITCH) for i in range(modes.STORE_INLET_N)] for s in range(int(STORE_INLET_START), int(ln.length - need + STORE_INLET_START) + 1, 500)]
     clear = lambda r: all(g.distance(Point(p)) >= rules.AIR_INTAKE_CLEAR for g in gen for p in r)
     away = lambda r: clear(r) and all(math.dist(p, a) >= rules.AIR_INTAKE_CLEAR for a in avoid for p in r)
-    return next((r for r in rows if away(r)), next((r for r in rows if clear(r)), rows[0]))
+    return next((r for r in rows if away(r) and open_(r)), next((r for r in rows if away(r)), next((r for r in rows if clear(r)), rows[0])))
 
 
 def store_inlet_list(plan, designs, cond):

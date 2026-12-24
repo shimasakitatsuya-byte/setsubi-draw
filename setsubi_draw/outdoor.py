@@ -209,6 +209,9 @@ def _pipe_at(R, xy):
                 if min(math.dist(p, xy), math.dist(q, xy)) < 1 for m in [re.search(r"(\d+)A", lab)] if m), default=0)
 
 
+TANK_DRAIN = "受水槽の水抜き・オーバーフロー"
+
+
 def drain(R, plan, outlets, grease=None, label="汚水・雑排水", sewer_depth=None, frost_depth=0.0, septic=False, slope=0.0,
           existing=False, trunk=False, extra=None, perim_min=None, start_depth=0.0, start_note="", pit_gap=0.0, holes=None, deep=None):
     """平屋の屋外排水。deep = ほかより深い出口 [((x, y), 管底 m)]。outlets / grease = [((x, y) 外壁の出口, 負荷DFU)]。
@@ -227,6 +230,11 @@ def drain(R, plan, outlets, grease=None, label="汚水・雑排水", sewer_depth
         q = rg.pt(rg.proj(xy))
         pos.append((rg.proj(xy), w))
         R.routes.setdefault("D", []).append(Route("D", tuple(xy), [], [(tuple(xy), q, f"D {nm}排水管 合流")]))
+        if nm == TANK_DRAIN:
+            R.sources.setdefault((round(xy[0]), round(xy[1])), []).append(f"トラップ付き桝（{nm}・間接排水）")
+            notes.append(f"屋外の{nm}は、排水口空間をとった間接排水で受け、そばのトラップ付き桝から外周の汚水管へつなぎました（橿原豊田の設備図の桝1と同じ形。1店だけの根拠）。"
+                         "雨水へ流してよいかと、桝の位置を確認してください。")
+            continue
         R.sources.setdefault((round(xy[0]), round(xy[1])), []).append(f"{nm}からの排水（合流 {w:.0f} DFU）")
         notes.append(f"同じ敷地の {nm} の排水（{w:.0f} DFU）を外周の排水管に合流させ、管径に含めました（建物条件 site_buildings）。")
     for xy, w in list(outlets) + list(grease or []):     # 外壁の出口 → 外周の桝
@@ -520,6 +528,18 @@ def drain(R, plan, outlets, grease=None, label="汚水・雑排水", sewer_depth
     if pumps and not drawn:
         msg += (f" それより遠い {sum(1 for _ in far)} 系統は屋外の汚水ポンプ槽 {len(pumps)} 箇所に集め、"
                 f"圧送管 {pump_a}A で最終桝へ送ります（汚水・汚物用水中ポンプ、2台交互運転。容量は流入量から選定）。")
+    if known and not septic and not relay and not drawn and not pumps and site.get("sewer") and getattr(plan, "single_relay", False):
+        run_m = max(mlen, mdeep)
+        spare_m = depth - start - S * run_m - conn_drop
+        for c in getattr(plan, "sewer_crossings", None) or []:
+            gap = _crossing_gap([rg.pt(sD)] + [q for _, q in way(rg.pt(sD))], c, start + S * run_m, S, max(perim_min or 0, rules.PERIM_MIN_STORE))
+            if gap is not None and gap < rules.SEWER_CROSS_GAP:
+                notes.append(f"最終桝から公共桝までの管は{c.get('name', '側溝')}の下をくぐりますが、管の上端と底との離れは約{gap:.2f}m で、目安の{rules.SEWER_CROSS_GAP:g}m より小さいです。"
+                             f"公共桝までの余裕 約{max(spare_m, 0):.2f}m の範囲で手前の桝を深くするか、中継ポンプ槽にするかを決めてください（要確認。橿原豊田の設備図は中継ポンプ槽）。")
+        if spare_m < rules.SEWER_MARGIN:
+            notes.append(f"公共桝へ自然流下で届きますが、余裕は約{max(spare_m, 0):.2f}m しかありません（最終桝から公共桝まで約{conn:.0f}m）。過去の店は、同じくらいの条件でも分かれました: "
+                         "橿原豊田は中継ポンプ槽と圧送100A、桜井粟殿は自然流下。公共桝の管底の実測と、途中で交わる側溝・雨水管の深さを確かめて決めてください（要確認）。"
+                         "ポンプにするときは、建物条件 site_points.sewer_relay に槽の位置を入れると描き直せます。")
     R.warnings.append(msg)
     R.warnings += notes
     R.pumps = getattr(R, "pumps", []) + pumps
@@ -529,6 +549,15 @@ def _rest(p, path):
     """折れ線 path の上の点 p から終点までの延長 [m]。"""
     ln = LineString(path)
     return (ln.length - ln.project(Point(p))) / 1000
+
+
+def _crossing_gap(path, crossing, depth0, S, size):
+    """最終桝（管底 depth0 [m]）から放流先までの管 path が crossing の下をくぐる所の、管の上端と底との離れ [m]（底より上なら負）。横切らなければ None。"""
+    ln = LineString(path)
+    x = ln.intersection(LineString(crossing["line"]))
+    if x.is_empty:
+        return None
+    return depth0 + S * ln.project(x.centroid) / 1000 - size / 1000 - crossing["bottom"]
 
 
 def _connection_drops(plan, path, depth0, S, perim_min, known):
