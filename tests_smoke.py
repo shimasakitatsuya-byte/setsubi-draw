@@ -595,4 +595,18 @@ try:
     raise SystemExit("grid_lines の検査が効いていない")
 except ValueError:
     pass
+# 汚水: 公共桝が浅く自然流下でまったく届かない店（施主標準なし）でも計算が終わり、遠い出口をポンプ槽にまとめる（御所 開発図11）
+from types import SimpleNamespace as NS_
+from shapely.geometry import box as box_
+pl13_ = NS_(outline=box_(0, 0, 60000, 40000), texts=[], site={"sewer": (30000, -80000), "sewer_depth": 1.15}, rooms=[])
+R13_ = NS_(routes={}, sources={}, warnings=[])
+import signal
+if hasattr(signal, "SIGALRM"):
+    signal.signal(signal.SIGALRM, lambda *_: (_ for _ in ()).throw(AssertionError("遠い出口をまとめる繰り返しが終わらない")))
+    signal.alarm(20)
+od_.drain(R13_, pl13_, [((60000, y_), 20) for y_ in (5000, 15000, 25000, 35000)] + [((5000, 0), 20)])
+if hasattr(signal, "SIGALRM"):
+    signal.alarm(0)
+pu13_ = sum(n.startswith("PU 汚水ポンプ槽") for v in R13_.sources.values() for n in v)
+assert 1 <= pu13_ <= 3, pu13_
 print("OK")
