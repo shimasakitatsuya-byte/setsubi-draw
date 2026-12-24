@@ -97,12 +97,18 @@ def _cluster(pts, dmax):
     return groups
 
 
-def _l(a, b):
-    """床下の管は通り芯に沿わせる（直角に折る）。"""
+def _l(a, b, inside=None):
+    """床下の管は通り芯に沿わせる（直角に折る）。建物の外形 inside があれば、外へ出ない折り方を選ぶ（都農: L字の建物で、管がトラックヤードの下へ出た）。"""
     if abs(a[0] - b[0]) < 1 or abs(a[1] - b[1]) < 1:
         return [(a, b)]
-    m = (b[0], a[1])
+    ms = [(b[0], a[1]), (a[0], b[1])]
+    m = min(ms, key=lambda m: round(_outside([a, m, b], inside))) if inside is not None else ms[0]
     return [(a, m), (m, b)]
+
+
+def _outside(pts, inside):
+    """折れ線のうち、建物の外形の外に出る長さ [mm]。"""
+    return LineString(pts).difference(inside).length
 
 
 # 横主管の出口を外壁に取るときの探し方
@@ -111,6 +117,7 @@ EXIT_REACH = 4000        # 排水点の並びの端から、出口をずらし�
 EXIT_BACK_MIN = 3000     # 売場から外壁までに通る倉庫・通路・作業室の長さの下限 [mm]。これより短い外壁は売場に面した外壁とみて使わない
 EXIT_RUN_W = 1.5         # 床下の長さの重み。屋外の管は桝で掃除できるが、床下の管は掘り返せないので、床下を短くする方を重く見る
 EXIT_ROOM_W = 2.0        # 作業室・冷蔵庫・便所などの床下を横切る長さの重み（倉庫と通路の床下は数えない）
+OUT_W = 100.0            # 床下の管が建物の外形の外（トラックヤードなど）へ出る長さの重み。ほかに道がないとき以外は選ばない
 BACK_USES = ("workroom", "storage", "corridor", "cold", "kitchen")
 CROSS_USES = ("workroom", "cold", "kitchen", "machine", "elec", "rest", "office", "toilet")
 
@@ -172,7 +179,7 @@ def route(R, plan, pts, sleeves=None, riser_fl=None, main_min=None, proposed=Fal
     """排水点を近いものどうし床下横主管にまとめ、最寄りの外壁から屋外へ出す。戻り値 [(外壁の出口, 負荷)]。
     sleeves（構造図の基礎梁貫通孔）があれば、外壁の出口はその孔に限る（ドリームホープ館: 冷ケースの横主管は
     1通り・B通りの孔から屋外の桝へ。孔の外の桝はトラップ付き）。"""
-    ext = plan.outline.exterior
+    ext, inside = plan.outline.exterior, plan.outline.buffer(300)
     outs = []
     vp = main_min or rules.CASE_DRAIN_MIN      # main_min: 主管の最小（TRIAL 100A。立上りは施主標準の印があるので重ねて描かない）
     slv = [tuple(p) for p in (sleeves or [])]
@@ -194,7 +201,7 @@ def route(R, plan, pts, sleeves=None, riser_fl=None, main_min=None, proposed=Fal
             for p in g:
                 for qq in (ext.interpolate(ext.project(Point(p))), ext.interpolate(ss)):
                     w_ = (qq.x, qq.y)
-                    c = abs(p[0] - w_[0]) + abs(p[1] - w_[1]) + ring_d(w_)
+                    c = abs(p[0] - w_[0]) + abs(p[1] - w_[1]) + ring_d(w_) + OUT_W * sum(_outside(s, inside) for s in _l(p, w_, inside))
                     if best is None or c < best[0]:
                         best = (c, p, w_)
             far, wall = best[1], best[2]
@@ -213,11 +220,11 @@ def route(R, plan, pts, sleeves=None, riser_fl=None, main_min=None, proposed=Fal
         while rest:
             p, c = min(((p, c) for p in rest for c in done), key=lambda pc: math.dist(*pc))
             sz, sl = sizing.drain_size(rules.CASE_DRAIN_DFU, vp if len(g) > 1 else rules.CASE_DRAIN_MIN)
-            segs += [(a, b, f"D 冷ケース {sz}A {sl} 床下") for a, b in _l(p, c)]
+            segs += [(a, b, f"D 冷ケース {sz}A {sl} 床下") for a, b in _l(p, c, inside)]
             done.append(p); rest.remove(p)
         tot = rules.CASE_DRAIN_DFU * len(g)
         sz, sl = sizing.drain_size(tot, vp)
-        segs += [(a, b, f"D 冷ケース {sz}A {sl} 床下") for a, b in ([(a, b) for a, b in ((far, bend), (bend, wall)) if math.dist(a, b) > 1] if bend else _l(far, wall))]
+        segs += [(a, b, f"D 冷ケース {sz}A {sl} 床下") for a, b in ([(a, b) for a, b in ((far, bend), (bend, wall)) if math.dist(a, b) > 1] if bend else _l(far, wall, inside))]
         R.routes.setdefault("D", []).append(Route("D", wall, [], segs))
         lab = f"冷ケース排水立上り VP65A FL+{riser_fl}（ピット内）" if riser_fl else "冷ケース排水（ピット内）"
         for p in g if not main_min else []:

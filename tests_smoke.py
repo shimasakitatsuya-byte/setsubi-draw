@@ -786,6 +786,12 @@ assert sorted(round(w_[0]) for w_, _ in o19_) == [70000, 70000] and all(30000 <=
 assert all(sc14_._case_run(rt_) < 50000 for rt_ in c19_.routes["D"]) and any("作業室・倉庫側の外壁" in w_ for w_ in c19_.warnings)
 pl19_.rooms = pl19_.rooms[:1]                     # 裏の室が読めない店は、これまでの決め方のまま
 assert len(cd15_.route(Ns_(routes={}, warnings=[], sources={}), pl19_, [(30000, 27000)], main_min=100)) == 1
+#   L字の建物では、床下の管を建物の外形の外（トラックヤード）へ出さない（都農）
+L19_ = box(0, 0, 60000, 40000).difference(box(0, 20000, 40000, 40000))
+p19_ = Ns_(outline=L19_, site={"sewer": (30000, 60000)}, rooms=[])
+c19_ = Ns_(routes={}, warnings=[], sources={})
+cd15_.route(c19_, p19_, [(10000, 15000), (16000, 10000), (43000, 17000), (50000, 25000)], main_min=100)
+assert all(cd15_._outside(s_[:2], L19_.buffer(300)) < 1 for rt_ in c19_.routes["D"] for s_ in rt_.segments), c19_.routes["D"]
 #   温暖地の青果と生ごみ庫の空調は面積で分ける。寒冷地は変えない
 assert [os_.ac_kw("青果作業室", a_, warm=True) for a_ in (44, 51.8, 56, 96)] == [10.0, 12.5, 12.5, 20.0]
 assert [os_.ac_kw("生ごみ庫", a_, warm=True) for a_ in (11, 12.2, 16, 18)] == [2.8, 2.8, 4.0, 5.6] and os_.ac_kw("生ごみ庫", 12.2) == 5.6
