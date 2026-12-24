@@ -874,6 +874,13 @@ for len20_, md20_, want20_ in (((69, 47), "practice", 0.005), ((55, 41), "practi
     got20_ = getattr(r20_, "case_gentle", {})
     assert set(got20_.values()) == ({want20_} if want20_ else set()) and len(sc_.case_under_beam(r20_, c20b_)) == (0 if want20_ else 2), (len20_, md20_, got20_)
     assert all((f"1/{1 / want20_:.0f}" if want20_ else "1/100") in s_[2] for rt_ in r20_.routes["D"] for s_ in rt_.segments)
+#   梁下通しで外へ出す系統は緩めない（御所）。範囲で指定した店は、範囲の外の系統だけを緩める（日向日知屋）
+for beam20_, want20_ in (([(0, 0), (1, 0)], set()), ([(0, 0)], {(1, 0)}), ([], {(0, 0), (1, 0)})):
+    c20b_ = Ns_(owner_standard="trial", drawing_mode="practice", drain_start_depth=0.5, slab_t=0.15, beam_sleeves=None, drain_under_beam=0.45)
+    r20_ = Ns_(warnings=[], sources={}, under_beam={"need": [(0.66, 100, a_) for a_ in beam20_]},
+               routes={"D": [Rt14_("D", (i_, 0), [], [((i_, 0), (i_, 48000), "D 冷ケース 100A 1/100 床下")]) for i_ in range(2)]})
+    engine._case_gentle(r20_, c20b_)
+    assert set(getattr(r20_, "case_gentle", {})) == want20_ and {rt_.source for rt_ in r20_.routes["D"] if "1/100" not in rt_.segments[0][2]} == want20_, (beam20_, want20_)
 #   便所の排水は男・女・便房ごとに出し、掃除流しは隣の便所にまとめる
 rm20_ = [rm15_(0, "客用トイレ(男)", "toilet", 0, 0, 3000, 3000), rm15_(1, "客用トイレ(女)", "toilet", 3000, 0, 6000, 3000), rm15_(2, "掃除用具庫", "storage", 6000, 0, 7000, 1000)]
 g20b_ = engine._by_room(Ns_(rooms=rm20_), [Ns_(x=1000, y=1000, room_id=0), Ns_(x=4500, y=1000, room_id=1), Ns_(x=6500, y=500, room_id=2)], 8000)

@@ -1558,11 +1558,13 @@ def _under_beam(R, cond, outs):
 
 def _case_gentle(R, cond):
     """落としどころ版の TRIAL の店: 冷ケースの横主管が 1/100 では床下の高さに収まらず、owner_std.CASE_GENTLE の勾配なら全部の系統が収まるとき、
-    その勾配にして孔（起点の深さ）のまま外へ出す。1系統でも収まらなければ何もしない（梁の下を通す）。"""
+    その勾配にして孔（起点の深さ）のまま外へ出す。1系統でも収まらなければ何もしない（梁の下を通す）。
+    梁下通し（_under_beam）で外へ出す系統は、起点を浅く保つ理由がないので 1/100 のままにする（御所の答えの桝は管底 GL-0.70〜-1.25m）。"""
     from . import selfcheck
     if not owner_std.is_trial(cond) or getattr(cond, "drawing_mode", "") != modes.PRACTICE:
         return
-    long_ = selfcheck.case_deep(R, cond)
+    beam = [a for *_, a in (getattr(R, "under_beam", None) or {}).get("need", [])]
+    long_ = [q for q in selfcheck.case_deep(R, cond) if all(math.dist(q[0], a) >= 1 for a in beam)]
     s = next((s for s in owner_std.CASE_GENTLE if long_ and all(m * s <= selfcheck.case_rise(cond) + 0.005 for _, m, _ in long_)), None)
     if not s:
         return
