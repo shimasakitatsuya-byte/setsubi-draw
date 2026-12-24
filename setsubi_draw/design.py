@@ -49,6 +49,8 @@ class Options:
     store_transfer: bool = True       # 倉庫（100m2以上）の換気扇・送風機を置く（TRIAL標準。おいらせの答えにはない）
     law: bool = False                 # 法令順守版（建物条件 drawing_mode。modes.py）
     warm: bool = False                # TRIAL の温暖地の大きい店（owner_std.is_warm_large）
+    cold_early: bool = False          # TRIAL の寒冷地の大きい店で、意匠図が2019年まで（owner_std.is_cold_early）
+    cold_large: bool = False          # TRIAL の寒冷地の大きい店
     small: bool = False               # TRIAL の小型店（延べ 3,000m2 未満。owner_std.is_small）
     store_rules: bool = True          # 物販店舗（TRIAL等）の売場の実績値を使う（売場に換気扇なし・25kWツイン）
 
@@ -69,7 +71,7 @@ class Options:
                    aux_points=list(getattr(c, "aux_points", None) or []),
                    sp_points=[tuple(p[:2]) for p in getattr(c, "sp_points", None) or []] if getattr(c, "sp_points_fixed", False) else [],
                    law=getattr(c, "drawing_mode", "") == "law",
-                   warm=owner_std.is_warm_large(c),
+                   warm=owner_std.is_warm_large(c), cold_early=owner_std.is_cold_early(c), cold_large=owner_std.is_cold_large(c),
                    small=owner_std.is_trial(c) and owner_std.is_small(c.total_area),
                    store_transfer=c.store_transfer if getattr(c, "store_transfer", None) is not None else
                    not ((getattr(c, "cold_region", False) or (owner_std.is_trial(c) and owner_std.is_small(c.total_area))) and any(v.get("wall") for v in getattr(c, "vent_units", None) or [])),
@@ -420,7 +422,7 @@ def design_rooms(plan: Plan, opt: Options):
         if opt.owner == owner_std.TRIAL and not getattr(room, "vent_table", None):
             nm_ = room.name or ""
             hit = next((v for v in owner_std.VENT if v[0] in nm_), None)
-            ach = owner_std.ach_m3h(nm_, A, room.ceiling_h, opt.small, opt.warm)
+            ach = owner_std.ach_m3h(nm_, A, room.ceiling_h, opt.small, opt.warm or opt.cold_early)
             if hit and "喫煙" in hit[0] and opt.warm:
                 hit = (hit[0], owner_std.SMOKING_WARM, hit[2], "FE 消音型の排気ファン（温暖地の大きい店）")
             rate = owner_std.rate_m3h(nm_, A) if u in rules.HABITABLE else None
@@ -439,10 +441,10 @@ def design_rooms(plan: Plan, opt: Options):
                                    f"1人30m3 なら同時に {rate[0] // 30} 人まで。これより多く使う室は増やす）")
                 sa = rate[0]
             elif ach:
-                low = owner_std.BARRIER_FREE_MIN_WARM if opt.warm and any(k in nm_ for k in ("便房", "福祉")) else 0
+                low = owner_std.BARRIER_FREE_MIN_WARM if (opt.warm or opt.cold_early) and any(k in nm_ for k in ("便房", "福祉")) else 0
                 d.exhaust_m3h = max(ach[0], low, d.exhaust_m3h if u in rules.HABITABLE else 0)
                 d.exhaust_basis = (f"TRIAL標準: 天井換気扇 {ach[1]}回/h × {A:.1f}m2 × {room.ceiling_h or owner_std.VENT_CH}m = {ach[0]} m3/h"
-                                   "（" + ("小型店の今宿" if opt.small and "客用" in nm_ else "名古屋秋葉・天理嘉幡" if opt.warm and "客用" in nm_ else "名古屋秋葉・上熊本・おいらせ・花巻") + "の機器表から逆算した回数）")
+                                   "（" + ("小型店の今宿" if opt.small and "客用" in nm_ else "滝沢・名古屋秋葉・天理嘉幡" if opt.cold_early and "客用" in nm_ else "名古屋秋葉・天理嘉幡" if opt.warm and "客用" in nm_ else "名古屋秋葉・上熊本・おいらせ・花巻") + "の機器表から逆算した回数）")
                 if low > ach[0]:
                     d.exhaust_basis += f" → 便房の下限 {low} m3/h（天理嘉幡・関片倉の機器表）"
             elif u == "workroom" and not any(k in nm_ for k in ("惣菜", "検収")) and not (nm_ and "寿司" in nm_ and opt.sushi_hood_m3h) \
@@ -549,10 +551,17 @@ def design_rooms(plan: Plan, opt: Options):
         vu = [dict(v, m3h=store_air.unit_m3h(v) or ((owner_std.SHOP_EA_SMALL_M3H if opt.small else owner_std.SHOP_EA_MAX_M3H) if u == "shop" and v.get("assumed") else 0.0))
               for v in (store_air.split_hoods([v for v in opt.vent_units if v["room"] == room.name], getattr(getattr(plan, "outline", None), "exterior", None))
                         if opt.owner == owner_std.TRIAL else [v for v in opt.vent_units if v["room"] == room.name])]
+        # 意匠図に型番の印だけがあり風量の記載がない換気扇（m3h なし）は、TRIAL標準の風量にする（フードの分は別に数える）
+        blank = [v for v in vu if not v["m3h"] and not v.get("hood")] if opt.owner == owner_std.TRIAL and u != "shop" else []
+        if blank and d.exhaust_m3h:
+            std = math.ceil(owner_std.VENT_ACH_WORK * A * h / 10) * 10 if u == "workroom" and any(v.get("hood") for v in vu) else d.exhaust_m3h
+            left = std - sum(v["m3h"] for v in vu if not v.get("hood"))
+            for v in blank:
+                v.update(m3h=math.ceil(max(left, 0) / len(blank) / 10) * 10, std_air=True)
         if vu and opt.ventilation:
             q = sum(v["m3h"] for v in vu)
             d.exhaust_m3h = q
-            d.exhaust_basis = ("設計側で足した換気扇（仮定）: " if all(v.get("assumed") or v.get("unmarked") for v in vu) else "平面図に記載の機種: ") + "・".join(f"{v['label']} {v['m3h']:.0f} m3/h" for v in vu)
+            d.exhaust_basis = ("設計側で足した換気扇（仮定）: " if all(v.get("assumed") or v.get("unmarked") for v in vu) else "平面図に記載の機種: ") + "・".join(f"{v['label']} {v['m3h']:.0f} m3/h" + ("（風量は図に記載なし。TRIAL標準の値）" if v.get("std_air") else "") for v in vu)
             d.vent_units = vu
             if opt.owner == owner_std.TRIAL and u == "workroom" and any(v.get("hood") for v in vu) \
                     and all(v.get("hood") for v in vu if not v.get("wall")):       # 図に天井扇の記載がある室（名古屋秋葉）には足さない
@@ -636,7 +645,7 @@ def design_rooms(plan: Plan, opt: Options):
             unit = next(c for c in rules.INDOOR_UNIT_KW if c >= kw / n - 1e-6) if kw / n <= rules.INDOOR_UNIT_KW[-1] else rules.INDOOR_UNIT_KW[-1]
             if is_store:
                 unit = rules.SHOP_PAC_KW
-            t_kw = owner_std.ac_kw(room.name, A, opt.small, opt.warm) if opt.owner == owner_std.TRIAL and not is_store else None
+            t_kw = owner_std.ac_kw(room.name, A, opt.small, opt.warm, opt.cold_large) if opt.owner == owner_std.TRIAL and not is_store else None
             if t_kw:
                 n, unit = 1, t_kw
                 d.warnings.append(f"空調の能力 {t_kw:g}kW は、TRIALの過去の機器表の能力÷面積から決めた目安です（負荷計算ではありません）。"

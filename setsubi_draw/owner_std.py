@@ -28,6 +28,32 @@ def is_warm_large(cond) -> bool:
     return is_trial(cond) and not getattr(cond, "cold_region", False) and not is_small(getattr(cond, "total_area", 0))
 
 
+# 寒冷地の大きい店の売場の換気と空調は、意匠図の時期で2つに分かれる（4店からの推定。地域や周波数の決まりではない）
+#   2019年までの意匠図: 滝沢（岩手・50Hz、意匠図 2019-09-30 まで・機械図 2020-01-29）は、温暖地の大きい店と同じ式で合う
+#     排気扇 2,720×6（売場m2×4÷6、意匠図の印6台のまま）、給気口5か所は排気扇と同じ端の壁、客用トイレ 430（10回/h）、売場の空調17組（0.105kW/m2）
+#   2020年からの意匠図: 苫小牧錦岡（2020-05-13）・花巻（2020-07）・おいらせ（2021-04）は排気扇2台、客用トイレ 15.7回/h
+#   間の時期（2019-10〜2020-04）の店は答えがない。建物条件 design_date がなければ、店の数の多い2020年からの値を使い、日付を確かめるよう知らせる
+COLD_EARLY_UNTIL = "2020-01-01"
+
+
+def is_cold_large(cond) -> bool:
+    return is_trial(cond) and bool(getattr(cond, "cold_region", False)) and not is_small(getattr(cond, "total_area", 0))
+
+
+def is_cold_early(cond) -> bool:
+    """TRIAL の寒冷地の大きい店のうち、意匠図が2019年までの店（滝沢）か。売場の換気・客用トイレ・売場の空調の組数に、温暖地の大きい店の式を使う。"""
+    d = str(getattr(cond, "design_date", "") or "")
+    return is_cold_large(cond) and bool(d) and d < COLD_EARLY_UNTIL
+
+
+# 寒冷地の大きい店の青果作業室の空調 [kW]（花巻・おいらせ・苫小牧錦岡・滝沢の4店とも 12.5。面積の係数だけだと 52.9m2 の滝沢が 10 になる）
+AC_SEIKA_COLD = 12.5
+# 屋外の排水管の凍結深度 [m]: 建物条件が給水の深さ（frost_depth）だけのとき、排水まで同じ深さにすると起点が深くなりすぎる。
+#   図の注記は 滝沢 0.5（機械-04）と 0.3（機械-03）、郡山八山田 0.3、おいらせ 0.3。深い方の 0.5 を使う。
+#   汚水の起点の答えも 滝沢 GL-0.59m、苫小牧錦岡 GL-0.45m と浅い
+COLD_DRAIN_DEPTH = 0.5
+
+
 def work_ceiling_ea(warm: bool) -> int:
     """作業室の天井内の有圧換気扇1台の風量 [m3/h]。"""
     return WORK_CEILING_EA_WARM if warm else WORK_CEILING_EA
@@ -213,13 +239,13 @@ DEHUMID_SMALL = "除湿機 2.2L/h×6台（天井内）"
 AC_SIZES = (2.8, 3.6, 4.0, 5.0, 5.6, 7.1, 10.0, 12.5, 14.0, 20.0, 25.0)     # 国内の店舗用エアコンの冷房能力（P280 は 25.0、P160 は 14.0）
 
 
-def standard_ac(units, area_of, small: bool = False, warm: bool = False):
+def standard_ac(units, area_of, small: bool = False, warm: bool = False, cold: bool = False):
     """意匠図の型番から読んだ能力（ac_units の design_model）を、過去の機器表の値に直す。戻り値 (直した一覧, [(室名, 型番のkW, 直したkW)])。
     苫小牧錦岡 A-10 は精肉・鮮魚・青果・事務・休憩とも 14kW の型番だったが、設備図の機器表は 7.1〜12.5kW で、過去の店の「能力÷面積」と合った。
     売場は型番のとおり（25kW・14kW）で、直さない。"""
     out, diff = [], []
     for a in units:
-        kw = ac_kw(a["room"], area_of.get(a["room"], 0), small, warm) if a.get("design_model") and area_of.get(a["room"]) else None
+        kw = ac_kw(a["room"], area_of.get(a["room"], 0), small, warm, cold) if a.get("design_model") and area_of.get(a["room"]) else None
         if kw and kw != a["kw"]:
             diff.append((a["room"], a["kw"], kw))
             a = dict(a, kw=kw, label=f"{kw:g}kW 級（意匠図の型番 {a['label']}）")
@@ -260,12 +286,14 @@ def shop_ac_count(units, shops, cut: bool, warm: bool):
     return [a for a in units if not any(a is d for d in drop)], s + f"設備図に合わせて {want} 組にし、売場に面していない壁の屋外機から外しました。負荷計算は空調の設計者に確かめてください。"
 
 
-def ac_kw(name: str, area_m2: float, small: bool = False, warm: bool = False):
+def ac_kw(name: str, area_m2: float, small: bool = False, warm: bool = False, cold: bool = False):
     """TRIAL の室の空調能力の目安 [kW]。能力の並びのうち、面積から出した値に最も近いもの。表にない室は None。"""
     n = name or ""
     for k, kw in (AC_KW_FIX_SMALL if small else ()) + AC_KW_FIX:
         if k in n:
             return kw
+    if cold and not small and "青果作業" in n:
+        return AC_SEIKA_COLD
     warm = warm and not small
     lo = AC_OFFICE_WARM if warm and "事務" in n and "テナント" not in n else next((v for k, v in AC_MIN if k in n), 0)
     for k, w in (AC_KW_M2_SMALL if small else AC_KW_M2_WARM if warm else ()) + AC_KW_M2:
