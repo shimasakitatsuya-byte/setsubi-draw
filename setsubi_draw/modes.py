@@ -68,6 +68,12 @@ def warm_shop_air(area_m2):
     import math
     if not WARM_AREA_MIN <= area_m2 <= WARM_AREA_MAX:
         return None
+    return shop_fan_m3h(area_m2)
+
+
+def shop_fan_m3h(area_m2):
+    """1人毎時20m3 の量を6台で割った、売場の有圧換気扇1台の風量 [m3/h]。"""
+    import math
     return math.ceil(SHOP_OA_PER_PERSON * area_m2 / SHOP_PEOPLE_M2 / WARM_FANS / 10) * 10
 
 
