@@ -43,7 +43,10 @@ SHOP_FANS = 2
 SHOP_FAN_MAX = 3700.0         # 苫小牧錦岡 機械-12 FE-1 3,700×2
 # 落としどころ版の流水検知装置1個の警戒区域の上限 [m2]。苫小牧錦岡は店舗(1)＋倉庫・通路の約4,000m2 を1個で受ける（機械-07 系統図）
 #   3,000m2 は消防法施行規則14条にはなく、各消防本部の審査基準なので、所轄の了解が要る
+#   ただし、ほかの7店（下関長府 4,013m2・関片倉・桂川土居・天理嘉幡・日向日知屋・富田林 2個、須恵旅石 6,340m2 3個）は「面積÷3,000」の切上げの数なので、
+#   3,000m2 で分けるとその数より多くなる店だけ、上限を少しずつゆるめる（sp_zone_limits）。富田林は 1,709＋1,437＝3,146m2 を1個で受ける
 SP_ZONE_MAX = 4100
+SP_ZONE_STEP = 100
 # 落としどころ版の水源の同時開放個数: 有効散水半径 2.8m のヘッドでも、機器表は 2.6m と同じ12個・19.2m3・1,080L/分（宮田・おいらせ・富田林）。
 #   施行規則13条の6 の2.8m の値は11個なので、12個は法より多い側
 SP_HEADS_MIN = 12
@@ -52,17 +55,32 @@ SP_HEADS_MIN = 12
 # 温暖地の大きい店の売場の換気（落としどころ版）。富田林・天理嘉幡の2店とも、次の式で機器表と10m3/h単位まで合う
 #   排気扇1台 = 1人20m3/h の量 ÷ 6台、給気口1か所 = 売場側の排気（FE-1〜4: 排気扇＋客用トイレ・便房）÷ 5か所
 #   倉庫の給気口1か所 = 残りの排気（FE-5〜17・FEK）÷ 4か所。売場がもっと広い上熊本（5,993m2・給気口8か所）には当てない
+#   下関長府（売場2,912m2 1,950×6・2,540×5）、桂川土居（4,085m2 2,730×6・3,480×5）、日向日知屋（2,850×6・3,690×5）も同じ式。
+#   例外: 関片倉（酒の重点店）は売場の排気扇も給気口もなく、須恵旅石（4,923m2）は設計の途中まで 3,150×6・3,980×5 で、竣工はデシカント空調にして1台・1か所
 WARM_FANS = 6
-WARM_AREA_MAX = 4500.0
+WARM_AREA_MIN = 2500.0        # 答えで確かめた最小は下関長府の 2,912m2
+WARM_AREA_MAX = 5000.0        # 答えで確かめた最大は須恵旅石の 4,923m2（途中の版）
 STORE_INLET_N = 4
 
 
 def warm_shop_air(area_m2):
     """温暖地の大きい店の、売場の有圧換気扇1台の風量 [m3/h]。範囲の外は None。"""
     import math
-    if not 3000 <= area_m2 <= WARM_AREA_MAX:
+    if not WARM_AREA_MIN <= area_m2 <= WARM_AREA_MAX:
         return None
+    return shop_fan_m3h(area_m2)
+
+
+def shop_fan_m3h(area_m2):
+    """1人毎時20m3 の量を6台で割った、売場の有圧換気扇1台の風量 [m3/h]。"""
+    import math
     return math.ceil(SHOP_OA_PER_PERSON * area_m2 / SHOP_PEOPLE_M2 / WARM_FANS / 10) * 10
+
+
+def sp_zone_limits(area_m2, law_limit):
+    """落としどころ版で試す、流水検知装置1個の警戒区域の上限 [m2] の並びと、目標の個数。"""
+    import math
+    return [law_limit] + list(range(int(law_limit) + SP_ZONE_STEP, SP_ZONE_MAX + 1, SP_ZONE_STEP)), math.ceil(area_m2 / law_limit)
 
 
 def merge_shop_fans(cond_cold, small):

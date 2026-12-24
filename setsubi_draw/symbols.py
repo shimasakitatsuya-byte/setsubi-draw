@@ -121,13 +121,15 @@ def vent_cap(x, y, ang=0.0):
     return [("line", (x + px, y + py), (x - px, y - py)), ("circle", (x + c * 350, y + s * 350), 350)]
 
 
-def indoor_unit(x, y, kw):
+def indoor_unit(x, y, kw, kind=""):
     """天井カセット4方向（機械-11・12: 四角の中に角を落とした四角、能力を kW×10 の数字で）。"""
     a, b, ch = 475, 400, 110
     oct_ = [(x - b + ch, y - b), (x + b - ch, y - b), (x + b, y - b + ch), (x + b, y + b - ch),
             (x + b - ch, y + b), (x - b + ch, y + b), (x - b, y + b - ch), (x - b, y - b + ch)]
     out = _box(x, y, a, a) + [("line", p, q) for p, q in zip(oct_, oct_[1:] + oct_[:1])]
     out.append(("text", (x - b + 60, y - b + 60), f"{round(kw * 10):d}", 160, "l"))
+    if kind:            # 天井カセットでない室内機（壁掛・スポット）は形の名前を下に書く
+        out.append(("text", (x - a, y - a - 220), kind, 160, "l"))
     return out
 
 

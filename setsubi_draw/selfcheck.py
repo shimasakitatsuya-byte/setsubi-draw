@@ -61,6 +61,30 @@ def _case_run(rt):
     return max(dist.values())
 
 
+def case_under_beam(R, cond):
+    """冷ケースの床下の横主管のうち、基礎梁の孔では落差が足りず、梁の下を通すもの。[(出口, 延長 m, 管底 m)]
+    管底は、いちばん遠い点を床スラブのすぐ下から始めて 1/100 で下げた深さ（設計GLから）。"""
+    return case_deep(R, cond) if getattr(cond, "beam_sleeves", None) else []
+
+
+def case_deep(R, cond):
+    """冷ケースの床下の横主管のうち、起点の深さ（孔・標準の 0.45m）では外壁で落差が足りないもの。[(出口, 延長 m, 外壁での管底 m)]"""
+    out = []
+    hole = cond.drain_start_depth or 0.45
+    rise = case_rise(cond)
+    for rt in R.routes.get("D", []):
+        if any("冷ケース" in lab for *_, lab in rt.segments):
+            m = _case_run(rt) / 1000
+            if m / 100 > rise + 0.005:
+                out.append((rt.source, m, hole + m / 100 - rise))
+    return out
+
+
+def case_rise(cond):
+    """孔の管底から床スラブの下まで、冷ケースの横主管が使える高さ [m]。"""
+    return (cond.drain_start_depth or 0.45) + CASE_FL - cond.slab_t - CASE_PIPE
+
+
 def _low_yard_sewers(R, yards):
     """設計GLより低い荷受場の床下を通る、屋外の汚水管の深さ。[(名前, いちばん浅い管底 m, 必要な管底 m, その点から最終桝までの延長 m)]"""
     prof = getattr(R, "sewer_profile", None)
@@ -132,13 +156,19 @@ def run(R, cond):
         if mx:
             # 売場の給気口は送風機のない開口なので、出る量に合わせて入る。口の大きさは天井内の換気扇が動く時の最大で決め、ここは止まっている時で比べる
             oa, hot = oa - (mx - R.shop_oa_m3h) - getattr(R, "store_inlet_hot", 0), 0      # 倉庫の給気口の、天井内の換気扇の分も同じ
+        dn = getattr(R, "desiccant_need", 0)          # デシカント空調から入る分。風量は図面にないので、釣り合いに要る量として書く
+        oa += dn
         gap = oa - ea
         txt = f"入る {oa:,.0f} − 出る {ea:,.0f} ＝ {gap:+,.0f} m³/h"
         if mx:
             txt += f"（作業室の天井内の換気扇が動く時も、給気口は最大 {mx:,.0f} m³/h まで入る大きさ）"
+        if dn:
+            txt += f"。入る量のうち {dn:,.0f} m³/h は、デシカント空調から入ると見込んだ量（機器表で確かめる）"
         if hot:
             txt += f"。作業室の天井内の換気扇（{hot:,.0f}）が動くと {gap - hot:+,.0f} m³/h"
         add("自然法則", "給気と排気の釣り合い", txt, OK if abs(gap) <= 0.1 * max(oa, ea) and abs(gap - hot) <= 0.1 * max(oa, ea) else NG)
+        if dn:
+            C[-1] = (*C[-1][:3], ASK if C[-1][3] == OK else NG)
         shops = [d for d in designs if d.room.use == "shop"]
         need = sum(d.vent_req_m3h for d in shops)
         if need:
@@ -205,19 +235,26 @@ def run(R, cond):
         add("自然法則", "汚水管と雨水管の平面での交差", f"{len(c)} か所。重力で流す管どうしなので管底の高さで上下を決める", ASK if c else OK)
     # ---- 冷ケースの床下の横主管: 1/100 で上っていくと、遠い冷ケースでは床スラブに当たる（須恵旅石は北の売場から西の孔まで約70m）
     if getattr(cond, "beam_sleeves", None):
-        rise = (cond.drain_start_depth or 0.45) + CASE_FL - cond.slab_t - CASE_PIPE
+        rise = case_rise(cond)
+        cu = getattr(R, "case_under", None) or []
         far = sorted((round(_case_run(rt) / 1000) for rt in R.routes.get("D", []) if any("冷ケース" in l for _, _, l in rt.segments)), reverse=True)
         over = [m for m in far if m / 100 > rise + 0.005]
         if far:
             add("自然法則", "冷ケースの床下の横主管が、床スラブの下に収まるか",
                 f"孔の管底から床スラブの下まで使える高さ 約{rise:.2f}m（1階の床を設計GL+{CASE_FL}m と見て）。1/100 で入る長さは約{rise * 100:.0f}mまで。"
-                + (f"超える系統: 孔まで {'・'.join(f'{m}m' for m in over)}。梁の下を通す、孔を深くする・近くに足す（構造設計者の承認が要る）などが要る" if over else f"最も長い系統 {far[0]}m"),
-                ASK if over else OK)
+                + (f"超える系統: 孔まで {'・'.join(f'{m}m' for m in over)}。" if over else f"最も長い系統 {far[0]}m")
+                + ("この系統は孔を使わず梁の下を通した（管底 " + "・".join(f"GL-{d:.2f}m" for _, d, _ in cu) + "）。"
+                   + (f"梁の下端から決まる深さ GL-{max(v for *_, v in cu):.2f}m 以深にしてある" if cond.drain_under_beam else "基礎梁の下端の深さを構造図で確かめ、これより浅ければ管を下げる") if cu else ""),
+                OK if not over or cu and cond.drain_under_beam else ASK)
     # ---- 設計GLより低い荷受場の床下を通る汚水管（下関長府: 荷受場 GL-0.85m に対し、管底が約 GL-1.0m で床のすぐ下になった）
     for nm, v, need, rest in _low_yard_sewers(R, getattr(cond, "low_yards", None)):
         ok = v >= need - 0.005
         add("自然法則", f"{nm}の床下を通る汚水管の深さ", f"管底 GL-{v:.2f}m / 必要 GL-{need:.2f}m 以下（床から管の上端まで {rules.YARD_COVER:g}m とする場合）"
-            + ("" if ok else f"。この枝を下げると、最終桝の管底は GL-{need + R.sewer_profile[1] * rest:.2f}m 以下になる"), OK if ok else NG)
+            + ("" if ok else f"。この枝を下げると、最終桝の管底は GL-{need + R.sewer_profile[1] * rest:.2f}m 以下になる。下げる前に、管の真上の床が本当に低いか平面図の FL の文字で確かめる"), OK if ok else NG)
+    # ---- 公共桝の深さが資料にない店: 自然流下で届くかはまだ分からない
+    if owner_std.is_trial(cond) and getattr(R, "sewer_arrival", None):
+        add("自然法則", "汚水が公共桝へ自然流下で届くか", f"公共桝の深さが資料にない。この図の管は GL-{R.sewer_arrival:.2f}m で着くので、公共桝がこれより浅いと中継ポンプ槽が要る（{owner_std.SEWER_RELAY}）。"
+            "下水道課・下水道台帳で管底を確かめ、建物条件 sewer_depth に入れる", ASK)
     # ---- 図面の桝リストの管底（建物条件 sewer_pits の inv）から出した勾配
     pi = {p["no"]: p for p in getattr(cond, "sewer_pits", None) or []}
     bad, n_seg = [], 0
@@ -248,7 +285,7 @@ def run(R, cond):
             bad = sorted({no for d, _, a in ub["need"] for no in [min(pi, key=lambda n: math.dist(pi[n]["xy"], a))] if v[no] < d - 0.005})
             add("自然法則", "排水が基礎梁の下を通って桝へ流れるか", f"{lim}。桝の管底が浅くて届かない: " + ("・".join(f"桝{n}" for n in bad) or "なし"), NG if bad else OK)
         else:
-            add("自然法則", "排水が基礎梁の下を通って桝へ流れるか", f"{lim}。屋外の管の起点をこの深さに合わせた", OK)
+            add("自然法則", "排水が基礎梁の下を通って桝へ流れるか", f"{lim}。" + ("範囲の中の出口だけを、この深さで外へ出した" if ub.get("part") else "屋外の管の起点をこの深さに合わせた"), OK)
     # ---- 給水の埋設管と汚水管の交差: 給水が汚水より下だと、汚水が漏れたときに給水が汚れるおそれがある（図面の桝の管底が分かる店だけ）
     dep = {n: v for n, _, _, v in getattr(R, "pit_table", None) or []}
     pits = {p["no"]: p for p in getattr(cond, "sewer_pits", None) or []}

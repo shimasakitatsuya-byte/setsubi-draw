@@ -140,6 +140,8 @@ class BuildingConditions:
     # 図面に機種と位置が書かれた空調 [{"room": 室名, "x", "y": 屋外機, "kw": 冷房能力, "label": 機種}]
     #   "design_model": true は意匠図の型番から読んだ能力（設備図の機器表ではない）。TRIAL では過去の機器表の値に直す。vent_units の design_model は風量が仮の値という印
     #   "at": [[x, y], ...] は図面に描かれた室内機（天井カセット）の位置。同時ツインは2点（東水巻 A-10）。能力は点の数で等分する
+    #   x・y は省ける（屋外機の位置が図面にない店）。隣の店との界壁がある区画の売場は屋上、ほかは正面と界壁を避けた最寄りの外壁の前に置く
+    #   "roof": true は屋上の屋外機、"kind" は室内機の形（"壁掛"・"スポット"。TRIAL は室名から決める）
     ac_units: list = field(default_factory=list)
     # 図面に描かれた売場のエアー搬送ファンの位置 [[x, y], ...]。あれば台数・位置とも標準の割り付けより優先する（東水巻 A-10）
     air_movers: list = field(default_factory=list)
@@ -155,16 +157,20 @@ class BuildingConditions:
     detail_views: list = field(default_factory=list)   # 拡大図の範囲 [{name, box:[x0,y0,x1,y1], floor?}]。系統ごとにPNGを追加で描く
     store_transfer: bool | None = None  # TRIAL の倉庫（100m2以上）に送風機・換気扇を置く。False=倉庫の専用の換気を設けない。None=自動（寒冷地で売場に排気扇がある店は設けない。おいらせ・花巻）
     elec_points: list = field(default_factory=list)   # 屋外のキュービクル・発電機のそばの消火器の位置 [[x, y, 名前]]（花巻 機械-10）
-    # 意匠図に描かれたスプリンクラーのヘッドの位置 [[x, y], ...]（平面図座標 mm）。円の半径は sp_plan_radius に入れる。
-    #   描かれた位置は設備図と合った（富田林 A-10 は425個、機械図は426個）ので、柱割りの計算より優先する。
-    #   落としどころ版は描かれた所だけ、法令順守版は描かれていない室と届かない所に足す（桂川土居 A-10 は412個）
+    # 意匠図に描かれたスプリンクラーのヘッドの位置 [[x, y], ...]（平面図座標 mm）。円の半径は sp_plan_radius に入れ、sp_radius には写さない。
+    #   ふつうは参考（数と半径の食い違いを知らせる）だけに使い、ヘッドは柱割りの計算で置く。意匠図の位置が設備図と合ったのは富田林（425個と426個）、
+    #   合わなかったのは桂川土居（意匠図 412個・2.8m、設備図 510個・2.6m）で、図面だけでは見分けられない。
+    #   消防の同意図など、設備の位置と確かめた図のときだけ sp_points_fixed=True にする。描かれた位置に置き、法令順守版は届かない所に足す
     sp_points: list = field(default_factory=list)
+    sp_points_fixed: bool = False
     aux_points: list = field(default_factory=list)   # 図面の補助散水栓の位置 [[x, y]]。先に置き、足りない範囲だけ追加する
     drain_start_depth: float = 0.0     # 屋外排水の起点の管底深さ [m]（設計GLから。基礎梁の下を通す・構内の地盤が設計GLより低い等。0=標準）
     drain_start_note: str = ""         # その理由
     # 梁下通し: 排水管を基礎梁の孔ではなく梁の下に通す店の、基礎梁の下端の深さ [m]（設計GLから。構造図の基礎梁リスト。名古屋秋葉 S-21 FB1 は 0.35）。0=指定なし
     drain_under_beam: float = 0.0
     drain_under_beam_gap: float = 0.10   # 梁の下端から管の上端までの離れ [m]（捨てコンクリート・砕石の厚さ）
+    # 梁下通しにする外壁の範囲 [[x0, y0, x1, y1], ...]（平面図座標 mm）。基礎梁が低い所・地盤が低い所だけのとき。空なら建物全体（日向日知屋: 13通りだけ。全体に当てると起点が 0.7m 深くなる）
+    drain_under_beam_boxes: list = field(default_factory=list)
     existing_ac: bool = False          # 既存の空調（天井カセット・屋外機）を再利用する改修（GR大野城 1F「天カセの×はフサギ」）: 屋外機・冷媒配管を新設しない
     # 敷地境界線 [[x, y], ...]（平面図座標 mm。閉じた形。資料の範囲だけでもよい）: 屋外の桝・屋外機がはみ出していないかを点検する（今宿 A-11 屋根伏図）
     site_boundary: list = field(default_factory=list)
@@ -172,7 +178,8 @@ class BuildingConditions:
     sewer_offset: float = 0.0
     rain_offset: float = 0.0
     # 設計GLより低い荷受場・トラックヤード [{"name": "荷受場", "box": [x0, y0, x1, y1], "gl": -0.85}]（平面図座標 mm、gl は床の高さ m）。
-    #   屋外の汚水管がその床下を通るとき、管底の深さが足りるかを点検する（下関長府 A-09 GL-850）
+    #   屋外の汚水管がその床下を通るとき、管底の深さが足りるかを点検する（下関長府 A-09 GL-850）。
+    #   box は床が実際に低い所だけにする。建物の外壁沿いの通路・荷受ステージ（FL-50 など）を含めると、そこを通る管を誤って浅いと数える（桂川土居）
     low_yards: list = field(default_factory=list)
     site_assumed: str = ""             # site_points の位置が仮定のときの根拠（図には「仮」と書く）
     # 図面の指定のグリース阻集器の容量 [L]（関連工事区分表・特記。今宿 A-02 は 50L）。0=TRIALの実績の表
@@ -195,6 +202,9 @@ class BuildingConditions:
     # 倉庫の外壁の給気口 [[x, y, 風量 m3/h], ...]。指定すると、作業室と惣菜のフードの外気を倉庫・通路から入れ、売場からの送風機と惣菜の給気ファンを置かない
     #   （富田林 4,120×4、天理嘉幡 4,070×4）。None=自動（落としどころ版の温暖地の大きい店に付ける）、[]=付けない（名古屋秋葉・上熊本は売場から送風機）
     store_inlets: list | None = None
+    # 外気を取り入れるデシカント空調がある店か。None=自動（図面に「デシカント」の文字があり、売場の有圧換気扇の印が1台以下の店）。
+    #   落としどころ版の温暖地の大きい店では、売場の給気口を1か所にし、倉庫の給気口・天井内の換気扇・送風機を置かない（須恵旅石の竣工図。1店だけの根拠）
+    desiccant: bool | None = None
     # 柱の通り芯 {"x": [...], "y": [...]}（平面図座標 mm、各3本以上）。図面の線から読めない店で、寸法線から入れる。スプリンクラーの割り付けに使う
     grid_lines: dict = field(default_factory=dict)
     # 空調ドレンの行き先: "sewer"=屋外の汚水桝（トラップ付き）、"rain"=雨水桝、""=図面に「空調ドレン接続用」の文字があれば汚水桝、なければ雨水桝
@@ -214,8 +224,10 @@ class BuildingConditions:
     sewer_depth: float = 0.0           # 公設汚水桝の管底深さ [m]（0=配置図の桝リストから、なければ rules.SEWER_DEPTH）
     # 放流先・引込みの位置を図面座標(mm)で直接指定（PDFの開発図など配置図JWWで読めない資料から）:
     #   {"sewer": (x, y), "meter": (x, y), "rain": (x, y)}。配置図の読取り結果より優先
-    #   "trackyard_pump": (x, y) は排水ポンプ槽、"meter_via": [(x, y), ...] は量水器から建物までの引込み管の経路の点、
+    #   "trackyard_pump": (x, y) は排水ポンプ槽、"meter_via": [(x, y), ...] は量水器から建物までの引込み管の経路の点
+    #   （図面に経路があるときだけ。なければ最寄りの外壁から入り天井内を通す。桂川土居は屋外の回り道を推定で入れて外れた）、
     #   "sewer_via": [(x, y), ...] は建物の最終桝から公共桝までの経路の点（まっすぐ引くと隣地を通る店。天理嘉幡）
+    #   "sewer_relay": (x, y) は汚水の中継ポンプ槽（公共桝が浅い店。外周の汚水を1台に集めて圧送する。関片倉・須恵旅石）
     site_points: dict = field(default_factory=dict)
     # 配置図・屋外排水図に描かれた汚水桝 [{"no": 番号, "xy": [x, y], "to": 次の桝の番号 または "sewer"（公設桝）}]。
     #   あれば外周の環を使わず、この桝のつながりのとおりに屋外の汚水管を引く（花巻 A-09 の桝1〜27）。sewer_main は図面の主管の口径 [A]
@@ -257,6 +269,8 @@ class BuildingConditions:
                 raise ValueError('low_yards は {"name": "荷受場", "box": [x0, y0, x1, y1], "gl": -0.85} の形で、gl は設計GLからの高さをメートル（下が負）で入れてください')
         if not 0 <= self.drain_under_beam < 5 or not 0 <= self.drain_under_beam_gap < 2:
             raise ValueError("drain_under_beam（基礎梁の下端の深さ）と drain_under_beam_gap はメートルで入れてください（例: 下端 GL-350 は 0.35）")
+        if self.drain_under_beam_boxes and (not self.drain_under_beam or any(len(b) != 4 for b in self.drain_under_beam_boxes)):
+            raise ValueError("drain_under_beam_boxes は [[x0, y0, x1, y1], ...] の形で、drain_under_beam（基礎梁の下端の深さ）と一緒に入れてください")
         if self.grid_lines and any(len(self.grid_lines.get(k) or []) < 3 for k in "xy"):
             raise ValueError("grid_lines は {\"x\": [...], \"y\": [...]} の形で、x・y とも3本以上入れてください")
         # TRIAL標準は局所給湯（作業室ごとの電気温水器。草津矢橋・郡山八山田の設備図）
