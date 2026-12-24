@@ -960,4 +960,38 @@ for own21_, n21_ in (("trial", 0), ("", 1)):
 for a21_, q21_ in ((4.62, 130), (5.0, 130), (6.24, 160)):
     g21_ = Room(id=0, poly=box(0, 0, 2000, a21_ * 500), name="福祉型便房", use="toilet")
     assert design.design_rooms(Ns_(rooms=[g21_]), design.Options(owner="trial", warm=True, sprinkler=False))[0][0].exhaust_m3h == q21_, (a21_, q21_)
+# 嬉野 A-09: 図面の桝を中継ポンプ槽へ自然流下で集め、公設桝まで圧送する。低い荷受場の下を通る桝は落差桝にする
+r21_ = Ns_(warnings=[], sources={}, routes={}, marks=[])
+od_.drain_pits(r21_, [dict(no=1, xy=[0, 0], to=2), dict(no=2, xy=[10000, 0], to="sewer")], (20000, -30000), [((0, 1000), 8)], sewer_depth=0.3,
+               relay=(20000, 0), via=[(20000, -10000)], yards=[dict(name="荷受場", box=[2000, -1000, 8000, 1000], gl=-0.85)])
+s21_ = r21_.routes["D"][0].segments
+assert [q_[:2] for q_ in s21_ if "圧送" in q_[2]] == [((20000, 0), (20000, -10000)), ((20000, -10000), (20000, -30000))], s21_
+assert ((10000, 0), (20000, 0)) in [q_[:2] for q_ in s21_] and any("中継ポンプ槽" in n_ for n_ in r21_.sources[(20000, 0)])
+d21_ = {q_[0]: q_[3] for q_ in r21_.pit_table}
+assert d21_[1] >= 0.85 + ru_.YARD_COVER + 0.075 and abs(d21_[2] - d21_[1] - 0.1) < 0.011 and any("落差桝" in n_ for n_ in r21_.sources[(0, 0)]), d21_
+assert not any("管底の深さの照合" in w_ for w_ in r21_.warnings)
+# 旧形式の .jwc: 線・円・文字・点とレイヤ名を、用紙上の mm で読む。並びが違うファイルは止める
+import struct as st21_
+b21_ = bytearray(2421)
+b21_[:9] = b"jw_cad(c)"
+h21_ = b",".join([b"1", b"1", b"1", b"1"] + [b"0"] * 26 + [b"518"])
+b21_[200:200 + len(h21_)] = h21_
+st21_.pack_into("<22H", b21_, 1731, *[20] * 11, *[30] * 11)
+st21_.pack_into("<16f", b21_, 1797, *[100.0] * 16)
+b21_ += st21_.pack("<4f3B3x", 0, 0, 518, 0, 1, 2, 0x12) + st21_.pack("<3fH3i3B3x", 259, 0, 51.8, 10000, 0, 9000000, 0, 1, 2, 0)
+b21_ += st21_.pack("<4fI2B2x", 0, 0, 10, 0, 0, 1, 0x12) + "倉庫".encode("cp932") + b"\0" + st21_.pack("<2f2B2x", 518, 518, 0, 1)
+n21_ = bytearray(256 * 8 + 16 * 16)
+n21_[8 * 0x12:8 * 0x12 + 4] = "室名".encode("cp932")
+f21_ = os.path.join(tempfile.mkdtemp(), "a.jwc")
+open(f21_, "wb").write(b21_ + n21_)
+j21_ = {e_.kind: e_ for e_ in jr_.read(f21_).entities}
+assert abs(j21_["line"].data[2] - 841) < 0.01 and (j21_["line"].group, j21_["line"].layer) == (1, 2) and j21_["text"].text == "倉庫" and j21_["text"].data[4:6] == (2.0, 3.0)
+assert abs(j21_["arc"].data[2] - 84.1) < 0.01 and abs(j21_["arc"].data[4] - math.pi / 2) < 1e-6 and abs(j21_["point"].data[1] - 841) < 0.01
+assert jr_.read(f21_).layer_names[(1, 2)] == "室名" and jr_.read(f21_).scales[0] == 100
+open(f21_, "ab").write(b"x")
+try:
+    jr_.read(f21_)
+    assert False, "並びの違う .jwc を読んだ"
+except ValueError:
+    pass
 print("OK")

@@ -709,12 +709,15 @@ def under_beam_depth(size, beam_bottom, gap):
     return beam_bottom + gap + od / 1000
 
 
-def drain_pits(R, pits, sewer, outlets, main=0, sewer_depth=None, frost_depth=0.0, as_drawn=False, exit_depth=0.0, deep=None, septic=False):
+def drain_pits(R, pits, sewer, outlets, main=0, sewer_depth=None, frost_depth=0.0, as_drawn=False, exit_depth=0.0, deep=None, septic=False,
+               relay=None, via=(), yards=()):
     """配置図・屋外排水図の汚水桝のつながり（建物条件 sewer_pits）のとおりに屋外の汚水管を引く（花巻 A-09 の桝1〜27）。
 
     出口はいちばん近い桝へつなぐ。上流から負荷と管底の深さを積み上げ、公設桝の管底と比べる。地面は水平とみなす。
     deep = 冷ケースの梁下通しのように、ほかより深い出口 [(出口, 管底 m)]。
-    exit_depth = 建物の出口の管底の最小の深さ（梁下通し。設計GLから）。"""
+    exit_depth = 建物の出口の管底の最小の深さ（梁下通し。設計GLから）。
+    relay = 配置図に描かれた中継ポンプ槽の位置。行き先が "sewer" の桝はこの槽へ自然流下で入れ、槽から via を通って公設桝まで圧送する（嬉野 A-09）。
+    yards = 設計GLより低い荷受場（low_yards）。桝の間の管がその床下を通るときは、手前の桝で床下まで落とす。"""
     P = {p["no"]: tuple(map(float, p["xy"])) for p in pits}
     to = {p["no"]: p["to"] for p in pits}
     for n, t in to.items():
@@ -742,6 +745,7 @@ def drain_pits(R, pits, sewer, outlets, main=0, sewer_depth=None, frost_depth=0.
         load[n] += w
         dep[n] = max(dep[n], beg[n] + S * math.dist(P[n], xy) / 1000)
         far = max(far, math.dist(P[n], xy) / 1000)
+    inv_ = {p["no"]: p.get("inv") for p in pits}
     order, left = [], set(P)
     while left:                       # 上流に残りの桝がないものから順に流す
         up = {to[k] for k in left}
@@ -751,10 +755,17 @@ def drain_pits(R, pits, sewer, outlets, main=0, sewer_depth=None, frost_depth=0.
     need, over = 0.0, []
     for n in order:
         t = to[n]
-        q = tuple(map(float, sewer)) if t == "sewer" else P[t]
+        q = tuple(map(float, relay or sewer)) if t == "sewer" else P[t]
         size, _ = sizing.drain_size(load[n], main or rules.PERIM_MIN)
         if main and size > main:
             over.append((n, size))
+        for y in yards or [] if inv_[n] is None else []:
+            low = -y["gl"] + rules.YARD_COVER + size / 1000
+            if dep[n] < low - 0.005 and LineString([P[n], q]).intersection(box(*y["box"])).length >= 100:
+                R.warnings.append(f"図面の桝{n}から次の桝までの管が{y.get('name', '荷受場')}の低い床（GL{y['gl']:+.2f}m）の下を通るため、桝{n}を落差桝とし、管底を GL-{dep[n]:.2f}m から "
+                                  f"GL-{low:.2f}m へ落としました（管の上の土かぶり {rules.YARD_COVER:g}m）。配置図の線の位置と、排水ポンプ槽との当たりを確かめてください（要確認）。")
+                R.sources.setdefault((round(P[n][0]), round(P[n][1])), []).append(f"落差桝（管底 GL-{low:.2f}m へ落とす）")
+                dep[n] = low
         d = dep[n] + S * math.dist(P[n], q) / 1000
         g = modes.pit_slope({p["no"]: p for p in pits}, n, math.dist(P[n], q), sewer_depth) if as_drawn else None
         if g is None:
@@ -771,15 +782,21 @@ def drain_pits(R, pits, sewer, outlets, main=0, sewer_depth=None, frost_depth=0.
             dep[t] = max(dep[t], d)
         R.sources.setdefault((round(P[n][0]), round(P[n][1])), []).append("屋外桝")
     R.sources.setdefault(tuple(round(v) for v in sewer), []).append("合併浄化槽（配置図）" if septic else "公設汚水桝（配置図）")
+    if relay:
+        R.sources.setdefault(tuple(round(v) for v in relay), []).append("PU 汚水の中継ポンプ槽（配置図・水中ポンプ2台交互）")
+        ways = [tuple(map(float, q)) for q in (relay, *(via or []), sewer)]
+        segs += [(a, b, f"D 圧送 {owner_std.RELAY_PIPE}A") for a, b in zip(ways[:-1], ways[1:])]
+        R.warnings.append(f"図面の中継ポンプ槽へ自然流下で集め、公設桝まで圧送管 {owner_std.RELAY_PIPE}A（約{sum(math.dist(a, b) for a, b in zip(ways[:-1], ways[1:])) / 1000:.0f}m）で送ります。"
+                          f"槽に入る管底は GL-{need:.2f}m です。{owner_std.SEWER_RELAY}。槽の大きさとポンプの量・揚程は流入量から選びます。")
     R.routes.setdefault("D", []).append(Route("D", tuple(sewer), [], segs))
     R.pit_table = [(n, to[n], round(load[n], 1), round(dep[n], 2)) for n in sorted(P)]
     if as_drawn:
         inv = {p["no"]: p.get("inv") for p in pits}
         R.pit_table = [(n, t, w, d if inv[n] is None else -inv[n]) for n, t, w, d in R.pit_table]
-    gap = max((math.dist(P[n], sewer if to[n] == "sewer" else P[to[n]]) / 1000 for n in P), default=0.0)
+    gap = max((math.dist(P[n], (relay or sewer) if to[n] == "sewer" else P[to[n]]) / 1000 for n in P), default=0.0)
     R.warnings.append(f"屋外の汚水管は、図面の汚水桝 {len(P)} か所のつながりのとおりに引きました（合計 {sum(w for _, w in outlets):.0f} DFU、"
                       f"建物の出口 {len(outlets)} か所は最寄りの桝へ、最長 {far:.1f}m。桝の間隔は最大 {gap:.1f}m）。")
-    if sewer_depth:
+    if sewer_depth and not relay:
         R.warnings.append(f"管底の深さの照合: 起点は地面から {start:.2f}m{"（桝の天端の高さは図面の桝リスト）" if any("gl" in p for p in pits) else ""}＋勾配 {S * 100:g}/100 で、{"浄化槽" if septic else "公設汚水桝"}に入る管底は GL-{need:.2f}m です。"
                           + (f"公設桝の管底 GL-{sewer_depth:.2f}m より浅いので、自然流下で届きます。" if need <= sewer_depth else
                              f"公設桝の管底 GL-{sewer_depth:.2f}m より {need - sewer_depth:.2f}m 深く、このままでは自然流下で届きません（要確認）。"))
