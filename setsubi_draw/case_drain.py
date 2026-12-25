@@ -181,6 +181,31 @@ def back_exit(plan, g, ring_d):
     return best and best[1:]
 
 
+CASE_SPLIT_RUN = 60000   # 床下の横主管がこれより長い組は、別々の孔へ出す2系統に分ける [mm]（1/100 で 0.6m の落差）
+
+
+def split_long(g, slv, used=()):
+    """孔の指定がある店で、1つにまとまった排水点の組の横主管が長すぎるとき、いちばん間のあいた所で2つに分ける。戻り値 [組, ...]。
+    箕面森町の答えは北の孔と作業室側の孔の2系統で、図は1系統91mだった。嬉野・桜井粟殿・桂川土居も2系統、御所は3系統。
+    分けた組が別々の孔に当たり、長い方が元より2割以上短くなるときだけ分ける。
+    used は室の排水が先に使った孔。空いた孔だけでは長いままのときに限り、これも出口の候補に入れる（route が割り当ての見直しを知らせる）。"""
+    run = lambda k, hs: (lambda p, h: _longest(tuple(p), [tuple(q) for q in k]) + abs(p[0] - h[0]) + abs(p[1] - h[1]))(*_near_hole(k, hs))
+    L = run(g, slv)
+    slv = list(slv) + list(used)
+    if len(slv) < 2 or len(g) < 4 or L <= CASE_SPLIT_RUN:
+        return [g]
+    best = None
+    for ax in (0, 1):
+        s = sorted(g, key=lambda p: p[ax])
+        i = max(range(2, len(s) - 1), key=lambda i: s[i][ax] - s[i - 1][ax])
+        a, b = s[:i], s[i:]
+        if _near_hole(a, slv)[1] != _near_hole(b, slv)[1]:
+            m = max(run(a, slv), run(b, slv))
+            if m <= 0.8 * L and (best is None or m < best[0]):
+                best = (m, a, b)
+    return [best[1], best[2]] if best else [g]
+
+
 def back_holes(plan, holes):
     """基礎梁の孔のうち、作業室・倉庫の並ぶ側の外壁にある物。正面と、売場に面した外壁の孔は冷ケースの出口に使わない
     （構造図に孔の指定がある嬉野も、2系統とも東の作業室側へ出していた。正面にも孔があったのに使っていない）。1つもなければ全部を返す。"""
@@ -204,7 +229,7 @@ def _near_hole(g, holes):
     return min(((p, h) for p in g for h in holes), key=lambda t: abs(t[0][0] - t[1][0]) + abs(t[0][1] - t[1][1]))
 
 
-def route(R, plan, pts, sleeves=None, riser_fl=None, main_min=None, proposed=False):
+def route(R, plan, pts, sleeves=None, riser_fl=None, main_min=None, proposed=False, used=()):
     """排水点を近いものどうし床下横主管にまとめ、最寄りの外壁から屋外へ出す。戻り値 [(外壁の出口, 負荷)]。
     sleeves（構造図の基礎梁貫通孔）があれば、外壁の出口はその孔に限る（ドリームホープ館: 冷ケースの横主管は
     1通り・B通りの孔から屋外の桝へ。孔の外の桝はトラップ付き）。"""
@@ -220,8 +245,21 @@ def route(R, plan, pts, sleeves=None, riser_fl=None, main_min=None, proposed=Fal
         by = {}
         for g in groups:
             by.setdefault(_near_hole(g, slv)[1], []).extend(g)
-        groups = list(by.values())
-    for g in groups:
+        used = [h for h in back_holes(plan, slv + [tuple(p) for p in used]) if h not in slv] if used else []
+        groups = []
+        for g in by.values():
+            ks, hs = split_long(g, slv), slv
+            if len(ks) == 1 and len(split_long(g, slv, used)) > 1:
+                ks, hs = split_long(g, slv, used), slv + used
+            groups += [(k, hs) for k in ks]
+        both = sorted({h for k, hs in groups for h in [_near_hole(k, hs)[1]] if h in used})
+        if both:
+            R.warnings.append(f"冷ケースの横主管を1系統にすると床下が {CASE_SPLIT_RUN // 1000}m を超えるので、系統を分けました。出口の孔 {'・'.join(f'({x:.0f}, {y:.0f})' for x, y in both)} は、室の排水にも割り当てた孔です。"
+                              "1つの孔に2本は通せないので、室の排水を隣の孔か屋内の合流にまとめて孔を空けるか、孔を足すかを、構造設計者と決めてください（箕面森町の設備図は、作業室側の孔1つを冷ケース専用にしていた）。")
+    else:
+        groups = [(g, slv) for g in groups]
+    all_ = slv
+    for g, slv in groups:
         # 外壁に最も近い点から出す。放流先（公設桝）が分かっていれば、床下の横主管＋外周の屋外管の合計が短くなる外壁から出す
         # （鳥取大杙 機械-04: 売場の冷ケース横主管は床下でバックヤードを横切り、公設桝のある西側の外壁へ出ている）
         far = min(g, key=lambda p: ext.distance(Point(p)))
@@ -277,7 +315,7 @@ def route(R, plan, pts, sleeves=None, riser_fl=None, main_min=None, proposed=Fal
         outs.append((wall, tot))
     R.warnings.append(f"冷ケースの排水 {len(pts)} 箇所（ピット内 VP{rules.CASE_DRAIN_MIN}A）を近いものどうし"
                       f"床下の横主管 {len(outs)} 系統にまとめ、"
-                      + ("倉庫か通路の床下を通して作業室・倉庫側の外壁から" if n_back == len(outs) else "作業室・倉庫側の外壁の孔（正面と売場側の孔は使わない）から" if slv and main_min and len(slv) < len(sleeves) else "放流先までの合計が短くなる外壁から") + "屋外の排水管へ出しました"
+                      + ("倉庫か通路の床下を通して作業室・倉庫側の外壁から" if n_back == len(outs) else "作業室・倉庫側の外壁の孔（正面と売場側の孔は使わない）から" if all_ and main_min and len(all_) < len(sleeves) else "放流先までの合計が短くなる外壁から") + "屋外の排水管へ出しました"
                       "（油脂を含まないのでグリース阻集器は通さない。冷ケースのトラップ・間接排水は機器側で確認）。"
                       + (f"立上りは冷ケース図の記載どおり VP65A FL+{riser_fl} です。" if riser_fl and not main_min else "")
                       + ("外壁の出口は" + ("設備側で提案した孔" if proposed else "構造図の基礎梁貫通孔") + "に限り、孔の外の桝はトラップ付きとしました（ドリームホープ館 機械-12 の「T」桝）。" if slv else ""))

@@ -1123,3 +1123,23 @@ from setsubi_draw import design as _dg
 assert [p_.x for p_, _ in _dg._fewer_hydrants(_cd[:2], _cd, _np.array([True] * 3), _S, _C, 10, 0)] == [10.0]
 assert len(_dg._fewer_hydrants(_cd[:2], _cd, _np.array([True] * 3), _S, _C, 10, 1)) == 2             # 図面の位置は動かさない
 print("OK 三田の答え合わせ")
+
+# 箕面森町の答え合わせ: 温暖地の大きい店の換気は床面積×係数の切上げ、惣菜のフードは角ダクト、長い冷ケースの主管は2つの孔へ、公共桝は現況測量図の候補から選ぶ
+from setsubi_draw import owner_std as osM_, sizing as szM_, case_drain as cdM_, outdoor as odM_
+assert [osM_.work_m3h(n_, a_, 2.7, True)[0] for n_, a_ in (("青果作業室", 52.79), ("鮮魚作業室", 50.96), ("寿司作業室", 17.02), ("精肉作業室", 46.96), ("惣菜作業室", 54.77))] == [430, 410, 140, 380, 440]
+assert [osM_.m2_m3h(n_, a_)[0] for n_, a_ in (("客用トイレ(男)", 14.17), ("客用トイレ(女)", 17.02), ("従業員トイレ(女)", 12.42), ("生ごみ庫", 11.78), ("福祉型便房", 5.04), ("福祉型便房", 4.62), ("福祉型便房", 6.24),
+                                                       ("テナント事務室", 7.4))] == [360, 430, 320, 300, 130, 130, 160, 60]
+assert osM_.m2_m3h("トイレ前通路", 20) is None and osM_.m2_m3h("検収作業室", 20, True) is None and osM_.m2_m3h("事務室", 30) is None
+assert osM_.work_m3h("鮮魚作業室", 50, 2.7, False)[0] == math.ceil(osM_.VENT_ACH_WORK * 50 * 2.7 / 10) * 10
+assert [szM_.hood_duct_size(q_, True) for q_ in (390, 1350, 1550, 1750)] == ["φ200", "300x300", "350x350", "350x350"]
+gb_ = lambda w_: [Room(id=0, poly=box(0, 0, w_, 4000), name="生ごみ庫", use="storage")]
+assert (osM_.smoking_warm(gb_(3000)), osM_.smoking_warm(gb_(4500)), osM_.smoking_warm([])) == (1100, 800, 800)
+gM_ = [(10000, y_) for y_ in (0, 7000, 14000, 40000, 47000, 54000, 61000)]
+assert sorted(len(k_) for k_ in cdM_.split_long(gM_, [(30000, 0), (30000, 61000)])) == [3, 4]
+assert cdM_.split_long(gM_, [(30000, 0)]) == [gM_] and cdM_.split_long(gM_[:3], [(30000, 0), (30000, 61000)]) == [gM_[:3]]
+assert sorted(len(k_) for k_ in cdM_.split_long(gM_, [(30000, 0)], [(30000, 61000)])) == [3, 4]      # 空いた孔が1つなら、室の排水が使った孔も候補にする
+pM_ = Ns_(rooms=[Room(id=0, poly=box(80000, 0, 90000, 60000), name="作業室", use="workroom")], outline=box(0, 0, 90000, 60000))
+cM_ = lambda **k_: Ns_(**{**dict(sewer_candidates=[[-20000, 30000, -2.2, "左の桝"], [110000, 30000, 2.0, "右の高い人孔"], [130000, 60000, -5.0, "右の低い人孔"]], site_points={}), **k_})
+assert odM_.pick_sewer(pM_, cM_())[:2] == ((130000.0, 60000.0), 6.2)
+assert odM_.pick_sewer(pM_, cM_(site_points={"sewer": (0, 0)})) is None and odM_.pick_sewer(pM_, cM_(sewer_candidates=[])) is None
+print("OK 箕面森町の答え合わせ")

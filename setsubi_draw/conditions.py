@@ -249,6 +249,9 @@ class BuildingConditions:
     #   "tank": (x, y) は屋外の受水槽。平面図の「受水槽」の文字より優先する
     #   "trackyard_pit" と "trackyard_ditch": (x, y) は、側溝がヤードの床より深い店で、ピットから側溝へ自然流下で流すとき（都農。trackyard_pump の代わりに入れる）
     site_points: dict = field(default_factory=dict)
+    # 公共桝の位置がどの図にもない店で、現況測量図の下水の人孔・桝の候補 [[x, y, ふたの高さ（設計GLからの m。下が負）, 名前], ...]。site_points に sewer がないときだけ使う。
+    #   倉庫（荷受場）に近く、自然流下で届く深さの物を選ぶ（箕面森町: 敷地の反対側の「汚水」桝を選んで外れた。答えはトラック出入口側の、低い道路の人孔のそばに新設）
+    sewer_candidates: list = field(default_factory=list)
     # 放流先までの屋外の汚水管を通さない範囲 [[x0, y0, x1, y1], ...]（平面図座標 mm）: 冷凍機置場の基礎、キュービクル、車路の勾配部分など、掘り返せない所
     sewer_avoid: list = field(default_factory=list)
     # 量水器から建物までの給水引込み管 [A]（配置図・給水計画に口径があればその値。0=標準の50A）。量水器の口径とは別の値

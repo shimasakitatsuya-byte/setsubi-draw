@@ -136,6 +136,47 @@ VENT_ACH_SMALL = {"客用トイレ": 10}      # 今宿 男 260m3/h・女 320m3/h
 VENT_ACH_WARM = {"客用トイレ": 10}
 SMOKING_WARM = 800
 SMOKING_COLD_EARLY = 1000        # 意匠図が2019年までの寒冷地の店（滝沢・十和田東とも 1,000）。2020年からの3店は 900
+# 温暖地の大きい店の天井換気扇は、床面積に次の係数を掛けて10単位で切り上げた値（11店の機器表から逆算。箕面森町の答え合わせ）。天井高の読取りには左右されない
+#   作業室・テナント事務室 8.0: 箕面森町・御所・嬉野・橿原豊田・桜井粟殿・都農・日向日知屋・桂川土居・関片倉・須恵旅石・下関長府の63室のうち60室が同じ値
+#   便所・便房・生ごみ庫 25（天井高2.5m×10回）: 28室のうち25室が同じ値。あとから届いた日南平野の機器表とも、作業室は5室全部が同じ
+#   （室名に含む語, m3/h・m2）。先に一致したものを使う
+VENT_M2_WARM = (("客用トイレ", 25.0), ("従業員トイレ", 25.0), ("便房", 25.0), ("福祉", 25.0), ("生ごみ", 25.0), ("生ゴミ", 25.0), ("テナント事務", 8.0))
+VENT_M2_WORK_WARM = 8.0
+VENT_FIX_WARM = (("授乳", 50),)      # 箕面森町・日向日知屋・都農・日南平野・三田とも 50m3/h
+VENT_MIN_FREE_WARM = 130             # 便房の下限: 都農 4.6m2 も日向日知屋・箕面森町 5.0m2 も 130
+# 喫煙室: 生ごみ庫が14m2未満の店は 1,000〜1,200（御所1,200・嬉野1,200・日南平野1,100・箕面森町1,000。須恵旅石だけ800）、それより広い店は800が多い（7店。橿原豊田・下関長府は1,000）。
+#   理由は分かっていない（平面の型の違いとみられる）ので、機器表が届いたら確かめる
+SMOKING_WARM_COMPACT = 1100
+COMPACT_GARBAGE_M2 = 14.0
+
+
+def m2_m3h(name: str, area_m2: float, workroom: bool = False):
+    """温暖地の大きい店の天井換気扇の風量 [m3/h] と係数。対象外の室は None。"""
+    n = name or ""
+    if "前" in n:
+        return None
+    k = next((v for w, v in VENT_M2_WARM if w in n), VENT_M2_WORK_WARM if workroom and "検収" not in n else None)
+    if k is None:
+        return None
+    q = math.ceil(round(area_m2 * k / 10, 6)) * 10
+    return (max(q, VENT_MIN_FREE_WARM) if "便房" in n or "福祉" in n else q), k
+
+
+def work_m3h(name: str, area_m2: float, h: float, warm: bool):
+    """作業室の一般換気 [m3/h] と、その根拠の文。"""
+    w = m2_m3h(name, area_m2, True) if warm else None
+    if w:
+        return w[0], f"{w[1]:g}m3/h・m2 × {area_m2:.1f}m2 = {w[0]} m3/h（温暖地の大きい店の機器表）"
+    q = math.ceil(VENT_ACH_WORK * area_m2 * h / 10) * 10
+    return q, f"{VENT_ACH_WORK}回/h × {area_m2:.1f}m2 × {h}m = {q} m3/h（おいらせ 機械-12・花巻 機械-13）"
+
+
+def smoking_warm(rooms) -> int:
+    """温暖地の大きい店の喫煙室の排気 [m3/h]。"""
+    a = [r.area_m2 for r in rooms or [] if re.search("生(ごみ|ゴミ)", r.name or "")]
+    return SMOKING_WARM_COMPACT if a and max(a) < COMPACT_GARBAGE_M2 else SMOKING_WARM
+
+
 BARRIER_FREE_MIN_WARM = 160      # 便房の下限 [m3/h]（天理嘉幡・関片倉とも 6.24m2 で 160。回数だけだと 130 になる）
 BARRIER_FREE_SMALL = (5.1, 130)  # (この面積未満 [m2], 下限 [m3/h]): 日向日知屋 5.0m2・都農 4.6m2 は 130。富田林 5.2m2 と 6.2m2 前後の7店は 160
 
@@ -233,6 +274,9 @@ OPEN_AIR_WALL = 0.8
 #   径の根拠は東水巻の1店だけ（関片倉の惣菜は 350×350 で、もっと太い）。吐出口の間隔も東水巻
 HOOD_DUCT_V = 8.5            # [m/s]
 HOOD_DUCT_MIN = 200          # [mm]
+# 温暖地の店の惣菜のフードは角ダクトで太い（箕面森町・関片倉・御所・橿原豊田・嬉野・都農・桂川土居・天理嘉幡の換気詳細図に 350×350 と 300×300。風速 約4m/s）。
+#   箕面森町は 1,350 が 300×300、1,550〜1,750 が 350×350。鮮魚の 390 は 200φ のまま
+HOOD_RECT = ((600, 0), (1400, 300), (2000, 350))     # (この風量以下 [m3/h], 1辺 [mm])。0 は丸ダクト
 HOOD_OUTLET_PITCH = 600      # [mm]
 VENT_OUTLET_PITCH = 600      # 横の外壁へまとめて出す排気口の間隔 [mm]（東水巻 600mm、関片倉 600〜800mm）
 
