@@ -862,6 +862,7 @@ c19_ = Ns_(routes={}, warnings=[], sources={})
 cd15_.route(c19_, p19_, [(10000, 15000), (16000, 10000), (43000, 17000), (50000, 25000)], main_min=100)
 assert all(cd15_._outside(s_[:2], L19_.buffer(300)) < 1 for rt_ in c19_.routes["D"] for s_ in rt_.segments), c19_.routes["D"]
 #   温暖地の青果と生ごみ庫の空調は面積で分ける。寒冷地は変えない
+assert [os_.ac_kw("寿司作業室", a_, warm=True) for a_ in (16.2, 16.99, 17.02)] == [3.6, 4.0, 4.0] and os_.ac_kw("寿司作業室", 16.2, True) == 2.5      # 嬉野
 assert [os_.ac_kw("青果作業室", a_, warm=True) for a_ in (44, 51.8, 56, 96)] == [10.0, 12.5, 12.5, 20.0]
 assert [os_.ac_kw("生ごみ庫", a_, warm=True) for a_ in (11, 12.2, 16, 18)] == [2.8, 2.8, 4.0, 5.6] and os_.ac_kw("生ごみ庫", 12.2) == 5.6
 #   「W1900xD750xH700」の書き方のフードも読み、建物条件に写し間違えた1台は詳細図の寸法に直す
