@@ -204,9 +204,11 @@ def gravity_net(R, rg, sink, outlets, label_prefix="D", trunk=False, obstacles=N
 
 
 def _pipe_at(R, xy):
-    """外壁の出口 xy まで室内を来た排水管の太さ [A]。なければ 0。"""
-    return max((int(m.group(1)) for rt in R.routes.get("D", []) for p, q, lab in rt.segments
-                if min(math.dist(p, xy), math.dist(q, xy)) < 1 for m in [re.search(r"(\d+)A", lab)] if m), default=0)
+    """外壁の出口 xy まで室内を来た排水管の太さ [A]。なければ 0。
+    出口が建物の入隅にあると、室内の管の端が格子に合わせて数百mmずれる。そのときは、この出口から出る系統のいちばん太い管とする（嬉野の倉庫の角: 100Aの先が75Aになっていた）。"""
+    sizes = lambda near: max((int(m.group(1)) for rt in R.routes.get("D", []) for p, q, lab in rt.segments
+                if near(rt, p, q) for m in [re.search(r"(\d+)A", lab)] if m), default=0)
+    return sizes(lambda rt, p, q: min(math.dist(p, xy), math.dist(q, xy)) < 1) or sizes(lambda rt, p, q: math.dist(rt.source, xy) < 1)
 
 
 TANK_DRAIN = "受水槽の水抜き・オーバーフロー"
@@ -707,6 +709,32 @@ def under_beam_depth(size, beam_bottom, gap):
     """梁下通しの管の下端の深さ [m]（設計GLから）: 基礎梁の下端 + 離れ + 管の外径。"""
     od = next((v for k, v in rules.PIPE_OD.items() if k >= size), size * 1.1)
     return beam_bottom + gap + od / 1000
+
+
+def skip_yard_pits(pits, yards, holes):
+    """低い荷受場の床下を汚水管が通らないように、荷受場より上流の桝をやめる。戻り値 (残す桝, 残す基礎梁の孔, やめた桝の番号)。
+
+    嬉野: 配置図 A-09 の汚水管は倉庫の外を回って荷受場の下（排水ポンプ槽の位置）を通っていたが、設備図はその3つの桝をやめ、
+    倉庫の床下を通して荷受場より下流の桝へ出していた。やめた桝にいちばん近い孔は、出口に使わない。
+    荷受場より下流に桝がない店と、桝リストに管底がある店（設備図の写し）では何もしない。"""
+    P = {p["no"]: p for p in pits}
+    if any(p.get("inv") is not None for p in pits):
+        return pits, holes, []
+    drop = set()
+    for n, p in P.items():
+        q = P.get(p["to"])
+        if q and any(LineString([p["xy"], q["xy"]]).intersection(box(*y["box"])).length >= 100 for y in yards):
+            drop.add(n)
+    while True:                       # その上流の桝もやめる
+        up = {n for n, p in P.items() if p["to"] in drop} - drop
+        if not up:
+            break
+        drop |= up
+    keep = [p for p in pits if p["no"] not in drop]
+    left = [h for h in holes if P[min(P, key=lambda k: math.dist(P[k]["xy"], h[:2]))]["no"] not in drop]
+    if not drop or not keep or (holes and not left):
+        return pits, holes, []
+    return keep, left, sorted(drop)
 
 
 def drain_pits(R, pits, sewer, outlets, main=0, sewer_depth=None, frost_depth=0.0, as_drawn=False, exit_depth=0.0, deep=None, septic=False,

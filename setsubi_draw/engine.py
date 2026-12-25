@@ -244,8 +244,13 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
     plan.single_relay = owner_std.is_trial(cond)
     plan.sewer_crossings = list(getattr(cond, "sewer_crossings", None) or [])
     plan.low_yards = getattr(cond, "low_yards", None) or []
-    plan.sewer_avoid = getattr(cond, "sewer_avoid", None) or []
     plan.gentle_sewer = owner_std.is_trial(cond) and getattr(cond, "drawing_mode", "") == modes.PRACTICE
+    if plan.gentle_sewer and plan.low_yards and getattr(cond, "sewer_pits", None):
+        cond.sewer_pits, cond.beam_sleeves, no_ = outdoor.skip_yard_pits(cond.sewer_pits, plan.low_yards, getattr(cond, "beam_sleeves", None) or [])
+        if no_:
+            finish_notes.append(f"配置図の汚水桝 {'・'.join(map(str, no_))} は、次の桝までの管が低い荷受場の床下（排水ポンプ槽のある所）を通るのでやめ、その分の排水は倉庫の床下を通して"
+                                "荷受場より下流の桝へ出しました（嬉野の設備図と同じ収まり。1店だけの根拠）。床下の管が長くなるので、掃除口の位置を確かめてください（要確認）。")
+    plan.sewer_avoid = getattr(cond, "sewer_avoid", None) or []
     floor_area = sum(r.area_m2 for r in plan.rooms)
     if not cond.total_area:
         cond.total_area = floor_area * max(1, cond.total_floors)
@@ -861,6 +866,13 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
                                                  frost_depth=getattr(cond, "frost_depth", 0.0), depth=cond.water_depth, size=cond.water_entry,
                                                  label="受水槽・加圧給水ポンプ（屋外）" if tank_out is not None else "量水器（位置は仮）" if site.get("assumed") else "量水器（配置図）")
                     _route_pipe(sysk, entry, tg, True, "給水引込み（外壁）→ 1階天井配管")
+                if tank_out is not None and site.get("meter") and not site.get("well") and owner_std.is_trial(cond):
+                    pts_ = [tuple(map(float, q)) for q in (site["meter"], *(cond.site_points or {}).get("meter_via", []), tank_out)]
+                    if len(pts_) == 2 and abs(pts_[0][0] - pts_[1][0]) > 1 and abs(pts_[0][1] - pts_[1][1]) > 1:
+                        pts_.insert(1, (pts_[1][0], pts_[0][1]))
+                    R.routes["CW"].append(Route("CW", pts_[0], [], [(a, b, f"CW {rules.TANK_INTAKE}A 埋設（受水槽へ）") for a, b in zip(pts_[:-1], pts_[1:])]))
+                    R.sources.setdefault((round(pts_[0][0]), round(pts_[0][1])), []).append("量水器（配置図）")
+                    R.warnings.append(owner_std.TANK_NOTE)
                 R.warnings.append(("給水はTRIAL標準により、" if owner_std.is_trial(cond) else "給水は物販店舗の標準（ドリームホープ館 機械-13・14）により、") + ("屋外の受水槽（加圧給水ポンプ）" if tank_out is not None else "量水器")
                                   + f"から最寄りの外壁で引き込み（屋外埋設 約{L:.0f}m）、1階の天井配管で各室へ下ろしました。"
                                   "作業室内は FL+2,000 以下に配管を露出させない。"

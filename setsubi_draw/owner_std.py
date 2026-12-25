@@ -8,6 +8,8 @@ from __future__ import annotations
 import math
 import re
 
+from . import rules
+
 TRIAL = "trial"
 
 
@@ -111,6 +113,11 @@ BARRIER_FREE_SMALL = (5.1, 130)  # (この面積未満 [m2], 下限 [m3/h]): 日
 def barrier_free_min(area_m2: float) -> int:
     return BARRIER_FREE_SMALL[1] if area_m2 < BARRIER_FREE_SMALL[0] else BARRIER_FREE_MIN_WARM
 
+
+# 受水槽のある店（橿原豊田・嬉野の機器表と衛生設備図が同じ値）
+TANK_NOTE = (f"量水器から屋外の受水槽までの引込みは {rules.TANK_INTAKE}A としました（TRIAL の橿原豊田・嬉野の設備図は、どちらも本管100Aから30A。受水槽から建物へは50A）。"
+             "2店とも受水槽は FRP製 有効18.0m³（3,000×3,000×2,500H）、加圧給水ポンプは 40φ×230L/分×50m×2.2kW×2台（並列交互）、量水器は30mm と 40mm です。"
+             "配置図にこれより太い口径（嬉野の A-09 は50）が書かれているときは、受水槽までの管か建物までの管かを確かめ、1日の使用水量と水道の事業者の基準で決めてください（要確認）。")
 
 VENT_ACH_WORK = 3.1
 VENT_CH = 2.4

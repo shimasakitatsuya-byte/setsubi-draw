@@ -994,4 +994,35 @@ try:
     assert False, "並びの違う .jwc を読んだ"
 except ValueError:
     pass
+# 嬉野の答え合わせ: 2.6m型のヘッドの売場は、柱2スパンをまとめて等分する（落としどころ版の TRIAL だけ）
+g21_ = Room(id=0, poly=box(0, 0, 30000, 30000), name="店舗", use="shop")
+gr21_ = ([0, 7500, 15000, 22500, 30000], [0, 7500, 15000, 22500, 30000])
+n21_ = {pr_: design._sp_column_grid(g21_, 2600, gr21_, pair=pr_) for pr_ in (False, True)}
+assert (len(n21_[False]), len(n21_[True])) == (96, 80), {k_: len(v_) for k_, v_ in n21_.items()}
+gx21_, gy21_ = [np21_ for np21_ in g21_._sp_grid]
+assert max(b_ - a_ for a_, b_ in zip(gx21_, gx21_[1:])) ** 2 + max(b_ - a_ for a_, b_ in zip(gy21_, gy21_[1:])) ** 2 <= 5200 ** 2
+for law21_, sp21_, w21_ in ((False, 2.6, 80), (True, 2.6, 96), (False, 2.8, 64)):
+    d21_ = design.design_rooms(Ns_(rooms=[g21_], grid_lines=gr21_), design.Options(owner="trial", warm=True, sprinkler=True, sp_radius=sp21_, law=law21_))[0][0]
+    assert d21_.sp_heads == w21_, (law21_, sp21_, d21_.sp_heads)
+#   冷ケースの出口に使う基礎梁の孔: 正面と売場に面した外壁の孔は使わない
+pl21_ = Ns_(outline=box(0, 0, 60000, 40000), rooms=[Room(id=0, poly=box(0, 6000, 40000, 40000), name="店舗", use="shop"), Room(id=1, poly=box(0, 0, 20000, 6000), name="風除室", use="corridor"),
+                                                  Room(id=2, poly=box(40000, 0, 60000, 40000), name="倉庫", use="storage")])
+assert cd15_.back_holes(pl21_, [(10000, 0), (50000, 0), (0, 20000), (60000, 20000)]) == [(60000, 20000)]
+assert cd15_.back_holes(pl21_, [(10000, 0)]) == [(10000, 0)]
+#   低い荷受場の床下を通る桝と、その上流の桝をやめる。やめた桝の近くの孔も使わない
+ps21_ = [dict(no=1, xy=[30000, 20000], to=2), dict(no=2, xy=[30000, 10000], to=3), dict(no=3, xy=[10000, 10000], to=4), dict(no=4, xy=[10000, 0], to="sewer")]
+yd21_ = [dict(name="荷受場", box=[12000, 5000, 20000, 15000], gl=-0.85)]
+k21_ = od_.skip_yard_pits(ps21_, yd21_, [[29000, 15000], [9000, 9000]])
+assert [p_["no"] for p_ in k21_[0]] == [3, 4] and k21_[1] == [[9000, 9000]] and k21_[2] == [1, 2], k21_
+assert od_.skip_yard_pits(ps21_, yd21_, [[29000, 15000]])[2] == [] and od_.skip_yard_pits([dict(p_, inv=-1.0) for p_ in ps21_], yd21_, [])[2] == []
+#   冷ケースの主管は外壁に沿わせず、孔へまっすぐ当てる
+r21_ = Ns_(warnings=[], sources={}, routes={})
+pl21_.site = {"sewer": (70000, 0)}
+o21_ = cd15_.route(r21_, pl21_, [(39000, 30000), (39000, 35000)], sleeves=[(60000, 20000)], main_min=100)
+assert o21_[0][0] == (60000, 20000) and ((39000, 20000), (60000, 20000)) in [s_[:2] for s_ in r21_.routes["D"][0].segments], r21_.routes["D"][0].segments
+r21_ = Ns_(warnings=[], sources={}, routes={})
+assert len(cd15_.route(r21_, pl21_, [(39000, 10000), (39000, 30000)], sleeves=[(60000, 20000)], main_min=100)) == 1 and len(r21_.routes["D"]) == 1      # 同じ孔なら1本に
+#   入隅の出口: 室内の管の端がずれていても、その系統の太さで屋外へ出す
+r21_.routes = {"D": [Rt14_("D", (0, 0), [], [((300, 300), (5000, 300), "D 100A 1/100")])]}
+assert od_._pipe_at(r21_, (0, 0)) == 100 and od_._pipe_at(r21_, (9000, 0)) == 0
 print("OK")
