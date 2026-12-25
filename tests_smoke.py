@@ -1087,3 +1087,19 @@ _dd, _tm = _ds.design_rooms(_pl, _opt); _w = []
 _sa.fill_shop_exhaust(_pl, _dd, {"OA": []}, _opt, _w)
 assert _w and _dd[0].exhaust_m3h >= _dd[0].vent_req_m3h, (_w, _dd[0].exhaust_m3h)
 print("OK 箕面森町")
+
+# 三田店: 建物の床下にある図面の汚水桝へ、近い器具の排水をじかにつなぐ。基礎梁の孔は外壁の線の上に寄せる
+_ob = box(0, 0, 40000, 20000)
+_p3 = Ns_(outline=_ob, rooms=[Room(id=0, poly=box(0, 0, 20000, 20000), name="倉庫", use="storage")], fire_lines=[], party_walls=[])
+_p3.indoor_pits = outdoor.indoor_pits(_p3, [dict(no="M1", xy=[10000, 10000]), dict(no="M2", xy=[500, 5000]), dict(no="M3", xy=[-3000, 5000])])
+assert _p3.indoor_pits == [(10000.0, 10000.0)]                       # 外壁の近く（1m以内）と外の桝は含めない
+assert outdoor.exit_at(_p3, (10000, 10000)) == (10000.0, 10000.0) and outdoor.exit_at(_p3, (300, 5000)) == (0.0, 5000.0)
+_g1, _g2, _g3 = [Ns_(x=9000, y=11000)], [Ns_(x=11000, y=9500)], [Ns_(x=1500, y=5000)]
+_o3 = _en._drain_outlets(_p3, [_g1, _g2, _g3], [(0, 5000)])
+assert sorted((p_, len(g_), f_) for p_, g_, f_ in _o3) == [((0.0, 5000.0), 1, True), ((10000.0, 10000.0), 2, False)], _o3
+#   法令順守版は、桝リストの管底が深い桝はその深さから流す。公設桝に届かなくなる店は、これまでどおり起点から計算し直す
+_pt = lambda sd_: (lambda r_: (outdoor.drain_pits(r_, [dict(no=1, xy=[0, 0], to=2, gl=0, inv=-0.7), dict(no=2, xy=[10000, 0], to="sewer", gl=0, inv=-0.8)],
+                                                  (20000, 0), [((0, 1000), 8)], sewer_depth=sd_), {k_: v_ for k_, _, _, v_ in r_.pit_table})[1])(Ns_(sources={}, warnings=[], routes={}, marks=[]))
+assert _pt(1.0) == {1: 0.71, 2: 0.81}, _pt(1.0)
+assert _pt(0.85)[1] < 0.7
+print("OK 三田")

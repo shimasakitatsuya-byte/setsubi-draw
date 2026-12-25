@@ -754,6 +754,37 @@ def skip_yard_pits(pits, yards, holes):
     return keep, left, sorted(drop)
 
 
+def indoor_pits(plan, pits):
+    """図面の汚水桝（建物条件 sewer_pits）のうち、建物の床下にある桝の位置 [(x, y)]（三田 開発図: 倉庫の床下を汚水の主管が通り、桝 M1〜M6 がその上にある）。
+    外壁の線の近く（1m以内）の桝は、図の誤差で内側に見えることがあるので含めない。"""
+    inner = plan.outline.buffer(-1000)
+    return [tuple(map(float, p["xy"])) for p in pits or [] if inner.contains(Point(p["xy"]))]
+
+
+def exit_at(plan, s):
+    """床下の排水の出口の位置。基礎梁の孔 s は外壁の線の上に寄せ、建物の床下の桝はその位置のまま返す。"""
+    s = tuple(map(float, s[:2]))
+    if s in (getattr(plan, "indoor_pits", None) or []):
+        return s
+    p = plan.outline.exterior.interpolate(plan.outline.exterior.project(Point(s)))
+    return p.x, p.y
+
+
+def _pit_arrival(P, to, beg, sewer, slope):
+    """桝の管底の深さ beg から勾配 slope で流したとき、公設桝に着く深さ [m]。"""
+    worst = 0.0
+    for n in P:
+        d, k = beg[n], n
+        while k != "sewer":
+            q = tuple(sewer) if to[k] == "sewer" else P[to[k]]
+            d += slope * math.dist(P[k], q) / 1000
+            k = to[k]
+            if k != "sewer":
+                d = max(d, beg[k])
+        worst = max(worst, d)
+    return worst
+
+
 def drain_pits(R, pits, sewer, outlets, main=0, sewer_depth=None, frost_depth=0.0, as_drawn=False, exit_depth=0.0, deep=None, septic=False,
                relay=None, via=(), yards=()):
     """配置図・屋外排水図の汚水桝のつながり（建物条件 sewer_pits）のとおりに屋外の汚水管を引く（花巻 A-09 の桝1〜27）。
@@ -781,10 +812,16 @@ def drain_pits(R, pits, sewer, outlets, main=0, sewer_depth=None, frost_depth=0.
         start = min(start, max(min(drawn), 0.3))
     # 桝の天端の高さ gl（設計GLからの m）が分かれば、その地面から start だけ掘った所を起点にする
     beg = {p["no"]: start - float(p.get("gl", 0.0)) for p in pits}
+    # 法令順守版: 桝リストの管底は、建物の出口の深さに合わせた値なので、深い方をとる。1/100 以上で流して公設桝に届く店だけ
+    #   （三田 開発図: 桝M4 は床から0.68m。起点の深さだけで計算すると 0.30m になり、床下の管が桝より低くなる）
+    listed = {p["no"]: max(beg[p["no"]], -p["inv"]) for p in pits if p.get("inv") is not None}
+    if len(listed) == len(P) and not as_drawn and sewer_depth and not relay \
+            and _pit_arrival(P, to, listed, sewer, S) <= sewer_depth + 0.005:
+        beg = listed
     load, dep, segs, far = dict.fromkeys(P, 0.0), dict(beg), [], 0.0
     for xy, w in outlets:
         n = min(P, key=lambda k: math.dist(P[k], xy))
-        beg[n] = max([beg[n], exit_depth] + [d_ for a_, d_ in deep or [] if math.dist(a_, xy) < 1])
+        beg[n] = max([beg[n]] + ([exit_depth] if exit_depth else []) + [d_ for a_, d_ in deep or [] if math.dist(a_, xy) < 1])
         size, slope = sizing.drain_size(w, max(75, _pipe_at(R, xy)))
         segs.append((tuple(xy), P[n], f"D {size}A {slope}"))
         load[n] += w

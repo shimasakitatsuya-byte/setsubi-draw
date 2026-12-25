@@ -188,7 +188,11 @@ def back_holes(plan, holes):
     ext, front = plan.outline.exterior, front_test(plan)
     back = unary_union([r.poly for r in getattr(plan, "rooms", None) or [] if r.poly is not None and r.use in BACK_USES])
     ok = []
+    inner = getattr(plan, "indoor_pits", None) or []       # 建物の床下の桝は、いつも作業室・倉庫の側にある
     for h in holes:
+        if tuple(h[:2]) in inner:
+            ok.append(h)
+            continue
         w = ext.interpolate(ext.project(Point(h[:2])))
         if not back.is_empty and back.distance(w) < 700 and not front(w):
             ok.append(h)
@@ -244,8 +248,8 @@ def route(R, plan, pts, sleeves=None, riser_fl=None, main_min=None, proposed=Fal
                 n_back += 1
         if slv:
             far, wall = _near_hole(g, slv)
-            q = ext.interpolate(ext.project(Point(wall)))
-            wall = (q.x, q.y)
+            from .outdoor import exit_at
+            wall = exit_at(plan, wall)
             if main_min:                        # 外壁（基礎梁）に沿って長く走らせず、孔へまっすぐ当てる（嬉野・御所の設備図は売場の端で縦に集め、作業室の間を横へ抜く）
                 d = 100.0
                 along_x = any(abs(ext.distance(Point(wall[0] + s_ * d, wall[1]))) < 1 for s_ in (1, -1))

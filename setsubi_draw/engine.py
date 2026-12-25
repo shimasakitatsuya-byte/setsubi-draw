@@ -251,6 +251,7 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
             finish_notes.append(f"配置図の汚水桝 {'・'.join(map(str, no_))} は、次の桝までの管が低い荷受場の床下（排水ポンプ槽のある所）を通るのでやめ、その分の排水は倉庫の床下を通して"
                                 "荷受場より下流の桝へ出しました（嬉野の設備図と同じ収まり。1店だけの根拠）。床下の管が長くなるので、掃除口の位置を確かめてください（要確認）。")
     plan.sewer_avoid = getattr(cond, "sewer_avoid", None) or []
+    plan.indoor_pits = outdoor.indoor_pits(plan, getattr(cond, "sewer_pits", None)) if getattr(cond, "beam_sleeves", None) else []
     floor_area = sum(r.area_m2 for r in plan.rooms)
     if not cond.total_area:
         cond.total_area = floor_area * max(1, cond.total_floors)
@@ -659,6 +660,9 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
                 else:
                     cl = _cluster(ts, rules.PERIM_CLUSTER * 1000)
                 groups = _drain_outlets(plan, cl, getattr(cond, "beam_sleeves", None))
+                if plan.indoor_pits:
+                    R.warnings.append(f"図面の汚水桝のうち {len(plan.indoor_pits)} か所は建物の床下（床の上に蓋）にあるため、近い器具の排水は外壁へ出さず、床下でじかにつなぎました。"
+                                      "蓋の位置が棚・機器の下にならないか、床下の管が柱の基礎や内側の基礎梁に当たらないかを、構造図で確かめてください（要確認）。")
                 if getattr(cond, "beam_sleeves", None) and getattr(cond, "beam_sleeves_proposed", False):
                     # 構造図に孔の指定がなく「梁貫通位置・径・箇所数は設備図による」（宮若宮田 S-01）→ 設備側から孔を提案する
                     R.warnings.append(f"床下の排水は、設備側で提案した基礎梁の貫通孔（{len(cond.beam_sleeves)} か所）から外へ出しました"
@@ -671,7 +675,7 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
                                       "余裕に足りるかを確認してください。")
                 grid.cold_pen = 60.0
                 for src, g, outside in groups:
-                    _route_pipe(sysk, src, g, outside, "外壁貫通")
+                    _route_pipe(sysk, src, g, outside, "外壁貫通" if outside else "床下の桝へ接続")
                 grid.cold_pen = 0.0
                 outs = [(src, sum(t.load for t in g), any(t.room_id in food_ids for t in g)) for src, g, _ in groups]
                 if not getattr(floor, "case_drain", None) and any(r.use == "shop" for r in plan.rooms) \
@@ -744,7 +748,9 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
                         case_drain.risers(R, cpts, rfl, main=True)
                         if slv:
                             # 基礎梁の孔が決まっている店は、床下の主管を屋外の桝まで描く（上熊本・おいらせ 機械-04）。室の排水が使った孔は避ける
-                            free = [s for s in slv if all(math.dist(s, o[0]) > 700 for o in outs)] or slv
+                            free = ([s for s in slv if all(math.dist(s, o[0]) > 700 for o in outs)] or slv) + plan.indoor_pits
+                            if floor.case_drain.get("exits"):       # 図面に、冷ケースの横主管をつなぐ桝・孔が描いてある店
+                                free = [tuple(map(float, e)) for e in floor.case_drain["exits"]]
                             outs += [(a, w, False) for a, w in case_drain.route(R, plan, cpts, sleeves=free, riser_fl=rfl,
                                                                               main_min=owner_std.DRAIN_MAIN_MIN, proposed=getattr(cond, "beam_sleeves_proposed", False))]
                         else:
@@ -1778,8 +1784,10 @@ def _drain_outlets(plan, groups, sleeves=None):
     if not sleeves:
         return [(_outfall_clear(plan, g), g, True) for g in groups]
     near = lambda g: min(math.hypot(sum(t.x for t in g) / len(g) - x, sum(t.y for t in g) / len(g) - y) for x, y in sleeves)
-    ext, free, out = plan.outline.exterior, [tuple(s) for s in sleeves], {}
-    at = lambda s: (lambda p: (p.x, p.y))(ext.interpolate(ext.project(Point(s))))
+    inner = getattr(plan, "indoor_pits", None) or []       # 建物の床下の桝。孔を通らず、何本でもつなげる
+    sleeves = [tuple(s) for s in sleeves] + inner
+    free, out = list(sleeves), {}
+    at = lambda s: outdoor.exit_at(plan, s)
     for g in sorted(groups, key=near):
         c = (sum(t.x for t in g) / len(g), sum(t.y for t in g) / len(g))
         p0 = _outfall_clear(plan, g, sleeves=sleeves)
@@ -1787,8 +1795,8 @@ def _drain_outlets(plan, groups, sleeves=None):
         if p != p0 and math.dist(p, c) > math.dist(p0, c) + 8000:
             p = p0
         out.setdefault(p, []).extend(g)
-        free = [s for s in free if math.dist(at(s), p) > 1]
-    return [(p, g, True) for p, g in out.items()]
+        free = [s for s in free if s in inner or math.dist(at(s), p) > 1]
+    return [(p, g, p not in inner) for p, g in out.items()]
 
 
 def _outfall_clear(plan, ts, sleeves=None):
@@ -1804,7 +1812,7 @@ def _outfall_clear(plan, ts, sleeves=None):
     avoid = [a for a in avoid if not a.is_empty] + list(plan.fire_lines)
     n = max(40, int(ext.length / 1000))
     if sleeves:
-        sl = [ext.interpolate(ext.project(Point(x, y))) for x, y in sleeves]
+        sl = [Point(outdoor.exit_at(plan, s)) for s in sleeves]
         sl = sorted(sl, key=lambda p: math.hypot(p.x - cx, p.y - cy))
         for p in sl:
             ln = LineString([(cx, cy), (p.x, p.y)])

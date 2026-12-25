@@ -69,6 +69,7 @@ class FloorInfo:
     # 冷ケース（ショーケース）の排水: ピット掘込図（JWW）とその排水点の層・円の半径
     #   例 {"path": "A-22.jww", "layer": "3-1", "radius": 100}（排水点は小円。平面図と共通の文字で位置合わせ）
     #   図が届いていない店は {"points": [[x, y], ...], "note": 根拠}（平面図座標 mm。計算書に仮定と書く）
+    #   "exits": [[x, y], ...] は、図面で冷ケースの横主管の行き先（桝・基礎梁の孔）が決まっている店（beam_sleeves がある店だけ。三田 開発図の桝 M1・M17）
     case_drain: dict = field(default_factory=dict)
 
 
@@ -256,6 +257,7 @@ class BuildingConditions:
     #   あれば外周の環を使わず、この桝のつながりのとおりに屋外の汚水管を引く（花巻 A-09 の桝1〜27）。sewer_main は図面の主管の口径 [A]
     #   桝リストに高さがあれば "gl"（桝の天端・地盤の高さ）と "inv"（管底の高さ）を設計GLからの m で入れる（下が負）。
     #   gl は起点の深さの計算に使い、inv は図面の勾配の点検に使う（今宿 機械-03: 桝15〜18が逆勾配、19〜21が約1/400〜1/1000だった）
+    #   建物の床下にある桝（三田 開発図: 倉庫の床下の M1〜M6）も入れてよい。beam_sleeves がある店では、近い器具の排水を外壁へ出さず、その桝へじかにつなぐ
     sewer_pits: list = field(default_factory=list)
     sewer_main: int = 0
     outdoor_yard: list = field(default_factory=list)   # 空調屋外機置場の線 [[x, y], ...]（平面図座標 mm）。TRIAL・物販の室ごとのパッケージで使う
