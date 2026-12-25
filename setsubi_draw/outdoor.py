@@ -19,6 +19,9 @@ from . import modes, owner_std, rules, sizing
 from .model import Route
 
 
+RELAY_AWAY = 3000.0         # 中継ポンプ槽の位置が外周の管からこれより離れていれば、槽までの管を足す [mm]
+
+
 def _off(plan, key, default):
     """外壁からの離れ [m]。建物条件（敷地境界が近い店）があればそれを使う。"""
     return getattr(plan, key, 0) or default
@@ -397,17 +400,29 @@ def drain(R, plan, outlets, grease=None, label="汚水・雑排水", sewer_depth
                 notes.append(f"{nm_}の床が低いので、手前に落差桝を置き、管底を GL-{start + S * up_ / 1000:.2f}m から GL-{need_:.2f}m へ落としました（滝沢の設備図と同じ形。起点は GL-{start:.2f}m のまま）。")
         spare = spare + [e for e in drops if e not in spare]
 
+    relay_away = False
     if relay:
         d = rg.proj(relay)
         mdeep = deep_run(d, pos)
         segs, pits, mlen_p = gravity_net(R, rg, d, pos, trunk=trunk, obstacles=obst, min_size=perim_min, pit_gap=pit_gap, holes=spare, slope_set=slope)
         pxy = rg.pt(d)
-        R.sources.setdefault((round(pxy[0]), round(pxy[1])), []).append("PU 汚水の中継ポンプ槽（屋外・水中ポンプ2台交互）")
-        pts = rg.arc_pts(d, sD, rg.fwd(d, sD)[0]) if abs(d - sD) > 1 else []
-        segs += [(p, q, f"D 圧送 {pump_a}A") for p, q in zip(pts[:-1], pts[1:])]
+        # 槽が外周の管から離れて描かれている店（日南平野 A-10: 建物から約15m 先のマンホール）は、外周の端から槽まで自然流下でつなぎ、槽から圧送する
+        relay_away = bool(site.get("sewer_relay")) and math.dist(pxy, relay) > RELAY_AWAY
+        relay_at = tuple(map(float, relay)) if relay_away else pxy
+        R.sources.setdefault((round(relay_at[0]), round(relay_at[1])), []).append("PU 汚水の中継ポンプ槽（屋外・水中ポンプ2台交互）")
+        lead = math.dist(pxy, relay_at) / 1000
+        if relay_away:
+            size = max((int(m.group(1)) for *_, lab in segs for m in [re.search(r"(\d+)A", lab)] if m), default=rules.PERIM_MIN)
+            n_l = max(1, math.ceil(lead * 1000 / min(size * 120, pit_gap * 1000 or 1e9)))
+            pts = [(pxy[0] + (relay_at[0] - pxy[0]) * i / n_l, pxy[1] + (relay_at[1] - pxy[1]) * i / n_l) for i in range(n_l + 1)]
+            segs += [(p, q, f"D {size}A {slope_text(S)}") for p, q in zip(pts[:-1], pts[1:])]
+            pits += pts[:-1]
+        else:
+            pts = rg.arc_pts(d, sD, rg.fwd(d, sD)[0]) if abs(d - sD) > 1 else []
+            segs += [(p, q, f"D 圧送 {pump_a}A") for p, q in zip(pts[:-1], pts[1:])]
         near = far = []
-        need = start + S * max(mlen_p, mdeep)
-        notes.append(f"外周の汚水は、屋外の中継ポンプ槽1台に自然流下で集め、公共桝まで圧送管 {pump_a}A で送ります。槽までの最長は {mlen_p:.0f}m で、"
+        need = start + S * (max(mlen_p, mdeep) + lead)
+        notes.append(f"外周の汚水は、屋外の中継ポンプ槽1台に自然流下で集め、公共桝まで圧送管 {pump_a}A で送ります。槽までの最長は {mlen_p + lead:.0f}m で、"
                      f"流入の管底は GL-{need:.2f}m 程度です。{owner_std.SEWER_RELAY}。槽の大きさとポンプの量・揚程は流入量から選びます。"
                      + ("槽の位置は、公共桝に近い外周の端に仮に置きました（建物条件 site_points.sewer_relay で指定できます）。" if not site.get("sewer_relay") else ""))
     elif drawn:
@@ -493,7 +508,9 @@ def drain(R, plan, outlets, grease=None, label="汚水・雑排水", sewer_depth
             pits.append(p_)
             conn_drop = need_ + S * _rest(p_, [pD] + [q for _, q in way(pD)]) - (start + S * max(mlen, mdeep) + S * sum(math.dist(a, b) for a, b in way(pD)) / 1000)
             notes.append(f"最終桝から放流先までの管が通る{nm_}の地盤が低いので、手前に落差桝を置き、管底を GL-{need_:.2f}m まで落としました（管の上の土かぶり {rules.YARD_COVER:g}m）。")
-        for q0, q1 in way(pD):
+        if relay_away:
+            mids = [relay_at]
+        for q0, q1 in way(mids[0]):
             n_c = max(1, math.ceil(math.dist(q0, q1) / gap_c))
             n_c = 1 if relay else n_c
             mids += [(q0[0] + (q1[0] - q0[0]) * i / n_c, q0[1] + (q1[1] - q0[1]) * i / n_c) for i in range(1, n_c + 1)]
@@ -737,6 +754,37 @@ def skip_yard_pits(pits, yards, holes):
     return keep, left, sorted(drop)
 
 
+def indoor_pits(plan, pits):
+    """図面の汚水桝（建物条件 sewer_pits）のうち、建物の床下にある桝の位置 [(x, y)]（三田 開発図: 倉庫の床下を汚水の主管が通り、桝 M1〜M6 がその上にある）。
+    外壁の線の近く（1m以内）の桝は、図の誤差で内側に見えることがあるので含めない。"""
+    inner = plan.outline.buffer(-1000)
+    return [tuple(map(float, p["xy"])) for p in pits or [] if inner.contains(Point(p["xy"]))]
+
+
+def exit_at(plan, s):
+    """床下の排水の出口の位置。基礎梁の孔 s は外壁の線の上に寄せ、建物の床下の桝はその位置のまま返す。"""
+    s = tuple(map(float, s[:2]))
+    if s in (getattr(plan, "indoor_pits", None) or []):
+        return s
+    p = plan.outline.exterior.interpolate(plan.outline.exterior.project(Point(s)))
+    return p.x, p.y
+
+
+def _pit_arrival(P, to, beg, sewer, slope):
+    """桝の管底の深さ beg から勾配 slope で流したとき、公設桝に着く深さ [m]。"""
+    worst = 0.0
+    for n in P:
+        d, k = beg[n], n
+        while k != "sewer":
+            q = tuple(sewer) if to[k] == "sewer" else P[to[k]]
+            d += slope * math.dist(P[k], q) / 1000
+            k = to[k]
+            if k != "sewer":
+                d = max(d, beg[k])
+        worst = max(worst, d)
+    return worst
+
+
 def drain_pits(R, pits, sewer, outlets, main=0, sewer_depth=None, frost_depth=0.0, as_drawn=False, exit_depth=0.0, deep=None, septic=False,
                relay=None, via=(), yards=()):
     """配置図・屋外排水図の汚水桝のつながり（建物条件 sewer_pits）のとおりに屋外の汚水管を引く（花巻 A-09 の桝1〜27）。
@@ -764,10 +812,16 @@ def drain_pits(R, pits, sewer, outlets, main=0, sewer_depth=None, frost_depth=0.
         start = min(start, max(min(drawn), 0.3))
     # 桝の天端の高さ gl（設計GLからの m）が分かれば、その地面から start だけ掘った所を起点にする
     beg = {p["no"]: start - float(p.get("gl", 0.0)) for p in pits}
+    # 法令順守版: 桝リストの管底は、建物の出口の深さに合わせた値なので、深い方をとる。1/100 以上で流して公設桝に届く店だけ
+    #   （三田 開発図: 桝M4 は床から0.68m。起点の深さだけで計算すると 0.30m になり、床下の管が桝より低くなる）
+    listed = {p["no"]: max(beg[p["no"]], -p["inv"]) for p in pits if p.get("inv") is not None}
+    if len(listed) == len(P) and not as_drawn and sewer_depth and not relay \
+            and _pit_arrival(P, to, listed, sewer, S) <= sewer_depth + 0.005:
+        beg = listed
     load, dep, segs, far = dict.fromkeys(P, 0.0), dict(beg), [], 0.0
     for xy, w in outlets:
         n = min(P, key=lambda k: math.dist(P[k], xy))
-        beg[n] = max([beg[n], exit_depth] + [d_ for a_, d_ in deep or [] if math.dist(a_, xy) < 1])
+        beg[n] = max([beg[n]] + ([exit_depth] if exit_depth else []) + [d_ for a_, d_ in deep or [] if math.dist(a_, xy) < 1])
         size, slope = sizing.drain_size(w, max(75, _pipe_at(R, xy)))
         segs.append((tuple(xy), P[n], f"D {size}A {slope}"))
         load[n] += w

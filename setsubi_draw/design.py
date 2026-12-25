@@ -573,8 +573,9 @@ def design_rooms(plan: Plan, opt: Options):
                 d.exhaust_m3h = 0
             sa = 0
         gen_m3h = 0
-        # 設計側で足す売場の有圧換気扇（assumed）に風量がなければ、店の大きさに合った TRIAL の値を入れる
-        vu = [dict(v, m3h=store_air.unit_m3h(v) or ((owner_std.SHOP_EA_SMALL_M3H if opt.small else owner_std.SHOP_EA_MAX_M3H) if u == "shop" and v.get("assumed") else 0.0))
+        # 売場の有圧換気扇に風量がなければ（0 と未記入は同じ扱い）、店の大きさに合った TRIAL の値を入れる
+        shop_blank = u == "shop" and (lambda v: v.get("assumed") or (opt.owner == owner_std.TRIAL and v.get("wall")))
+        vu = [dict(v, m3h=store_air.unit_m3h(v) or (store_air.blank_shop_m3h(sum(r.area_m2 for r in plan.rooms if r.use == "shop"), opt.small, v.get("assumed")) if shop_blank and shop_blank(v) else 0.0))
               for v in (store_air.split_hoods([v for v in opt.vent_units if v["room"] == room.name], getattr(getattr(plan, "outline", None), "exterior", None))
                         if opt.owner == owner_std.TRIAL else [v for v in opt.vent_units if v["room"] == room.name])]
         if vu and opt.ventilation and opt.owner == owner_std.TRIAL and u != "shop":

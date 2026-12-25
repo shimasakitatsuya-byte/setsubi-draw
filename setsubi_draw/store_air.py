@@ -100,6 +100,14 @@ def unit_m3h(v):
     return float(v.get("m3h") or 0)
 
 
+def blank_shop_m3h(area_m2, small=0, assumed=False):
+    """風量が図になく、m3h が 0 か未記入（None）の、TRIAL の売場の有圧換気扇1台の風量 [m3/h]。area_m2 は売場の合計。
+    設計側で足した換気扇（assumed）は機器表の最大の値、意匠図に印のある換気扇は1人毎時20m3 の量から決める。"""
+    if assumed:
+        return float(owner_std.SHOP_EA_SMALL_M3H if small else owner_std.SHOP_EA_MAX_M3H)
+    return float(owner_std.small_shop_fans(area_m2)[1] if small else modes.shop_fan_m3h(area_m2))
+
+
 def grille(q, v=1.5):
     """風量に合う正方形の制気口の一辺 [mm]（面風速 v m/s、50mm 単位）。"""
     return max(150, math.ceil(math.sqrt(q / 3600 / v) * 1000 / 50) * 50)

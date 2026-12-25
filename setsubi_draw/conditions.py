@@ -69,6 +69,7 @@ class FloorInfo:
     # 冷ケース（ショーケース）の排水: ピット掘込図（JWW）とその排水点の層・円の半径
     #   例 {"path": "A-22.jww", "layer": "3-1", "radius": 100}（排水点は小円。平面図と共通の文字で位置合わせ）
     #   図が届いていない店は {"points": [[x, y], ...], "note": 根拠}（平面図座標 mm。計算書に仮定と書く）
+    #   "exits": [[x, y], ...] は、図面で冷ケースの横主管の行き先（桝・基礎梁の孔）が決まっている店（beam_sleeves がある店だけ。三田 開発図の桝 M1・M17）
     case_drain: dict = field(default_factory=dict)
 
 
@@ -131,7 +132,7 @@ class BuildingConditions:
     #   名古屋秋葉 A-10 の層 E-8/E-9（売場の有圧換気扇・惣菜のフード系統）。ある室は計算値・標準値より優先
     #   図面になく設計側で足した換気扇は "assumed": true（計算書に「仮定」と書く）
     #   意匠図に印がなく、売場の台数・位置を過去の店から仮定したときは "design_model": true と "unmarked": true（風量の決め方は印のある店と同じで、計算書に「仮定」と書く）
-    # vent_units の m3h は、図か機器表に風量があるときだけ入れる。型番の印だけなら入れない（None）と、TRIAL標準の風量になる
+    # vent_units の m3h は、図か機器表に風量があるときだけ入れる。型番の印だけなら入れない（None）か 0 にする。どちらも同じ扱いで、TRIAL標準の風量になる
     vent_units: list = field(default_factory=list)
     # 売場の給気ファン [{"room": 室名, "x", "y": 外壁の取入口, "to": [x, y] 吹出口, "m3h": 風量, "label": "FS-1", "via": [[x, y], ...]}]
     #   図面に売場の外気の記載がない店で、1人毎時30m3 の外気を機械で入れる（上熊本 2026-12-22 ユーザー指示）
@@ -256,6 +257,7 @@ class BuildingConditions:
     #   あれば外周の環を使わず、この桝のつながりのとおりに屋外の汚水管を引く（花巻 A-09 の桝1〜27）。sewer_main は図面の主管の口径 [A]
     #   桝リストに高さがあれば "gl"（桝の天端・地盤の高さ）と "inv"（管底の高さ）を設計GLからの m で入れる（下が負）。
     #   gl は起点の深さの計算に使い、inv は図面の勾配の点検に使う（今宿 機械-03: 桝15〜18が逆勾配、19〜21が約1/400〜1/1000だった）
+    #   建物の床下にある桝（三田 開発図: 倉庫の床下の M1〜M6）も入れてよい。beam_sleeves がある店では、近い器具の排水を外壁へ出さず、その桝へじかにつなぐ
     sewer_pits: list = field(default_factory=list)
     sewer_main: int = 0
     outdoor_yard: list = field(default_factory=list)   # 空調屋外機置場の線 [[x, y], ...]（平面図座標 mm）。TRIAL・物販の室ごとのパッケージで使う
