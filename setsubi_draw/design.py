@@ -911,6 +911,13 @@ def design_rooms(plan: Plan, opt: Options):
             area = area + [rm for rm in back if rm not in area]
             # 箱は壁に付くので、便所・冷蔵庫・冷凍庫・物入れの中は避ける
             spots = [rm for rm in back if rm.use in ("corridor", "storage", "workroom") and not any(k in (rm.name or "") for k in AUX_NOT_IN)]
+        elif opt.warm:
+            # 作業室側だけに描かれた図（日南平野 A-10 は4か所で、設備図は風除室と客用便所の前に足して6か所。御所は休憩室が外れ、図5・設備図6）
+            pts = unary_union([Point(p[0], p[1]).buffer(rules.SP_AUX_RADIUS * 1000) for p in opt.aux_points])
+            bare = [rm for rm in plan.rooms if any(k in (rm.name or "") for k in AUX_FRONT) and rm.poly.difference(pts).area > 0.5 * rm.poly.area]
+            if bare:
+                area = area + [rm for rm in bare if rm not in area]
+                spots = [rm for rm in plan.rooms if rm.use in ("corridor", "storage", "workroom", "rest") and not any(k in (rm.name or "") for k in AUX_NOT_IN + ("便", "トイレ", "授乳"))]
         if area:
             if spots is None:                 # 箱は冷蔵庫・冷凍庫の中に置けない（凍結・腐食）。ほかの室の壁で届くなら、そちらから選ぶ（月寒）
                 spots = [rm for rm in plan.rooms if rm.use != "cold"]
@@ -1012,6 +1019,7 @@ def _fill_sp_gaps(plan, designs, terms, drawn=False):
 
 # 補助散水栓: 意匠図にこの数以上描かれていれば、全部描かれている図と見て増やさない（富田林・天理嘉幡は6か所、関片倉は1か所だけ描かれていた）
 AUX_DRAWN_ALL = 3
+AUX_FRONT = ("風除室", "客用", "便房", "休憩")       # 正面側の室。描かれた補助散水栓の円から外れていれば足す
 AUX_NOT_IN = ("冷蔵", "冷凍", "掃除", "金庫", "保管庫", "ポンプ室", "生ごみ", "生ゴミ", "ゴミ")
 
 
