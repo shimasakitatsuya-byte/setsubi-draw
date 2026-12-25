@@ -298,7 +298,9 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
     R.mode = mode
     R.warnings += air_notes + ([grid_note] if grid_note else [])
     if roof_n or (owner_std.is_trial(cond) and plan.party_walls and not opt.ac_units and opt.air_conditioning):
-        R.warnings.append(f"売場の屋外機{f' {roof_n} 台' if roof_n else ''}は、隣の店との界壁があって外壁の前に並べられないため、屋上に置きました（東水巻の空調図: 同時ツイン11組が屋上、売場の1台と作業室側は横の外壁の前。1店だけの根拠）。"
+        R.warnings.append((f"売場の屋外機{f' {roof_n} 台' if roof_n else ''}は、隣の店との界壁があって外壁の前に並べられないため、屋上に置きました（東水巻の空調図: 同時ツイン11組が屋上、売場の1台と作業室側は横の外壁の前。1店だけの根拠）。" if plan.party_walls else
+                           f"空調の屋外機 {roof_n} 台は、建物条件の指定で屋上に置きました。" + getattr(cond, "ac_units_note", "") + "。")
+                          +
                           "屋上の荷重と架台は構造の設計者に、屋根の貫通と防水、点検の上り口は建築の設計者に確かめてください。")
     if owner_std.is_trial(cond):
         gap_ = _unit_number_gap([t.text for t in list(plan.texts) + list(getattr(plan, "other_texts", None) or [])])

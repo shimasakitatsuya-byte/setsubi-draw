@@ -44,6 +44,8 @@ class Options:
     vent_units: list = field(default_factory=list)   # 図面の換気扇（建物条件 vent_units）
     ac_units: list = field(default_factory=list)     # 図面の空調機（建物条件 ac_units）
     aux_points: list = field(default_factory=list)   # 図面の補助散水栓
+    sp_exclude: tuple = ()             # 図面で「スプリンクラー設置なし」の室
+    sp_exclude_basis: str = ""
     sp_points: list = field(default_factory=list)    # 図面のスプリンクラーのヘッド（建物条件 sp_points。sp_points_fixed のときだけ）
     store_inlets: bool = False        # 作業室・惣菜の外気を倉庫の給気口から取る（建物条件 store_inlets）
     store_transfer: bool = True       # 倉庫（100m2以上）の換気扇・送風機を置く（TRIAL標準。おいらせの答えにはない）
@@ -70,6 +72,7 @@ class Options:
                    kitchen_fuel=(getattr(c, "kitchen_fuel", "gas") or "gas").lower(),
                    vent_units=list(getattr(c, "vent_units", None) or []), ac_units=list(getattr(c, "ac_units", None) or []), ac_assumed=bool(getattr(c, "ac_units_note", "")),
                    aux_points=list(getattr(c, "aux_points", None) or []),
+                   sp_exclude=tuple(getattr(c, "sp_exclude", None) or ()), sp_exclude_basis=getattr(c, "sp_exclude_basis", ""),
                    sp_points=[tuple(p[:2]) for p in getattr(c, "sp_points", None) or []] if getattr(c, "sp_points_fixed", False) else [],
                    law=getattr(c, "drawing_mode", "") == "law",
                    warm=owner_std.is_warm_large(c), kinki=owner_std.is_kinki(c), cold_early=owner_std.is_cold_early(c), cold_large=owner_std.is_cold_large(c),
@@ -806,6 +809,12 @@ def design_rooms(plan: Plan, opt: Options):
             elif any(k in nm for k in owner_std.SP_FORCE_NAMES) and in_scope is not None:
                 sp_exc = False
                 sp_inc = True
+        if nm in opt.sp_exclude and not opt.law:
+            in_scope = cold_sp = sp_inc = False
+            d.warnings = [w for w in d.warnings if "ヘッド" not in w]
+            if opt.sprinkler:
+                d.warnings.append("図面の指定で SPヘッドを設けません" + (f"（{opt.sp_exclude_basis}）" if opt.sp_exclude_basis else "")
+                                  + "。補助散水栓で包含。冷蔵庫・冷凍庫は消防法施行規則13条3項に書かれていないので、所轄消防の了解が要る。")
         if sp_exc and opt.sprinkler:
             d.warnings.append("SPヘッドを設けない（消防法施行規則13条3項: 機械室その他これらに類する室）。補助散水栓で包含。")
         drawn = sp_drawn.get(room.id, [])
@@ -888,6 +897,8 @@ def design_rooms(plan: Plan, opt: Options):
             # 箱は壁に付くので、便所・冷蔵庫・冷凍庫・物入れの中は避ける
             spots = [rm for rm in back if rm.use in ("corridor", "storage", "workroom") and not any(k in (rm.name or "") for k in AUX_NOT_IN)]
         if area:
+            if spots is None:                 # 箱は冷蔵庫・冷凍庫の中に置けない（凍結・腐食）。ほかの室の壁で届くなら、そちらから選ぶ（月寒）
+                spots = [rm for rm in plan.rooms if rm.use != "cold"]
             aux = [(t.x, t.y, t.room_id) for t in _place_hydrants(plan, rules.SP_AUX_RADIUS * 1000, area=area, fixed=opt.aux_points, spots=spots)]
         else:                              # 全室にヘッドがあっても、図面に描かれた補助散水栓は残す（苫小牧錦岡 A-10）
             aux = [(x, y, min(plan.rooms, key=lambda r: r.poly.distance(Point(x, y))).id) for x, y in opt.aux_points]
@@ -989,7 +1000,7 @@ AUX_DRAWN_ALL = 3
 AUX_NOT_IN = ("冷蔵", "冷凍", "掃除", "金庫", "保管庫", "ポンプ室", "生ごみ", "生ゴミ", "ゴミ")
 
 
-def _place_hydrants(plan: Plan, r_mm: float, area=None, fixed=(), spots=None):
+def _place_hydrants(plan: Plan, r_mm: float, area=None, fixed=(), spots=None, extra=()):
     """廊下等の共用部の壁際に、階の全域（area指定時はその室群）を半径rで包含するよう貪欲法で配置する。
 
     spots を渡すと、まずその室の壁際だけから選び、届かない所が残ったときに全部の候補から足す。"""
@@ -1019,7 +1030,7 @@ def _place_hydrants(plan: Plan, r_mm: float, area=None, fixed=(), spots=None):
     gx, gy = np.meshgrid(np.arange(minx, maxx, 1000.0), np.arange(miny, maxy, 1000.0))
     gx, gy = gx.ravel(), gy.ravel()
     m = contains_xy(floor, gx, gy)
-    S = S0 = np.c_[gx[m], gy[m]]
+    S = S0 = np.r_[np.c_[gx[m], gy[m]], np.array(extra, float).reshape(-1, 2)]
     C = np.array([(p.x, p.y) for p, _ in cands])
     cen = floor.centroid   # 被覆数が同じなら階の中心に近い（共用部中央の）位置を優先
     dc = np.hypot(C[:, 0] - cen.x, C[:, 1] - cen.y)
@@ -1048,4 +1059,11 @@ def _place_hydrants(plan: Plan, r_mm: float, area=None, fixed=(), spots=None):
             if rest and not (d[i] & ~d[rest].any(axis=0)).any():
                 keep = rest
         chosen = [chosen[k] for k in keep]
+    if not extra and area is not None and chosen:
+        # 1m の格子では室の隅の漏れが見えない（月寒の青果冷蔵庫）。0.3m² を超えて残る室があれば、その隅も点に加えて置き直す
+        cover = unary_union([p.buffer(r_mm - 20, 32) for p, _ in chosen])
+        left = [g for g in (rm.poly.difference(cover) for rm in area) if g.area > 3e5]
+        if left:
+            pts = [q for g in left for h in getattr(g, "geoms", [g]) for q in h.convex_hull.exterior.coords]
+            return _place_hydrants(plan, r_mm, area, fixed, spots, pts)
     return [Terminal("FH", p.x, p.y, rid, 1, "消火栓", radius=r_mm) for p, rid in chosen]

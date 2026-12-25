@@ -83,7 +83,7 @@ def case_deep(R, cond):
 
 def case_rise(cond):
     """孔の管底から床スラブの下まで、冷ケースの横主管が使える高さ [m]。"""
-    return (cond.drain_start_depth or 0.45) + CASE_FL - cond.slab_t - CASE_PIPE
+    return (cond.drain_start_depth or 0.45) + (getattr(cond, "fl_height", 0) or CASE_FL) - cond.slab_t - CASE_PIPE
 
 
 def _low_yard_sewers(R, yards):
@@ -244,6 +244,23 @@ def run(R, cond):
         for p in R.penetrations:
             k[p.system] = k.get(p.system, 0) + 1
         add("法規", "防火区画の貫通", "・".join(f"{rules.SYSTEMS[s][0]} {n}" for s, n in k.items()) + " か所（全部に処理・FDの印）" if k else "なし", OK)
+    # ---- 床のピットと床下の排水管
+    for pit in getattr(cond, "floor_pits", None) or []:
+        need = pit["depth"] + cond.slab_t + CASE_PIPE - (getattr(cond, "fl_height", 0) or CASE_FL)      # ピットの底のスラブの下を通る管の管底 [設計GLから]
+        n, worst = 0, 0.0
+        for rt in R.routes.get("D", []):
+            for a, b, _ in rt.segments:
+                for ln in pit["lines"]:
+                    p = LineString([a, b]).intersection(LineString(ln))
+                    if p.is_empty or not plan.outline.contains(p.centroid):
+                        continue
+                    c = p.centroid
+                    n += 1
+                    worst = max(worst, need + (abs(c.x - rt.source[0]) + abs(c.y - rt.source[1])) / 1000 / 100)
+        if n:
+            start = cond.drain_start_depth or 0.45
+            add("自然法則", f"床下の排水管が{pit['name']}（FL-{pit['depth'] * 1000:.0f}）の下を通れるか",
+                f"交差 {n} か所。ピットの下で管底 GL-{need:.2f}m 以深、1/100 で外壁では GL-{worst:.2f}m（起点の深さ GL-{start:.2f}m）", OK if worst <= start + 0.005 else ASK)
     # ---- 汚水と雨水の交差（平面の交点。高さは管底で確かめる）
     D = [LineString([a, b]) for rt in R.routes.get("D", []) for a, b, lab in rt.segments]
     RD = [LineString([a, b]) for rt in R.routes.get("RD", []) for a, b, lab in rt.segments]
@@ -260,7 +277,7 @@ def run(R, cond):
         over = [] if soft else [m for m in far if m / 100 > rise + 0.005]
         if far:
             add("自然法則", "冷ケースの床下の横主管が、床スラブの下に収まるか",
-                f"孔の管底から床スラブの下まで使える高さ 約{rise:.2f}m（1階の床を設計GL+{CASE_FL}m と見て）。1/100 で入る長さは約{rise * 100:.0f}mまで。"
+                f"孔の管底から床スラブの下まで使える高さ 約{rise:.2f}m（1階の床を設計GL+{getattr(cond, "fl_height", 0) or CASE_FL}m と見て）。1/100 で入る長さは約{rise * 100:.0f}mまで。"
                 + (f"超える系統: 孔まで {'・'.join(f'{m}m' for m in over)}。" if over else f"最も長い系統 {far[0]}m")
                 + (f"。{len(soft)} 系統は 1/{1 / min(soft.values()):.0f} に緩めて収めた。1/100 より緩いことを下水道の担当に確かめる" if soft else "")
                 + ("この系統は孔を使わず梁の下を通した（管底 " + "・".join(f"GL-{d:.2f}m" for _, d, _ in cu) + "）。"

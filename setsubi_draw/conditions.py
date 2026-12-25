@@ -165,7 +165,15 @@ class BuildingConditions:
     #   消防の同意図など、設備の位置と確かめた図のときだけ sp_points_fixed=True にする。描かれた位置に置き、法令順守版は届かない所に足す
     sp_points: list = field(default_factory=list)
     sp_points_fixed: bool = False
+    # 図面に「スプリンクラー設置なし」と書かれた室の名前（月寒 A-18: 防火区画の面積の表で、日配も含む冷蔵庫・冷凍庫9室）。
+    #   落としどころ版はその室にヘッドを置かず、補助散水栓で包む。法令順守版は規則13条3項に書かれていない室なのでヘッドを置く
+    sp_exclude: list = field(default_factory=list)
+    sp_exclude_basis: str = ""
     aux_points: list = field(default_factory=list)   # 図面の補助散水栓の位置 [[x, y]]。先に置き、足りない範囲だけ追加する
+    # 床のピット（冷媒ピット・冷ケースピット）[{"name": "冷媒ピット", "depth": 0.35, "lines": [[[x, y], ...], ...]}]（depth は FL から底まで m、平面図座標 mm）。
+    #   床下の排水管がピットの底のスラブの下を通れるかを点検する（月寒 A-33 FL-350）
+    floor_pits: list = field(default_factory=list)
+    fl_height: float = 0.0             # 1階の床の高さ [m]（設計GLから。0=0.15。月寒 S-08 は 0.10）
     drain_start_depth: float = 0.0     # 屋外排水の起点の管底深さ [m]（設計GLから。基礎梁の下を通す・構内の地盤が設計GLより低い等。0=標準）
     drain_start_note: str = ""         # その理由
     # 梁下通し: 排水管を基礎梁の孔ではなく梁の下に通す店の、基礎梁の下端の深さ [m]（設計GLから。構造図の基礎梁リスト。名古屋秋葉 S-21 FB1 は 0.35）。0=指定なし
