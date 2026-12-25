@@ -254,6 +254,7 @@ class BuildingConditions:
     sewer_candidates: list = field(default_factory=list)
     # 放流先までの屋外の汚水管を通さない範囲 [[x0, y0, x1, y1], ...]（平面図座標 mm）: 冷凍機置場の基礎、キュービクル、車路の勾配部分など、掘り返せない所
     sewer_avoid: list = field(default_factory=list)
+    sewer_pump: bool = False           # True = 公共桝に自然流下で届く計算でも、汚水を中継ポンプ槽に集めて圧送する（槽の位置はソフトが決める）
     # 量水器から建物までの給水引込み管 [A]（配置図・給水計画に口径があればその値。0=標準の50A）。量水器の口径とは別の値
     water_entry: int = 0
     # 配置図・屋外排水図に描かれた汚水桝 [{"no": 番号, "xy": [x, y], "to": 次の桝の番号 または "sewer"（公設桝）}]。

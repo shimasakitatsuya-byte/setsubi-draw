@@ -1170,3 +1170,35 @@ assert [_os.air_movers(a_, True) for a_ in (1487, 3808, 4209, 4922)] == [3, _os.
 _big, _far = [(i_ * 2000, 0) for i_ in range(6)], [(60000, 0), (62000, 0)]
 assert sorted(map(len, _cd._join_small([_big, [(18000, 0)], _far]))) == [2, 7] and _cd._join_small([[(0, 0)]]) == [[(0, 0)]]
 print("OK 日南平野")
+
+# 山鹿店の答え合わせ: 印のないフードのファン、鮮魚の空調、余裕の小さい店の中継ポンプ槽とその位置
+_yh = [{"room": "惣菜作業室", "w": w_, "d": d_, "typo": False, "x": x_, "y": y_} for w_, d_, x_, y_ in ((750.0, 2100.0, 51000, 3000), (1300.0, 1200.0, 53000, 3000), (1190.0, 1050.0, 56000, 5000))]
+_yv = lambda: [{"room": "惣菜作業室", "x": 0, "y": 3000, "m3h": 0, "label": "フライヤー", "hood": [750, 2100], "at": [1000, 3000]},
+               {"room": "惣菜作業室", "x": 0, "y": 3600, "m3h": 0, "label": "スチコン", "hood": [1300, 1200], "at": [3000, 3000]}]
+def _yf(room_, extra_=()):
+    v_ = _yv() + list(extra_)
+    with mock19_.patch.object(store_air, "read_hoods", return_value={"惣菜作業室": _yh}):
+        n_ = engine._detail_hoods(Ns_(detail_plans=["x"]), Ns_(rooms=[Room(id=0, poly=room_, name="惣菜作業室", use="workroom")], outline=box(0, 0, 40000, 30000)), Ns_(vent_units=v_))
+    return v_, n_
+_v, _n1 = _yf(box(0, 0, 9000, 9000))
+assert len(_v) == 3 and _v[2]["at"] == [[6000, 5000]] and store_air.unit_m3h(_v[2]) == 1350 and any("1台（1,350 m3/h）足しました" in t_ for t_ in _n1), (_v, _n1)
+assert _v[2]["x"] == 0 and all(abs(_v[2]["y"] - y_) >= os_.HOOD_OUTLET_PITCH - 50 for y_ in (3000, 3600)), _v[2]
+assert _yf(box(0, 0, 5000, 9000))[0][2]["at"] == [[4475, 5000]]           # 文字が引出し線の先にあって室の外に出たら、室の中へ戻す
+assert len(_yf(box(0, 0, 9000, 9000), [{"room": "惣菜作業室", "x": 0, "y": 4200, "m3h": 0, "label": "器具洗浄機", "hood": [1050, 1190], "at": [6000, 5000]}])[0]) == 3   # 印が全部ある店はそのまま
+assert [os_.ac_kw("鮮魚作業室", a_, warm=True) for a_ in (54.5, 53.6, 51.0, 48.2)] == [12.5, 12.5, 12.5, 10.0]
+def _yr(depth_, outs_, gentle_=True, pump_=False, **k_):
+    r_ = Ns_(routes={}, sources={}, warnings=[])
+    od_.drain(r_, Ns_(outline=box(0, 0, 100000, 60000), texts=[], other_texts=[], site={"sewer": [104000, 30000]}, single_relay=True, gentle_sewer=gentle_, sewer_pump=pump_), outs_, sewer_depth=depth_, perim_min=150, trunk=True, **k_)
+    return [k2_ for k2_, v_ in r_.sources.items() if any("中継ポンプ槽" in n_ for n_ in v_)], r_
+_one = [((20000, 0), 20), ((60000, 0), 20)]             # どちらも正面を通って右へ流れる。右の端まで 110m
+_d0 = ru16_.PIT_START_DEPTH + 1.12 + 0.03            # 最長 112m と、公共桝までの約3m がちょうど届く深さ
+_pt, _rr = _yr(_d0 + 0.15, _one)
+assert len(_pt) == 1 and math.dist(_pt[0], (60000 + ru16_.RELAY_AFTER * 1000, 0)) < 2000 and any("余裕が約" in w_ for w_ in _rr.warnings), (_pt, _rr.warnings)
+assert _yr(_d0 + 0.15, _one, False)[0] == []                                        # 法令順守版は自然流下のまま
+_nr = _yr(_d0 + 0.32, _one)                                                           # 余裕が今宿・上熊本くらいあれば自然流下のまま、注意だけ出す
+assert _nr[0] == [] and any("余裕は約0.3" in w_ for w_ in _nr[1].warnings), _nr[1].warnings
+assert not any("余裕は約" in w_ for w_ in _yr(_d0 + 1.5, _one)[1].warnings)
+assert _yr(_d0 + 1.5, _one, pump_=True)[0] == _pt and _yr(None, _one, False, True)[0] == _pt   # 建物条件 sewer_pump でポンプを選べる（公共桝の深さが分からない店でも）
+_pt = _yr(0.6, _one + [((60000, 60000), 20)])[0]                                      # 両側から流れ込むときは、公共桝に近い端に置く
+assert len(_pt) == 1 and abs(_pt[0][1] - 30000) < 1500 and _pt[0][0] >= 100000, _pt
+print("OK 山鹿の答え合わせ")

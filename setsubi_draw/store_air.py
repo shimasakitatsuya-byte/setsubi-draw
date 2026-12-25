@@ -14,7 +14,7 @@ import re
 import unicodedata
 
 from shapely.geometry import LineString, Point
-from shapely.ops import unary_union
+from shapely.ops import nearest_points, unary_union
 
 from . import modes, owner_std, rules
 from .model import Route, Terminal
@@ -43,7 +43,7 @@ def hood_dims(texts):
         if typo:
             a, b = (a / 10, b) if a > b else (a, b / 10)
         r = min(rooms, key=lambda q: math.dist((hx, hy), q[:2]))[2]
-        out.setdefault(r, []).append({"room": r, "w": a, "d": b, "typo": typo})
+        out.setdefault(r, []).append({"room": r, "w": a, "d": b, "typo": typo, "x": hx, "y": hy})
     return out
 
 
@@ -63,6 +63,43 @@ def read_hoods(paths):
 def hood_m3h(w, d):
     """面速 0.3m/s × 開口面積（mm）の排気量 [m3/h]。10 m3/h 単位に切り上げる。"""
     return math.ceil(w * d / 1e6 * rules.HOOD_FACE_V * 3600 / 10) * 10
+
+
+def hood_fan(used, size, hoods, wall=None, room=None):
+    """平面詳細図にフードの寸法があるのに、意匠図に換気扇の印がない1つ分のファンを作る。
+    フードの位置は、同じ詳細図のほかのフードとの位置の差から出す（詳細図と平面図は原点だけが違い、縮尺と向きは同じ）。
+    詳細図の文字は引出し線の先にあり、フードから 2m ほどずれることがあるので、室 room の外に出たら、フードが壁に付いて収まる所へ戻す。
+    吐出口は、いちばん近いフードの吐出口から外壁 wall に沿って HOOD_OUTLET_PITCH ずつずらした空いた所に置く。"""
+    key = lambda a, b: (min(a, b), max(a, b))
+    want = next(h for h in hoods if key(h["w"], h["d"]) == size)
+    shifts = []
+    for v in used:
+        hs, at = v["hood"], v.get("at")
+        if not at:
+            continue
+        hs, at = (hs if isinstance(hs[0], (list, tuple)) else [hs]), (at if isinstance(at[0], (list, tuple)) else [at])
+        for wd, p in zip(hs, at) if len(hs) == len(at) else ():
+            h = next((h for h in hoods if key(h["w"], h["d"]) == key(*wd)), None)
+            if h and h.get("x") is not None:
+                shifts.append((p[0] - h["x"], p[1] - h["y"]))
+    at = None
+    if shifts and want.get("x") is not None:
+        mid = lambda q: sorted(q)[len(q) // 2]
+        at = [[want["x"] + mid([d[0] for d in shifts]), want["y"] + mid([d[1] for d in shifts])]]
+    if at and room is not None:
+        inner = room.buffer(-min(size) / 2)
+        if not inner.is_empty and not inner.contains(Point(at[0])):
+            q = nearest_points(inner, Point(at[0]))[0]
+            at = [[q.x, q.y]]
+    base = min(used, key=lambda v: math.dist((v["x"], v["y"]), at[0])) if at else used[0]
+    x, y = base["x"], base["y"]
+    if wall is not None:
+        s0, busy = wall.project(Point(x, y)), [(v["x"], v["y"]) for v in used]
+        x, y = next(((q.x, q.y) for k in range(1, 40) for s in (k, -k)
+                     for q in [wall.interpolate((s0 + s * owner_std.HOOD_OUTLET_PITCH) % wall.length)]
+                     if all(math.dist((q.x, q.y), u) > owner_std.HOOD_OUTLET_PITCH - 50 for u in busy)), (x, y))
+    return dict({"room": base["room"], "x": x, "y": y, "m3h": 0, "hood": list(size), "label": f"フード {size[0]:.0f}×{size[1]:.0f}（意匠図に換気扇の印なし）"},
+                **({"at": at} if at else {}))
 
 
 def split_hoods(vu, wall=None):
