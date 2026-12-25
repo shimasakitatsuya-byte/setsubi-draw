@@ -445,7 +445,7 @@ def drain(R, plan, outlets, grease=None, label="汚水・雑排水", sewer_depth
         near = far = []
         need = start + S * (max(mlen_p, mdeep) + lead)
         notes.append(f"外周の汚水は、屋外の中継ポンプ槽1台に自然流下で集め、公共桝まで圧送管 {pump_a}A で送ります。槽までの最長は {mlen_p + lead:.0f}m で、"
-                     f"流入の管底は GL-{need:.2f}m 程度です。{owner_std.SEWER_RELAY}。槽の大きさとポンプの量・揚程は流入量から選びます。"
+                     f"流入の管底は GL-{need:.2f}m 程度です（勾配だけの計算。桝ごとに1〜2cmの落差を付けると、日南平野の設備図は同じ条件の計算より約0.5m深い GL-1.99m でした。槽の深さは桝リストを作って決める）。{owner_std.SEWER_RELAY}。槽の大きさとポンプの量・揚程は流入量から選びます。"
                      + ("槽の位置は、公共桝に近い外周の端に仮に置きました（建物条件 site_points.sewer_relay で指定できます）。" if not site.get("sewer_relay") else ""))
     elif drawn:
         dps = [rg.proj(q) for q in drawn]

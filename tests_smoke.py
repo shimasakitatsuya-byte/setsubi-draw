@@ -1143,3 +1143,30 @@ cM_ = lambda **k_: Ns_(**{**dict(sewer_candidates=[[-20000, 30000, -2.2, "左の
 assert odM_.pick_sewer(pM_, cM_())[:2] == ((130000.0, 60000.0), 6.2)
 assert odM_.pick_sewer(pM_, cM_(site_points={"sewer": (0, 0)})) is None and odM_.pick_sewer(pM_, cM_(sewer_candidates=[])) is None
 print("OK 箕面森町の答え合わせ")
+
+# 日南平野店の答え合わせ: 倉庫が裏の壁の中ほどまである店の端の壁、正面側の補助散水栓、エアー搬送ファン、小さい冷ケースの系統
+from setsubi_draw import case_drain as _cd
+_box = lambda i_, x0, y0, x1, y1, n_, u_: Room(id=i_, poly=box(x0, y0, x1, y1), name=n_, use=u_)
+#   売場の裏の壁は角から 37m だけで、中ほど（43m）は倉庫。奥の列が倉庫の L 字で、右が作業室
+_n = [_box(0, 0, 0, 37000, 71000, "店舗(1)", "shop"), _box(1, 37000, 8000, 67000, 60000, "店舗(2)", "shop"), _box(2, 37000, 60000, 86000, 71000, "倉庫", "storage"),
+      _box(3, 67000, 8000, 79000, 60000, "惣菜作業室", "workroom"), _box(4, 79000, 0, 86000, 60000, "通路", "corridor"),
+      _box(5, 37000, 0, 42000, 8000, "風除室", "corridor"), _box(6, 42000, 0, 50000, 8000, "客用トイレ", "toilet"), _box(7, 50000, 0, 79000, 8000, "事務室", "office")]
+_pn = Plan(rooms=_n, walls=[], texts=[], fixtures=[], outline=uu_([r_.poly for r_ in _n]))
+_pn.site = {"front": (40000, -20000)}
+_e = _sa._shop_end(_pn)
+assert _e and _e[0].length == 71000 and _e[0].centroid.x == 0 and (_e[2].x, _e[2].y) == (0, 71000) and _e[1].centroid.y == 71000, _e
+#   給気口は、倉庫が裏の壁の中ほどより先まである店では正面側の角から並べ、排気扇に近ければ今までの並びに戻す
+_in = _sa._end_inlets(_e[2], _e[0], [(0, 60000), (0, 35000)], [], front=True)
+assert [round(p_[1]) for p_ in _in] == [18400, 14800, 11200, 7600, 4000], _in
+assert [round(p_[1]) for p_ in _sa._end_inlets(_e[2], _e[0], [(0, 60000)], [])] == [44000, 40000, 36000, 32000, 28000]
+assert _sa._end_inlets(_e[2], _e[0], [(0, 5000)], [], front=True) == _sa._end_inlets(_e[2], _e[0], [(0, 5000)], [])
+_ax = lambda warm_, pts_: [(t_.x, t_.y) for t_ in _ds.design_rooms(_pn, _ds.Options(warm=warm_, aux_points=pts_, **kw15_))[1]["SP"] if t_.label == "補助散水栓"]
+_back = [[80000, 58000], [80000, 45000], [80000, 30000]]
+_got = _ax(True, _back)
+assert _got[:3] == [tuple(p_) for p_ in _back] and len(_got) > 3 and len(_ax(False, _back)) == 3, _got
+assert all(r_.poly.difference(uu_([Point(p_).buffer(15000, 64) for p_ in _got])).area < 1e6 for r_ in (_n[5], _n[6]))
+assert len(_ax(True, _back + [[43000, 9000]])) == 4                    # 正面側も描かれていれば足さない
+assert [_os.air_movers(a_, True) for a_ in (1487, 3808, 4209, 4922)] == [3, _os.air_movers(3808), 5, _os.air_movers(4922)] and _os.air_movers(4209) == _os.air_movers(4209, False) != 5
+_big, _far = [(i_ * 2000, 0) for i_ in range(6)], [(60000, 0), (62000, 0)]
+assert sorted(map(len, _cd._join_small([_big, [(18000, 0)], _far]))) == [2, 7] and _cd._join_small([[(0, 0)]]) == [[(0, 0)]]
+print("OK 日南平野")

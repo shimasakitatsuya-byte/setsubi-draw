@@ -224,6 +224,25 @@ def back_holes(plan, holes):
     return ok or holes
 
 
+JOIN_FEW = 2             # この数以下の排水点しかない系統は、近くの系統につなぐ
+JOIN_REACH = 12000       # つなぐ相手までの距離の上限 [mm]
+
+
+def _join_small(groups):
+    """排水点が1〜2か所だけの系統は、単独で作業室の床下を横切らせず、近くの系統へつなぐ
+    （日南平野: 売場の壁際に1か所だけ離れた冷ケースを、8.9m 先の系統へ壁沿いにつなぎ、全体で2系統）。"""
+    groups = [list(g) for g in groups]
+    for g in sorted(groups, key=len):
+        if len(g) > JOIN_FEW:
+            break
+        near = [(min(math.dist(p, q) for p in g for q in h), i) for i, h in enumerate(groups) if h is not g]
+        if near and min(near)[0] <= JOIN_REACH:
+            h = groups[min(near)[1]]
+            h.extend(g)
+            groups = [k for k in groups if k is not g]
+    return groups
+
+
 def _near_hole(g, holes):
     """排水点の組 g から直角に曲がって届く長さが最も短い (排水点, 孔)。"""
     return min(((p, h) for p in g for h in holes), key=lambda t: abs(t[0][0] - t[1][0]) + abs(t[0][1] - t[1][1]))
@@ -243,7 +262,7 @@ def route(R, plan, pts, sleeves=None, riser_fl=None, main_min=None, proposed=Fal
     groups = _cluster(pts, rules.CASE_CLUSTER * 1000)
     if slv and main_min:                       # 同じ孔から出る系統は、床下で1本にまとめる（嬉野の設備図は北側と南側の2系統）
         by = {}
-        for g in groups:
+        for g in _join_small(groups):
             by.setdefault(_near_hole(g, slv)[1], []).extend(g)
         used = [h for h in back_holes(plan, slv + [tuple(p) for p in used]) if h not in slv] if used else []
         groups = []
