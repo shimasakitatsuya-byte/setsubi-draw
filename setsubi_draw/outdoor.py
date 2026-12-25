@@ -217,6 +217,28 @@ def _pipe_at(R, xy):
 TANK_DRAIN = "受水槽の水抜き・オーバーフロー"
 
 
+PICK_PIT_DEEP = 1.2       # 候補の人孔・桝の、ふたから管底までの深さの仮定 [m]
+
+
+def pick_sewer(plan, cond):
+    """建物条件 sewer_candidates から公共桝の位置を選ぶ。戻り値 ((x, y), 管底の深さ [m], 説明)。候補がないか、sewer が決まっていれば None。
+    荷受場のある倉庫の側に近い順に見て、建物の外周の半分と候補までの長さを 1/100 で下げて届く、最初の物。どれも届かなければ、いちばん深い物。"""
+    c = [(float(v[0]), float(v[1]), float(v[2]), v[3] if len(v) > 3 else "人孔") for v in getattr(cond, "sewer_candidates", None) or []]
+    if not c or (cond.site_points or {}).get("sewer") or getattr(plan, "outline", None) is None:
+        return None
+    back = [r.poly for r in plan.rooms if r.use in ("workroom", "storage", "corridor", "cold")]
+    store = [r.poly for r in plan.rooms if r.use == "storage"]          # 荷受場（トラック出入口）は倉庫の側にある
+    m = unary_union(store or back).centroid if store or back else plan.outline.centroid
+    ring = plan.outline.exterior
+    need = lambda v: 0.45 + (ring.length / 2 + ring.distance(Point(v[:2]))) / 1000 / 100
+    c.sort(key=lambda v: m.distance(Point(v[:2])))
+    ok = [v for v in c if PICK_PIT_DEEP - v[2] >= need(v)]
+    x, y, gl, nm = ok[0] if ok else min(c, key=lambda v: v[2])
+    d = PICK_PIT_DEEP - gl
+    return (x, y), round(d, 2), (f"公共桝の位置がどの図にもないため、現況測量図の候補 {len(c)} か所から、倉庫（荷受場）に近く自然流下で届く「{nm}」（ふた GL{gl:+.2f}m、管底 GL-{d:.2f}m と仮定）を選びました。"
+                                 + ("" if ok else "どの候補も自然流下では届かない計算です。") + "下水道の台帳で位置と深さを確かめてください。")
+
+
 def drain(R, plan, outlets, grease=None, label="汚水・雑排水", sewer_depth=None, frost_depth=0.0, septic=False, slope=0.0,
           existing=False, trunk=False, extra=None, perim_min=None, start_depth=0.0, start_note="", pit_gap=0.0, holes=None, deep=None):
     """平屋の屋外排水。deep = ほかより深い出口 [((x, y), 管底 m)]。outlets / grease = [((x, y) 外壁の出口, 負荷DFU)]。

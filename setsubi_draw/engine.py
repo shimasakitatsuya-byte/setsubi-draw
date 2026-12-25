@@ -222,6 +222,12 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
                 finish_notes.append("配置図に「浄化槽」があり公設汚水桝がないため、汚水・雑排水の放流先を合併浄化槽としました。")
         except Exception as ex:
             finish_notes.append(f"配置図を読めませんでした: {ex}")
+    pick_ = outdoor.pick_sewer(plan, cond) if floor.level == min(f.level for f in cond.floors) else None
+    if pick_:
+        cond.site_points = dict(cond.site_points or {}, sewer=pick_[0])
+        cond.sewer_depth = cond.sewer_depth or pick_[1]
+        cond.site_assumed = cond.site_assumed or "公共桝の位置は現況測量図の人孔から選んだ仮定"
+        finish_notes.append(pick_[2])
     sp_ = getattr(cond, "site_points", None) or {}
     if sp_ and floor.level == min(f.level for f in cond.floors):
         plan.site = dict(plan.site or {"sewer": None, "meter": None, "main": None, "rain": None, "sewer_depth": 0.0})
@@ -439,7 +445,7 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
             total = sum(t.load for t in ts)
             hood = all(getattr(t, "hood", False) for t in ts)
             rt = router.segments(grid, parent, lambda c, load=load, total=total, s=sysk, hood=hood:
-                                 f"{s} {sizing.hood_duct_size(load.get(c, 0)) if hood else sizing.duct_size(load.get(c, 0), load.get(c, 0) >= total * 0.99)}")
+                                 f"{s} {sizing.hood_duct_size(load.get(c, 0), opt.warm) if hood else sizing.duct_size(load.get(c, 0), load.get(c, 0) >= total * 0.99)}")
             R.routes.setdefault(sysk, []).append(Route(sysk, (p.x, p.y), ts, rt))
 
     if far_side:
@@ -751,7 +757,9 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
                             free = ([s for s in slv if all(math.dist(s, o[0]) > 700 for o in outs)] or slv) + plan.indoor_pits
                             if floor.case_drain.get("exits"):       # 図面に、冷ケースの横主管をつなぐ桝・孔が描いてある店
                                 free = [tuple(map(float, e)) for e in floor.case_drain["exits"]]
-                            outs += [(a, w, False) for a, w in case_drain.route(R, plan, cpts, sleeves=free, riser_fl=rfl,
+                            wat_ = (cond.site_points or {}).get("meter_via") or []          # 給水の引込みに決めた孔は、排水の出口にしない
+                            used_ = [] if floor.case_drain.get("exits") else [s for s in slv if tuple(s) not in {tuple(f) for f in free} and all(math.dist(s, w) > 700 for w in wat_)]
+                            outs += [(a, w, False) for a, w in case_drain.route(R, plan, cpts, sleeves=free, riser_fl=rfl, used=used_,
                                                                               main_min=owner_std.DRAIN_MAIN_MIN, proposed=getattr(cond, "beam_sleeves_proposed", False))]
                         else:
                             # 孔の指定がない店も、床下の主管を屋外の桝まで設備工事で描く（日向日知屋・下関長府・桂川土居 機械-04）
