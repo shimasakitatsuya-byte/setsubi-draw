@@ -49,6 +49,7 @@ class Options:
     store_transfer: bool = True       # 倉庫（100m2以上）の換気扇・送風機を置く（TRIAL標準。おいらせの答えにはない）
     law: bool = False                 # 法令順守版（建物条件 drawing_mode。modes.py）
     warm: bool = False                # TRIAL の温暖地の大きい店（owner_std.is_warm_large）
+    cold_six: bool = False            # 上のうち、売場の排気扇を2台にまとめない店（owner_std.is_cold_six_fans）
     cold_early: bool = False          # TRIAL の寒冷地の大きい店で、意匠図が2019年まで（owner_std.is_cold_early）
     cold_large: bool = False          # TRIAL の寒冷地の大きい店
     kinki: bool = False               # TRIAL の近畿の大きい店（owner_std.is_kinki）
@@ -72,7 +73,7 @@ class Options:
                    aux_points=list(getattr(c, "aux_points", None) or []),
                    sp_points=[tuple(p[:2]) for p in getattr(c, "sp_points", None) or []] if getattr(c, "sp_points_fixed", False) else [],
                    law=getattr(c, "drawing_mode", "") == "law",
-                   warm=owner_std.is_warm_large(c), kinki=owner_std.is_kinki(c), cold_early=owner_std.is_cold_early(c), cold_large=owner_std.is_cold_large(c),
+                   warm=owner_std.is_warm_large(c), kinki=owner_std.is_kinki(c), cold_early=owner_std.is_cold_early(c), cold_six=owner_std.is_cold_six_fans(c), cold_large=owner_std.is_cold_large(c),
                    small=owner_std.is_trial(c) and owner_std.is_small(c.total_area),
                    store_transfer=c.store_transfer if getattr(c, "store_transfer", None) is not None else
                    not ((getattr(c, "cold_region", False) or (owner_std.is_trial(c) and owner_std.is_small(c.total_area))) and any(v.get("wall") for v in getattr(c, "vent_units", None) or [])),
@@ -426,6 +427,8 @@ def design_rooms(plan: Plan, opt: Options):
             ach = owner_std.ach_m3h(nm_, A, room.ceiling_h, opt.small, opt.warm or opt.cold_early)
             if hit and "喫煙" in hit[0] and opt.warm:
                 hit = (hit[0], owner_std.SMOKING_WARM, hit[2], "FE 消音型の排気ファン（温暖地の大きい店）")
+            elif hit and "喫煙" in hit[0] and opt.cold_early:
+                hit = (hit[0], owner_std.SMOKING_COLD_EARLY, hit[2], "FE 消音型の排気ファン（滝沢・十和田東）")
             rate = owner_std.rate_m3h(nm_, A) if u in rules.HABITABLE else None
             if any(k in nm_ for k in owner_std.VENT_NONE):
                 d.exhaust_m3h, trial_sa, d.vent_req_m3h = 0, 0, 0
@@ -445,7 +448,7 @@ def design_rooms(plan: Plan, opt: Options):
                 low = owner_std.barrier_free_min(A) if (opt.warm or opt.cold_early) and any(k in nm_ for k in ("便房", "福祉")) else 0
                 d.exhaust_m3h = max(ach[0], low, d.exhaust_m3h if u in rules.HABITABLE else 0)
                 d.exhaust_basis = (f"TRIAL標準: 天井換気扇 {ach[1]}回/h × {A:.1f}m2 × {room.ceiling_h or owner_std.VENT_CH}m = {ach[0]} m3/h"
-                                   "（" + ("小型店の今宿" if opt.small and "客用" in nm_ else "滝沢・名古屋秋葉・天理嘉幡" if opt.cold_early and "客用" in nm_ else "名古屋秋葉・天理嘉幡" if opt.warm and "客用" in nm_ else "名古屋秋葉・上熊本・おいらせ・花巻") + "の機器表から逆算した回数）")
+                                   "（" + ("小型店の今宿" if opt.small and "客用" in nm_ else "滝沢・十和田東・名古屋秋葉・天理嘉幡" if opt.cold_early and "客用" in nm_ else "名古屋秋葉・天理嘉幡" if opt.warm and "客用" in nm_ else "名古屋秋葉・上熊本・おいらせ・花巻") + "の機器表から逆算した回数）")
                 if low > ach[0]:
                     d.exhaust_basis += f" → 便房の下限 {low} m3/h（{"日向日知屋・都農" if low < owner_std.BARRIER_FREE_MIN_WARM else "天理嘉幡・関片倉"}の機器表）"
             elif u == "workroom" and not any(k in nm_ for k in ("惣菜", "検収")) and not (nm_ and "寿司" in nm_ and opt.sushi_hood_m3h) \

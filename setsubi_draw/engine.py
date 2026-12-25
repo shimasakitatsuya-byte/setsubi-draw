@@ -308,7 +308,7 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
     if mode == modes.LAW and owner_std.is_trial(cond) and opt.ventilation and not getattr(cond, "supply_fans", None):
         store_air.fill_shop_exhaust(plan, designs, terms, opt, R.warnings, sum(p[2] for p in store_in))
     if mode == modes.PRACTICE and owner_std.is_trial(cond):
-        store_air.trim_shop_exhaust(plan, designs, R.warnings, opt.small, opt.cold_region, sum(p[2] for p in store_in), opt.cold_early,
+        store_air.trim_shop_exhaust(plan, designs, R.warnings, opt.small, opt.cold_region, sum(p[2] for p in store_in), opt.cold_six,
                                     bool(getattr(cond, "design_date", "")))
     R.warnings += hood_note
     R.warnings += finish_notes
@@ -1084,7 +1084,7 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
     _given_items(R, cond)
     if owner_std.is_trial(cond) and opt.ventilation:
         store_air.place(R, plan, designs, getattr(cond, "supply_fans", None), opt.small, mode == modes.PRACTICE, getattr(cond, "shop_inlet_avoid", None),
-                        store_in, opt.warm, cond, opt.cold_early)
+                        store_in, opt.warm, cond, opt.cold_six)
     if owner_std.is_trial(cond) and getattr(cond, "cold_region", False):
         _cold_heaters(R, plan)
     _place_extinguishers(R, plan, cond)

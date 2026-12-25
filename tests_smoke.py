@@ -822,13 +822,22 @@ early16_ = dataclasses.replace(cold16_, design_date="2019-09-30")
 assert [os_.is_cold_early(c_) for c_ in (cold16_, early16_, dataclasses.replace(cold16_, design_date="2020-05-13"), dataclasses.replace(early16_, cold_region=False),
                                          dataclasses.replace(early16_, total_area=2000), dataclasses.replace(early16_, owner_standard=""))] == [False, True, False, False, False, False]
 assert os_.ac_kw("青果作業室", 52.9, cold=True) == 12.5 and os_.ac_kw("青果作業室", 52.9) == 10.0 and os_.ac_kw("青果作業室", 28, True, cold=True) == 2.2
+# 十和田東の答え合わせ: 意匠図 2019-11-27 の店は、客用トイレと喫煙室は滝沢と同じ、売場の排気扇は2020年からの店と同じ2台
+mid16_ = dataclasses.replace(cold16_, design_date="2019-11-27")
+assert [(os_.is_cold_early(c_), os_.is_cold_six_fans(c_)) for c_ in (early16_, mid16_, dataclasses.replace(cold16_, design_date="2020-05-13"), cold16_)] == \
+    [(True, True), (True, False), (False, False), (False, False)]
+for early_, q_ in ((True, 1000), (False, 900)):
+    d16_, _ = design.design_rooms(NS(rooms=[Room(id=0, poly=box(0, 0, 2000, 2000), name="喫煙室", use="rest")]),
+                                  design.Options(sprinkler=False, owner="trial", cold_large=True, cold_early=early_))
+    assert d16_[0].exhaust_m3h == q_, (early_, d16_[0].exhaust_m3h)
 def fans16_(**k_):
     r_ = [NS_(id=0, name="店舗(1)", use="shop", area_m2=4074.7, poly=box_(0, 0, 70000, 58000)), NS_(id=1, name="風除室", use="corridor", area_m2=50, poly=box_(30000, -5000, 40000, 0))]
     v_ = [{"room": "店舗(1)", "x": 70000, "y": y_, "m3h": 2160, "wall": True, "design_model": True} for y_ in (30000, 36000, 42000, 48000)] \
         + [{"room": "店舗(1)", "x": x_, "y": 58000, "m3h": 2160, "wall": True, "design_model": True} for x_ in (55000, 64000)]
-    d_ = NS_(room=r_[0], vent_units=v_, exhaust_m3h=12960, exhaust_basis="")
+    d_ = NS_(room=r_[0], vent_units=v_, exhaust_m3h=12960, exhaust_basis="", warnings=["売場は平面図の記載どおり壁付の有圧換気扇 6 台（計 12960 m3/h）で排気します"])
     w_ = []
     store_air.trim_shop_exhaust(NS_(outline=box_(0, 0, 70000, 58000), rooms=r_, desiccant=False), [d_], w_, cold=True, **k_)
+    assert not d_.warnings or f"{len(d_.vent_units)} 台（計 {d_.exhaust_m3h:.0f} m3/h）" in d_.warnings[0], d_.warnings
     return [v["m3h"] for v in d_.vent_units], w_
 q16_, w16_ = fans16_(early=True, dated=True)
 assert q16_ == [2720] * 6 and "滝沢" in w16_[0], (q16_, w16_)
