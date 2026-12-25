@@ -1073,3 +1073,17 @@ _R = Ns_(sources={}, warnings=[], routes={"D": [Rt14_("D", (0, 0), [], [((0, 0),
 _en._trap_pits(_R, Ns_(outline=box(-100, 0, 9000, 9000)), [((0, 0), [_dry], None), ((5000, 0), [_dry, _wet], None)])
 assert _R.sources == {(0, -500): ["屋外桝（トラップ付き・間接排水の出口）"]} and len(_R.warnings) == 1
 print("OK 月寒の答え合わせ")
+
+# 箕面森町店: 売場の有圧換気扇の風量は、0 と未記入（None・項目なし）を同じに扱う。法令順守版が 0 で割って止まらない
+from setsubi_draw import store_air as _sa, modes as _mo
+_fan = lambda **k_: dict({"room": "売場", "x": 0.0, "y": 5000.0, "label": "有圧換気扇", "wall": True, "design_model": True}, **k_)
+_q = [[v_["m3h"] for v_ in _vent("売場", "shop", vent_units=[f_]).vent_units] for f_ in (_fan(), _fan(m3h=None), _fan(m3h=0), _fan(m3h=1230))]
+assert _q == [[_mo.shop_fan_m3h(300)]] * 3 + [[1230]], _q
+assert _vent("売場", "shop", vent_units=[_fan(m3h=0, assumed=True)]).vent_units[0]["m3h"] == _os.SHOP_EA_MAX_M3H
+assert _sa.blank_shop_m3h(1906.27, 2) == _os.small_shop_fans(1906.27)[1] and _sa.blank_shop_m3h(3808.2) == 2540
+_opt = _ds.Options(sprinkler=False, owner="trial", vent_units=[_fan(m3h=0)])
+_pl = Ns_(rooms=[Room(id=0, poly=box(0, 0, 30000, 10000), name="売場", use="shop")], outline=box(0, 0, 30000, 10000))
+_dd, _tm = _ds.design_rooms(_pl, _opt); _w = []
+_sa.fill_shop_exhaust(_pl, _dd, {"OA": []}, _opt, _w)
+assert _w and _dd[0].exhaust_m3h >= _dd[0].vent_req_m3h, (_w, _dd[0].exhaust_m3h)
+print("OK 箕面森町")
