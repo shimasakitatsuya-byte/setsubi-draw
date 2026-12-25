@@ -45,8 +45,12 @@ def vent_size(drain_a: int) -> int:
     return drain_a
 
 
-def hood_duct_size(q_m3h: float) -> str:
-    """フード1台に1本の排気ダクト（TRIAL）。風速 HOOD_DUCT_V 以下で選び、HOOD_DUCT_MIN より細くしない。"""
+def hood_duct_size(q_m3h: float, warm: bool = False) -> str:
+    """フード1台に1本の排気ダクト（TRIAL）。風速 HOOD_DUCT_V 以下で選び、HOOD_DUCT_MIN より細くしない。
+    温暖地の大きい店（warm）の惣菜のフードは角ダクト（owner_std.HOOD_RECT）。"""
+    side = next((s for q, s in owner_std.HOOD_RECT if q_m3h <= q), 0) if warm else 0
+    if side:
+        return f"{side}x{side}"
     d = math.sqrt(4 * q_m3h / 3600 / owner_std.HOOD_DUCT_V / math.pi) * 1000
     fit = [s for s in rules.SPIRAL_D if s >= max(d, owner_std.HOOD_DUCT_MIN) and s <= rules.DUCT_MAX_H]
     return f"φ{fit[0]}" if fit else duct_size(q_m3h, True)

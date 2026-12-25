@@ -447,8 +447,11 @@ def design_rooms(plan: Plan, opt: Options):
             nm_ = room.name or ""
             hit = next((v for v in owner_std.VENT if v[0] in nm_), None)
             ach = owner_std.ach_m3h(nm_, A, room.ceiling_h, opt.small, opt.warm or opt.cold_early)
+            m2 = owner_std.m2_m3h(nm_, A) if opt.warm else None
             if hit and "喫煙" in hit[0] and opt.warm:
-                hit = (hit[0], owner_std.SMOKING_WARM, hit[2], "FE 消音型の排気ファン（温暖地の大きい店）")
+                hit = (hit[0], owner_std.smoking_warm(plan.rooms), hit[2], "FE 消音型の排気ファン（温暖地の大きい店。800〜1,200 と店で分かれる）")
+            elif opt.warm and any(k in nm_ for k, _ in owner_std.VENT_FIX_WARM):
+                hit = ("授乳", next(v for k, v in owner_std.VENT_FIX_WARM if k in nm_), 0, "FE 天井換気扇（箕面森町・日向日知屋・都農）")
             elif hit and "喫煙" in hit[0] and opt.cold_early:
                 hit = (hit[0], owner_std.SMOKING_COLD_EARLY, hit[2], "FE 消音型の排気ファン（滝沢・十和田東）")
             rate = owner_std.rate_m3h(nm_, A, opt.small) if u in rules.HABITABLE else None
@@ -456,6 +459,9 @@ def design_rooms(plan: Plan, opt: Options):
                 d.exhaust_m3h, trial_sa, d.vent_req_m3h = 0, 0, 0
                 d.persons = 0
                 d.exhaust_basis = "TRIAL標準: 専用の換気扇を置かない（おいらせ・花巻の機器表になし。通路・倉庫との開口か扉のガラリ〔建築工事〕による）"
+            elif m2:
+                d.exhaust_m3h = max(m2[0], d.exhaust_m3h if u in rules.HABITABLE else 0)
+                d.exhaust_basis = f"TRIAL標準: 天井換気扇 {m2[1]:g}m3/h・m2 × {A:.1f}m2 → {d.exhaust_m3h:.0f} m3/h（温暖地の大きい店の機器表。10単位で切上げ）"
             elif rate:
                 # 休憩室・事務室: 計算の人数の目安（3〜5m2/人）ではなく、2店の機器表に共通の床面積あたりの風量で決める
                 N_ = owner_std.VENT_RATE_N
@@ -474,9 +480,9 @@ def design_rooms(plan: Plan, opt: Options):
                 if low > ach[0]:
                     d.exhaust_basis += f" → 便房の下限 {low} m3/h（{"日向日知屋・都農" if low < owner_std.BARRIER_FREE_MIN_WARM else "天理嘉幡・関片倉"}の機器表）"
             elif u == "workroom" and not any(k in nm_ for k in ("惣菜", "検収")) and not (nm_ and "寿司" in nm_ and opt.sushi_hood_m3h) \
-                    and math.ceil(owner_std.VENT_ACH_WORK * A * h / 10) * 10 > d.exhaust_m3h:
-                d.exhaust_m3h = math.ceil(owner_std.VENT_ACH_WORK * A * h / 10) * 10
-                d.exhaust_basis = f"TRIAL標準: 作業室の一般換気 {owner_std.VENT_ACH_WORK}回/h × {A:.1f}m2 × {h}m = {d.exhaust_m3h:.0f} m3/h（おいらせ 機械-12・花巻 機械-13）"
+                    and owner_std.work_m3h(nm_, A, h, opt.warm)[0] > d.exhaust_m3h:
+                d.exhaust_m3h, why_ = owner_std.work_m3h(nm_, A, h, opt.warm)
+                d.exhaust_basis = f"TRIAL標準: 作業室の一般換気 {why_}"
             elif hit:
                 d.exhaust_m3h = max(hit[1], d.exhaust_m3h if u in rules.HABITABLE else 0)
                 if d.exhaust_m3h > hit[1]:
@@ -581,7 +587,7 @@ def design_rooms(plan: Plan, opt: Options):
         if vu and opt.ventilation and opt.owner == owner_std.TRIAL and u != "shop":
             # 意匠図の換気扇は位置と型番だけが確かな店が多い。風量が空（0）なら、過去の店の回数で室の大きさから決める（フードの分は別に数える）。
             #   御所は過去の店の風量をそのまま入れて外れた（生ごみ庫 450 に対し答え 310。回数で決めれば 12.2m2 で 310）
-            std_ = math.ceil(owner_std.VENT_ACH_WORK * A * h / 10) * 10 if u == "workroom" else d.exhaust_m3h
+            std_ = owner_std.work_m3h(room.name, A, h, opt.warm)[0] if u == "workroom" else d.exhaust_m3h
             gen_ = [v for v in vu if not v.get("hood")]
             blank = [v for v in gen_ if not v["m3h"]]
             left_ = max(0.0, std_ - sum(w["m3h"] for w in gen_))
@@ -598,9 +604,9 @@ def design_rooms(plan: Plan, opt: Options):
             if opt.owner == owner_std.TRIAL and u == "workroom" and any(v.get("hood") for v in vu) \
                     and all(v.get("hood") for v in vu if not v.get("wall")):       # 図に天井扇の記載がある室（名古屋秋葉）には足さない
                 # フードとは別に、室の一般換気の天井扇（24時間換気）が要る（おいらせ FE-9 鮮魚 380・FE-12 惣菜 460）
-                gen_m3h = math.ceil(owner_std.VENT_ACH_WORK * A * h / 10) * 10
+                gen_m3h, why_ = owner_std.work_m3h(room.name, A, h, opt.warm)
                 d.exhaust_m3h = q = q + gen_m3h
-                d.exhaust_basis += f"・一般換気 {owner_std.VENT_ACH_WORK}回/h {gen_m3h} m3/h"
+                d.exhaust_basis += f"・一般換気 {why_}"
             if u == "shop":
                 d.warnings = [w for w in d.warnings if not w.startswith("売場に")]
                 d.warnings.append(("売場の給気と釣り合わせるため、壁付の" if all(v.get("assumed") or v.get("unmarked") for v in vu) else "売場は平面図の記載どおり壁付の") + f"有圧換気扇 {len(vu)} 台（計 {q:.0f} m3/h）で排気します"
@@ -648,6 +654,7 @@ def design_rooms(plan: Plan, opt: Options):
                 for q_ in at:
                     t = Terminal("EA", q_[0], q_[1], room.id, v["m3h"] / len(at), "EA " + v["label"])
                     t.outlet = (v["x"], v["y"])
+                    t.outlet_assumed = bool(v.get("assumed"))
                     t.hood = bool(v.get("hood")) and opt.owner == owner_std.TRIAL
                     terms["EA"].append(t)
             for (x, y) in _grid_points(room, 1, 300) if gen_m3h else []:
@@ -911,6 +918,13 @@ def design_rooms(plan: Plan, opt: Options):
             area = area + [rm for rm in back if rm not in area]
             # 箱は壁に付くので、便所・冷蔵庫・冷凍庫・物入れの中は避ける
             spots = [rm for rm in back if rm.use in ("corridor", "storage", "workroom") and not any(k in (rm.name or "") for k in AUX_NOT_IN)]
+        elif opt.warm:
+            # 作業室側だけに描かれた図（日南平野 A-10 は4か所で、設備図は風除室と客用便所の前に足して6か所。御所は休憩室が外れ、図5・設備図6）
+            pts = unary_union([Point(p[0], p[1]).buffer(rules.SP_AUX_RADIUS * 1000) for p in opt.aux_points])
+            bare = [rm for rm in plan.rooms if any(k in (rm.name or "") for k in AUX_FRONT) and rm.poly.difference(pts).area > 0.5 * rm.poly.area]
+            if bare:
+                area = area + [rm for rm in bare if rm not in area]
+                spots = [rm for rm in plan.rooms if rm.use in ("corridor", "storage", "workroom", "rest") and not any(k in (rm.name or "") for k in AUX_NOT_IN + ("便", "トイレ", "授乳"))]
         if area:
             if spots is None:                 # 箱は冷蔵庫・冷凍庫の中に置けない（凍結・腐食）。ほかの室の壁で届くなら、そちらから選ぶ（月寒）
                 spots = [rm for rm in plan.rooms if rm.use != "cold"]
@@ -1012,7 +1026,32 @@ def _fill_sp_gaps(plan, designs, terms, drawn=False):
 
 # 補助散水栓: 意匠図にこの数以上描かれていれば、全部描かれている図と見て増やさない（富田林・天理嘉幡は6か所、関片倉は1か所だけ描かれていた）
 AUX_DRAWN_ALL = 3
+AUX_FRONT = ("風除室", "客用", "便房", "休憩")       # 正面側の室。描かれた補助散水栓の円から外れていれば足す
 AUX_NOT_IN = ("冷蔵", "冷凍", "掃除", "金庫", "保管庫", "ポンプ室", "生ごみ", "生ゴミ", "ゴミ")
+
+
+def _fewer_hydrants(chosen, cands, ok, S, C, r_mm, n_fixed):
+    """補助散水栓を1か所ずつ選んだ後で、2か所を1か所に置き換えても全部包めるなら、少ない方に直す（図面の位置の n_fixed か所は動かさない）。
+
+    1か所ずつ選ぶと、先に置いた物のせいで最後に小さな漏れが残り、1か所多くなる（三田・箕面森町・都農・嬉野: 7か所 → 6か所。答えは 6・6・6・5）。"""
+    import numpy as np
+    from itertools import combinations
+    if not len(S):
+        return chosen
+    idx = np.flatnonzero(ok)
+    D = np.hypot(C[idx, None, 0] - S[None, :, 0], C[idx, None, 1] - S[None, :, 1]) <= r_mm
+    better = True
+    while better:
+        better = False
+        d = np.array([np.hypot(S[:, 0] - p.x, S[:, 1] - p.y) <= r_mm for p, _ in chosen])
+        for out in combinations(range(n_fixed, len(chosen)), 2):
+            left = ~np.delete(d, out, axis=0).any(axis=0)          # この2か所を外すと届かなくなる点
+            hit = np.flatnonzero(D[:, left].all(axis=1))
+            if len(hit):
+                chosen = [c for k, c in enumerate(chosen) if k not in out] + [cands[idx[hit[0]]]]
+                better = True
+                break
+    return chosen
 
 
 def _place_hydrants(plan: Plan, r_mm: float, area=None, fixed=(), spots=None, extra=()):
@@ -1073,7 +1112,7 @@ def _place_hydrants(plan: Plan, r_mm: float, area=None, fixed=(), spots=None, ex
             rest = [k for k in keep if k != i]
             if rest and not (d[i] & ~d[rest].any(axis=0)).any():
                 keep = rest
-        chosen = [chosen[k] for k in keep]
+        chosen = _fewer_hydrants([chosen[k] for k in keep], cands, ok, S0, C, r_mm, len(fixed or ()))
     if not extra and area is not None and chosen:
         # 1m の格子では室の隅の漏れが見えない（月寒の青果冷蔵庫）。0.3m² を超えて残る室があれば、その隅も点に加えて置き直す
         cover = unary_union([p.buffer(r_mm - 20, 32) for p, _ in chosen])

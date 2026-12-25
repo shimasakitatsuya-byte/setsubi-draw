@@ -544,7 +544,7 @@ for a_, n_ in ((2912.17, 12), (3808.2, 16), (4085.475, 17), (4208.8, 18), (4261.
     assert os_.shop_ac_count(un15_(n_), sh15_(a_), True, True)[1] == "", (a_, n_)
 u15_, w15_ = os_.shop_ac_count(un15_(13) + un15_(3, -30000), sh15_(2912.17), True, True)
 assert len(u15_) == 12 and all(a_["x"] > 0 for a_ in u15_) and "12 組" in w15_
-assert len(os_.shop_ac_count(un15_(16), sh15_(2912.17), False, True)[0]) == 16 and len(os_.shop_ac_count(un15_(9), sh15_(4923), True, True)[0]) == 9
+assert len(os_.shop_ac_count(un15_(16), sh15_(2912.17), False, True)[0]) == 16 and len(os_.shop_ac_count(un15_(9), sh15_(4923), True, True, True)[0]) == 9          # 須恵旅石はデシカント空調の併用なので足さない
 assert os_.shop_ac_count(un15_(17), sh15_(3775), True, False) == (un15_(17), "")          # 寒冷地は触らない
 assert [os_.ac_kw(n_, a_, warm=True) for n_, a_ in (("精肉作業室", 51.45), ("惣菜作業室", 56.38), ("事務室", 34.8), ("事務室", 24.7), ("鮮魚作業室", 50.95), ("精肉作業室", 66.4), ("テナント事務室", 7.8))] \
     == [12.5, 14.0, 7.1, 7.1, 12.5, 14.0, 3.6]
@@ -1103,3 +1103,70 @@ _pt = lambda sd_: (lambda r_: (outdoor.drain_pits(r_, [dict(no=1, xy=[0, 0], to=
 assert _pt(1.0) == {1: 0.71, 2: 0.81}, _pt(1.0)
 assert _pt(0.85)[1] < 0.7
 print("OK 三田")
+
+# 三田店の答え合わせ: 売場の25kWの空調が図の印で足りなければ足す、事務室・喫煙室の排気は作業室側の外壁、補助散水栓は1か所に置き換えられる2か所を残さない
+u16_, w16_ = os_.shop_ac_count(un15_(16), sh15_(4261.7), True, True)
+assert len(u16_) == 18 and [a_["x"] for a_ in u16_[16:]] == [None, None] and "2 組を足し" in w16_
+assert len(os_.shop_ac_count(un15_(16), sh15_(4261.7), False, True)[0]) == 16                       # 法令順守版は知らせるだけ
+assert len(os_.shop_ac_count([dict(a_, at=[[0, 0]]) for a_ in un15_(16)], sh15_(4261.7), True, True)[0]) == 16   # 室内機まで描かれた店は図のまま
+assert [os_.side_vent(n_) for n_ in ("事務室", "喫煙室", "休憩室", "客用トイレ(男)", "テナント事務室")] == [True, True, False, False, False]
+_pw = Ns_(outline=box(0, 0, 40000, 30000), party_walls=[], rooms=[Room(id=0, poly=box(0, 10000, 34000, 30000), name="店舗(1)", use="shop"), Room(id=1, poly=box(34000, 5000, 40000, 25000), name="青果作業室", use="workroom"),
+                                                                  Room(id=2, poly=box(10000, 0, 16000, 5000), name="風除室", use="corridor")])
+_oa = Ns_(ac_units=u16_[:16] + [dict(room="青果作業室", x=40000, y=20000, kw=12.5)] + u16_[16:], vent_units=[dict(x=40000, y=18900)])
+_en._roof_units(_pw, _oa)
+_new = [(a_["x"], a_["y"]) for a_ in _oa.ac_units[17:]]
+assert len(_new) == 2 and all(x_ == 40000 and abs(y_ - 20000) >= 1149 and abs(y_ - 18900) >= 1000 for x_, y_ in _new) and abs(_new[0][1] - _new[1][1]) >= 1149, _new
+import numpy as _np
+_S = _np.array([[x_, 0.0] for x_ in range(0, 21)]); _cd = [(Point(0, 0), 0), (Point(20, 0), 0), (Point(10, 0), 0)]
+_C = _np.array([[p_.x, p_.y] for p_, _ in _cd])
+from setsubi_draw import design as _dg
+assert [p_.x for p_, _ in _dg._fewer_hydrants(_cd[:2], _cd, _np.array([True] * 3), _S, _C, 10, 0)] == [10.0]
+assert len(_dg._fewer_hydrants(_cd[:2], _cd, _np.array([True] * 3), _S, _C, 10, 1)) == 2             # 図面の位置は動かさない
+print("OK 三田の答え合わせ")
+
+# 箕面森町の答え合わせ: 温暖地の大きい店の換気は床面積×係数の切上げ、惣菜のフードは角ダクト、長い冷ケースの主管は2つの孔へ、公共桝は現況測量図の候補から選ぶ
+from setsubi_draw import owner_std as osM_, sizing as szM_, case_drain as cdM_, outdoor as odM_
+assert [osM_.work_m3h(n_, a_, 2.7, True)[0] for n_, a_ in (("青果作業室", 52.79), ("鮮魚作業室", 50.96), ("寿司作業室", 17.02), ("精肉作業室", 46.96), ("惣菜作業室", 54.77))] == [430, 410, 140, 380, 440]
+assert [osM_.m2_m3h(n_, a_)[0] for n_, a_ in (("客用トイレ(男)", 14.17), ("客用トイレ(女)", 17.02), ("従業員トイレ(女)", 12.42), ("生ごみ庫", 11.78), ("福祉型便房", 5.04), ("福祉型便房", 4.62), ("福祉型便房", 6.24),
+                                                       ("テナント事務室", 7.4))] == [360, 430, 320, 300, 130, 130, 160, 60]
+assert osM_.m2_m3h("トイレ前通路", 20) is None and osM_.m2_m3h("検収作業室", 20, True) is None and osM_.m2_m3h("事務室", 30) is None
+assert osM_.work_m3h("鮮魚作業室", 50, 2.7, False)[0] == math.ceil(osM_.VENT_ACH_WORK * 50 * 2.7 / 10) * 10
+assert [szM_.hood_duct_size(q_, True) for q_ in (390, 1350, 1550, 1750)] == ["φ200", "300x300", "350x350", "350x350"]
+gb_ = lambda w_: [Room(id=0, poly=box(0, 0, w_, 4000), name="生ごみ庫", use="storage")]
+assert (osM_.smoking_warm(gb_(3000)), osM_.smoking_warm(gb_(4500)), osM_.smoking_warm([])) == (1100, 800, 800)
+gM_ = [(10000, y_) for y_ in (0, 7000, 14000, 40000, 47000, 54000, 61000)]
+assert sorted(len(k_) for k_ in cdM_.split_long(gM_, [(30000, 0), (30000, 61000)])) == [3, 4]
+assert cdM_.split_long(gM_, [(30000, 0)]) == [gM_] and cdM_.split_long(gM_[:3], [(30000, 0), (30000, 61000)]) == [gM_[:3]]
+assert sorted(len(k_) for k_ in cdM_.split_long(gM_, [(30000, 0)], [(30000, 61000)])) == [3, 4]      # 空いた孔が1つなら、室の排水が使った孔も候補にする
+pM_ = Ns_(rooms=[Room(id=0, poly=box(80000, 0, 90000, 60000), name="作業室", use="workroom")], outline=box(0, 0, 90000, 60000))
+cM_ = lambda **k_: Ns_(**{**dict(sewer_candidates=[[-20000, 30000, -2.2, "左の桝"], [110000, 30000, 2.0, "右の高い人孔"], [130000, 60000, -5.0, "右の低い人孔"]], site_points={}), **k_})
+assert odM_.pick_sewer(pM_, cM_())[:2] == ((130000.0, 60000.0), 6.2)
+assert odM_.pick_sewer(pM_, cM_(site_points={"sewer": (0, 0)})) is None and odM_.pick_sewer(pM_, cM_(sewer_candidates=[])) is None
+print("OK 箕面森町の答え合わせ")
+
+# 日南平野店の答え合わせ: 倉庫が裏の壁の中ほどまである店の端の壁、正面側の補助散水栓、エアー搬送ファン、小さい冷ケースの系統
+from setsubi_draw import case_drain as _cd
+_box = lambda i_, x0, y0, x1, y1, n_, u_: Room(id=i_, poly=box(x0, y0, x1, y1), name=n_, use=u_)
+#   売場の裏の壁は角から 37m だけで、中ほど（43m）は倉庫。奥の列が倉庫の L 字で、右が作業室
+_n = [_box(0, 0, 0, 37000, 71000, "店舗(1)", "shop"), _box(1, 37000, 8000, 67000, 60000, "店舗(2)", "shop"), _box(2, 37000, 60000, 86000, 71000, "倉庫", "storage"),
+      _box(3, 67000, 8000, 79000, 60000, "惣菜作業室", "workroom"), _box(4, 79000, 0, 86000, 60000, "通路", "corridor"),
+      _box(5, 37000, 0, 42000, 8000, "風除室", "corridor"), _box(6, 42000, 0, 50000, 8000, "客用トイレ", "toilet"), _box(7, 50000, 0, 79000, 8000, "事務室", "office")]
+_pn = Plan(rooms=_n, walls=[], texts=[], fixtures=[], outline=uu_([r_.poly for r_ in _n]))
+_pn.site = {"front": (40000, -20000)}
+_e = _sa._shop_end(_pn)
+assert _e and _e[0].length == 71000 and _e[0].centroid.x == 0 and (_e[2].x, _e[2].y) == (0, 71000) and _e[1].centroid.y == 71000, _e
+#   給気口は、倉庫が裏の壁の中ほどより先まである店では正面側の角から並べ、排気扇に近ければ今までの並びに戻す
+_in = _sa._end_inlets(_e[2], _e[0], [(0, 60000), (0, 35000)], [], front=True)
+assert [round(p_[1]) for p_ in _in] == [18400, 14800, 11200, 7600, 4000], _in
+assert [round(p_[1]) for p_ in _sa._end_inlets(_e[2], _e[0], [(0, 60000)], [])] == [44000, 40000, 36000, 32000, 28000]
+assert _sa._end_inlets(_e[2], _e[0], [(0, 5000)], [], front=True) == _sa._end_inlets(_e[2], _e[0], [(0, 5000)], [])
+_ax = lambda warm_, pts_: [(t_.x, t_.y) for t_ in _ds.design_rooms(_pn, _ds.Options(warm=warm_, aux_points=pts_, **kw15_))[1]["SP"] if t_.label == "補助散水栓"]
+_back = [[80000, 58000], [80000, 45000], [80000, 30000]]
+_got = _ax(True, _back)
+assert _got[:3] == [tuple(p_) for p_ in _back] and len(_got) > 3 and len(_ax(False, _back)) == 3, _got
+assert all(r_.poly.difference(uu_([Point(p_).buffer(15000, 64) for p_ in _got])).area < 1e6 for r_ in (_n[5], _n[6]))
+assert len(_ax(True, _back + [[43000, 9000]])) == 4                    # 正面側も描かれていれば足さない
+assert [_os.air_movers(a_, True) for a_ in (1487, 3808, 4209, 4922)] == [3, _os.air_movers(3808), 5, _os.air_movers(4922)] and _os.air_movers(4209) == _os.air_movers(4209, False) != 5
+_big, _far = [(i_ * 2000, 0) for i_ in range(6)], [(60000, 0), (62000, 0)]
+assert sorted(map(len, _cd._join_small([_big, [(18000, 0)], _far]))) == [2, 7] and _cd._join_small([[(0, 0)]]) == [[(0, 0)]]
+print("OK 日南平野")

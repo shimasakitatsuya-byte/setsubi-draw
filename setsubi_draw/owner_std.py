@@ -136,6 +136,47 @@ VENT_ACH_SMALL = {"客用トイレ": 10}      # 今宿 男 260m3/h・女 320m3/h
 VENT_ACH_WARM = {"客用トイレ": 10}
 SMOKING_WARM = 800
 SMOKING_COLD_EARLY = 1000        # 意匠図が2019年までの寒冷地の店（滝沢・十和田東とも 1,000）。2020年からの3店は 900
+# 温暖地の大きい店の天井換気扇は、床面積に次の係数を掛けて10単位で切り上げた値（11店の機器表から逆算。箕面森町の答え合わせ）。天井高の読取りには左右されない
+#   作業室・テナント事務室 8.0: 箕面森町・御所・嬉野・橿原豊田・桜井粟殿・都農・日向日知屋・桂川土居・関片倉・須恵旅石・下関長府の63室のうち60室が同じ値
+#   便所・便房・生ごみ庫 25（天井高2.5m×10回）: 28室のうち25室が同じ値。あとから届いた日南平野の機器表とも、作業室は5室全部が同じ
+#   （室名に含む語, m3/h・m2）。先に一致したものを使う
+VENT_M2_WARM = (("客用トイレ", 25.0), ("従業員トイレ", 25.0), ("便房", 25.0), ("福祉", 25.0), ("生ごみ", 25.0), ("生ゴミ", 25.0), ("テナント事務", 8.0))
+VENT_M2_WORK_WARM = 8.0
+VENT_FIX_WARM = (("授乳", 50),)      # 箕面森町・日向日知屋・都農・日南平野・三田とも 50m3/h
+VENT_MIN_FREE_WARM = 130             # 便房の下限: 都農 4.6m2 も日向日知屋・箕面森町 5.0m2 も 130
+# 喫煙室: 生ごみ庫が14m2未満の店は 1,000〜1,200（御所1,200・嬉野1,200・日南平野1,100・箕面森町1,000。須恵旅石だけ800）、それより広い店は800が多い（7店。橿原豊田・下関長府は1,000）。
+#   理由は分かっていない（平面の型の違いとみられる）ので、機器表が届いたら確かめる
+SMOKING_WARM_COMPACT = 1100
+COMPACT_GARBAGE_M2 = 14.0
+
+
+def m2_m3h(name: str, area_m2: float, workroom: bool = False):
+    """温暖地の大きい店の天井換気扇の風量 [m3/h] と係数。対象外の室は None。"""
+    n = name or ""
+    if "前" in n:
+        return None
+    k = next((v for w, v in VENT_M2_WARM if w in n), VENT_M2_WORK_WARM if workroom and "検収" not in n else None)
+    if k is None:
+        return None
+    q = math.ceil(round(area_m2 * k / 10, 6)) * 10
+    return (max(q, VENT_MIN_FREE_WARM) if "便房" in n or "福祉" in n else q), k
+
+
+def work_m3h(name: str, area_m2: float, h: float, warm: bool):
+    """作業室の一般換気 [m3/h] と、その根拠の文。"""
+    w = m2_m3h(name, area_m2, True) if warm else None
+    if w:
+        return w[0], f"{w[1]:g}m3/h・m2 × {area_m2:.1f}m2 = {w[0]} m3/h（温暖地の大きい店の機器表）"
+    q = math.ceil(VENT_ACH_WORK * area_m2 * h / 10) * 10
+    return q, f"{VENT_ACH_WORK}回/h × {area_m2:.1f}m2 × {h}m = {q} m3/h（おいらせ 機械-12・花巻 機械-13）"
+
+
+def smoking_warm(rooms) -> int:
+    """温暖地の大きい店の喫煙室の排気 [m3/h]。"""
+    a = [r.area_m2 for r in rooms or [] if re.search("生(ごみ|ゴミ)", r.name or "")]
+    return SMOKING_WARM_COMPACT if a and max(a) < COMPACT_GARBAGE_M2 else SMOKING_WARM
+
+
 BARRIER_FREE_MIN_WARM = 160      # 便房の下限 [m3/h]（天理嘉幡・関片倉とも 6.24m2 で 160。回数だけだと 130 になる）
 BARRIER_FREE_SMALL = (5.1, 130)  # (この面積未満 [m2], 下限 [m3/h]): 日向日知屋 5.0m2・都農 4.6m2 は 130。富田林 5.2m2 と 6.2m2 前後の7店は 160
 
@@ -202,10 +243,19 @@ STORE_TRANSFER_AREA = 170.0     # 送風機1台あたりの倉庫の面積 [m2]
 STORE_TRANSFER_EA = 2600        # 倉庫の壁の有圧換気扇 [m3/h]
 # 売場のエアー搬送ファン: 草津矢橋 1,450×5、郡山八山田 1,450×6、宮田 1,450×4、名古屋秋葉 1,100×4
 AIR_MOVER_M3H = 1450
-#   新しい店の答え: おいらせ 3,776m2・花巻 3,633m2・天理嘉幡 4,261m2 が4台、関片倉 3,808m2 が3台、上熊本 5,993m2 が4台、今宿 1,487m2 が2台、桂川土居 4,085m2・都農 4,206m2・橿原豊田 4,204m2・日向日知屋が5台、桜井粟殿・滝沢が3台。
-#   面積だけでは決まらず、図にも「台数は現場で調整」とあるので、標準は変えない
+#   新しい店の答え: おいらせ 3,776m2・花巻 3,633m2・天理嘉幡 4,261m2 が4台、関片倉 3,808m2 が3台、上熊本 5,993m2 が4台、今宿 1,487m2 が2台、桂川土居 4,085m2・都農 4,206m2・橿原豊田 4,204m2・日向日知屋 4,260m2・日南平野 4,209m2 が5台、桜井粟殿・滝沢・嬉野 4,150m2 が3台。
+#   温暖地の売場 4,000〜4,500m2 は8店のうち5店が5台なので、5台とする（合わないのは天理嘉幡4・嬉野3・三田2）。図には「台数は現場で調整」とある
 AIR_MOVER_AREA = 1000.0    # 1台あたりの売場の面積 [m2]
 AIR_MOVER_MIN = 3          # 売場 1,487m2 の今宿でも3台
+AIR_MOVER_WARM = (4000.0, 4500.0, 5)      # 温暖地の店の売場の面積の範囲 [m2] と台数
+
+
+def air_movers(area_m2, warm=False):
+    """売場のエアー搬送ファンの台数。"""
+    lo, hi, n = AIR_MOVER_WARM
+    return n if warm and lo <= area_m2 <= hi else max(AIR_MOVER_MIN, round(area_m2 / AIR_MOVER_AREA))
+
+
 # 売場に排気扇がある店の給気口1か所の風量: 名古屋秋葉 2,810×6、上熊本 3,010×8、おいらせ 3,200×5。3店とも給気ファンではなく、
 #   壁の給気口（フィルター・FD・ウェザーカバー付き）から、建物全体の排気で吸い込む
 SHOP_OA_M3H = 3200
@@ -233,6 +283,9 @@ OPEN_AIR_WALL = 0.8
 #   径の根拠は東水巻の1店だけ（関片倉の惣菜は 350×350 で、もっと太い）。吐出口の間隔も東水巻
 HOOD_DUCT_V = 8.5            # [m/s]
 HOOD_DUCT_MIN = 200          # [mm]
+# 温暖地の店の惣菜のフードは角ダクトで太い（箕面森町・関片倉・御所・橿原豊田・嬉野・都農・桂川土居・天理嘉幡の換気詳細図に 350×350 と 300×300。風速 約4m/s）。
+#   箕面森町は 1,350 が 300×300、1,550〜1,750 が 350×350。鮮魚の 390 は 200φ のまま
+HOOD_RECT = ((600, 0), (1400, 300), (2000, 350))     # (この風量以下 [m3/h], 1辺 [mm])。0 は丸ダクト
 HOOD_OUTLET_PITCH = 600      # [mm]
 VENT_OUTLET_PITCH = 600      # 横の外壁へまとめて出す排気口の間隔 [mm]（東水巻 600mm、関片倉 600〜800mm）
 
@@ -331,15 +384,16 @@ def standard_ac(units, area_of, small: int = 0, warm: bool = False, cold: bool =
 
 # 温暖地の大きい店の売場の 25kW 同時ツインの組数 = 売場の面積 × 0.105kW/m2 ÷ 25kW（四捨五入）。青果前の14kWは別に1台。
 #   下関長府 2,912m2 12組、関片倉 3,808m2 16組、桂川土居 4,085m2 17組、富田林 4,209m2・天理嘉幡 4,261m2 18組が、5店とも合う。あとの御所 3,805m2 16組も合う。
-#   意匠図の型番の数は、下関長府だけ16組で、設備図の12組と違った（ほかの4店は同じ）。須恵旅石（デシカント空調の併用）と上熊本（28組）には合わない
+#   意匠図の型番の数は、下関長府だけ16組で、設備図の12組と違った（ほかの4店は同じ）。三田 4,262m2 は印が16組、設備図は式と同じ18組。須恵旅石（デシカント空調の併用）と上熊本（28組）には合わない
 SHOP_AC_KW_M2 = 0.105
 SHOP_AC_KW = 25.0
 
 
-def shop_ac_count(units, shops, cut: bool, warm: bool):
+def shop_ac_count(units, shops, cut: bool, warm: bool, desiccant: bool = False):
     """意匠図の型番から読んだ売場の25kWの組数を、面積から出した組数と比べる。戻り値 (直した一覧, 説明の文)。
     落としどころ版（cut）で図の方が多ければ、売場に面していない壁の分から外す（下関長府は作業室側の壁の3組がなくなり、残りは最も多い並びから1組減った）。
-    少ない店は足さない（デシカント空調などの併用があるため、知らせるだけにする）。"""
+    図の方が少なければ足し、屋外機は作業室側の外壁に置く（三田: 印は16組、設備図は18組で、2組が作業室側の壁）。
+    デシカント空調のある店（須恵旅石）と、室内機の位置まで描かれた店は足さず、知らせるだけにする。"""
     from shapely.geometry import Point
     names = {r.name for r in shops}
     big = [a for a in units if a["room"] in names and a.get("design_model") and a["kw"] >= 20]
@@ -348,6 +402,13 @@ def shop_ac_count(units, shops, cut: bool, warm: bool):
         return units, ""
     s = (f"売場の25kWの空調は、意匠図の型番では {len(big)} 組ですが、過去の温暖地の大きい店（下関長府・関片倉・桂川土居・富田林・天理嘉幡）の設備図と同じ"
          f" {SHOP_AC_KW_M2} kW/m2 では {want} 組です。")
+    if cut and len(big) < want and not desiccant and not any(a.get("at") for a in big):
+        add = []
+        for _ in range(want - len(big)):          # 面積のわりに組数の少ない売場から足す
+            r = max(shops, key=lambda r: r.area_m2 * SHOP_AC_KW_M2 / SHOP_AC_KW - sum(a["room"] == r.name for a in big + add))
+            add.append(dict(next((a for a in big if a["room"] == r.name), big[0]), room=r.name, x=None, y=None, beside_work=True))
+        return units + add, s + (f"足りない {len(add)} 組を足し、屋外機は作業室側の外壁に置きました（三田の設備図にならう。位置は1店だけの根拠）。"
+                                 "意匠図の設計者に屋外機の置き場所を伝え、負荷計算は空調の設計者に確かめてください。")
     if not cut or len(big) < want:
         return units, s + ("図の数のまま描きました。" if len(big) > want else "図の数のまま描きました。デシカント空調など、外気を処理する空調の併用がないか確かめてください。")
     side = {}
@@ -360,6 +421,16 @@ def shop_ac_count(units, shops, cut: bool, warm: bool):
         far = [g for g in rows if g and min(r.poly.distance(Point(g[0]["x"], g[0]["y"])) for r in shops) > 3000]
         drop.append((far[-1] if far else max(rows, key=len)).pop())
     return [a for a in units if not any(a is d for d in drop)], s + f"設備図に合わせて {want} 組にし、売場に面していない壁の屋外機から外しました。負荷計算は空調の設計者に確かめてください。"
+
+
+# 温暖地の大きい店で、排気を正面ではなく作業室側の外壁へ出す室。換気の図を見直した12店のうち、
+#   三田・都農・桂川土居・嬉野・箕面森町・日南・関片倉（喫煙室だけ確認）・日向日知屋・橿原豊田の9店が作業室側、御所・富田林・天理嘉幡の3店が正面（桜井粟殿は未確認）
+#   休憩室は9店が正面で3店（三田・都農・桂川土居）が作業室側、客用便所・便房は全店が正面なので、正面のままにする
+SIDE_VENT_ROOMS = ("事務室", "喫煙室")
+
+
+def side_vent(name: str) -> bool:
+    return any(k in (name or "") for k in SIDE_VENT_ROOMS) and "テナント" not in (name or "")
 
 
 def ac_kw(name: str, area_m2: float, small: int = 0, warm: bool = False, cold: bool = False, kinki: bool = False):

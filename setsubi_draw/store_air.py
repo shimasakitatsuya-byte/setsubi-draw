@@ -232,6 +232,10 @@ WARM_END_FANS = (3.5, 9.5, 15.5, 21.0)
 WARM_SIDE_FANS = (3.5, 11.5)
 WARM_INLETS = (27.0, 31.0, 35.0, 39.0, 43.0)
 WARM_INLET_GAP = 8.0
+#   倉庫が裏の壁の真ん中より先まで広がる店は、給気口が端の壁の正面側に寄る。正面側の角からの距離 [m]
+#   （富田林 2.9〜17.1、桂川土居 約3〜17、橿原豊田 約2〜19、日南平野 5.6〜20.4。間隔は 3.55〜4.1m）
+FRONT_INLETS = (4.0, 7.6, 11.2, 14.8, 18.4)
+SIDE_SHOP_MIN = 14000.0          # 倉庫と同じ面の壁とみるのに要る、売場に面した長さ [mm]（排気扇2台を置ける長さ）
 STORE_INLET_PITCH = 2700.0
 STORE_INLET_START = 1100.0
 STORE_INLET_SIDE = 1500.0        # キュービクル・受水槽から離す距離 [mm]
@@ -267,6 +271,11 @@ def _shop_end(plan, alone=False):
     end = max(own, key=lambda g: g.interpolate(0.5, normalized=True).distance(W))
     corner = Point(min(end.coords, key=lambda p: Point(p).distance(st.poly)))
     side = [g for g in own if g is not end and g.distance(corner) < 600]
+    if not side:
+        # 倉庫が同じ面の壁の真ん中まで広がる店（日南平野: 裏の壁 86m のうち売場は角から 37m）は、壁の中ほどが倉庫になる。角から売場が続く長さで見る
+        shop = unary_union([r.poly for r in shops]).buffer(600)
+        side = [g for g in _walls(plan) if not g.equals(end) and g.distance(corner) < 600 and not front(g.interpolate(0.5, normalized=True))
+                and g.intersection(shop).length >= SIDE_SHOP_MIN]
     return (end, side[0] if side else None, corner, st) if side or alone else None
 
 
@@ -293,11 +302,16 @@ def _more_end_fans(corner, end, marked, n):
     return [_from(corner, end, m) for m in pos if m <= end.length / 1000 - 1.0]
 
 
-def _end_inlets(corner, end, fans, boxes):
+def _end_inlets(corner, end, fans, boxes, front=False):
     """売場の端の壁の、排気扇の続きに並べる給気口5か所。過去の店の並び（WARM_INLETS）が排気扇から3m以上取れないとき、または
-    shop_inlet_avoid の範囲に入るときは、別の壁へ移さず、同じ壁の空いた所へずらす（日向日知屋: 角から 41.8〜58.0m、間に屋外機5台をはさむ）。"""
+    shop_inlet_avoid の範囲に入るときは、別の壁へ移さず、同じ壁の空いた所へずらす（日向日知屋: 角から 41.8〜58.0m、間に屋外機5台をはさむ）。
+    front=True なら、正面側の角から FRONT_INLETS の並びを先に試す。"""
     shut = lambda p: any(min(b[0], b[2]) <= p[0] <= max(b[0], b[2]) and min(b[1], b[3]) <= p[1] <= max(b[1], b[3]) for b in boxes)
     ok = lambda p: all(math.dist(p, f) >= rules.AIR_INTAKE_CLEAR for f in fans) and not shut(p)
+    if front:
+        inl = [_from(corner, end, end.length / 1000 - m) for m in reversed(FRONT_INLETS)]
+        if all(ok(p) for p in inl):
+            return inl
     inl = [_from(corner, end, m) for m in WARM_INLETS]
     if all(ok(p) for p in inl):
         return inl
@@ -354,7 +368,8 @@ def warm_layout(plan, cond, opt, mode):
                            f"売場の端の壁に {len(add)} 台足しました（位置は仮定）。")
         fans = [(v["x"], v["y"]) for v in opt.vent_units if v.get("wall") and v["room"] in names]
         if not plan.warm_inlets:
-            plan.warm_inlets = _end_inlets(corner, end, fans, getattr(cond, "shop_inlet_avoid", None) or [])
+            past_mid = all(side.interpolate(0.5, normalized=True).distance(r.poly) >= 600 for r in shops)      # 裏の壁の真ん中が倉庫
+            plan.warm_inlets = _end_inlets(corner, end, fans, getattr(cond, "shop_inlet_avoid", None) or [], front=past_mid)
     elif q and not marked:
         out.append("意匠図に売場の換気扇の印がなく、売場の端の壁の形が過去の店と違うため、仮の位置を決められません。建物条件 vent_units に入れてください。")
     # 寒冷地の店は、倉庫の専用の給気口を設けない（滝沢・花巻・おいらせ・苫小牧錦岡）
@@ -662,8 +677,10 @@ def place(R, plan, designs, supply_fans=None, small=False, practice=False, inlet
                 ea[hot[-1]] = q
     given = [] if small or desic else [ext.interpolate(ext.project(Point(p[0], p[1]))) for p in getattr(cond, "work_ceiling_fans", None) or []]
     hot += [(p.x, p.y) for p in given]          # 図面に印がある位置（関片倉 A-10）
+    front = front_test(plan) if works else None
     for r in [] if small or given else works:
         cand = wall_points(r)
+        cand = [c for c in cand if not front(c)] or cand          # 正面にも側面にも面する角の作業室（青果）は、側面の外壁に置く（三田の答えは作業室側の外壁だけ）
         if cand and len(hot) < owner_std.WORK_CEILING_N:
             p = max(cand, key=lambda c: gap(c, busy + hot))
             hot.append((p.x, p.y))
@@ -845,7 +862,7 @@ def place(R, plan, designs, supply_fans=None, small=False, practice=False, inlet
     shops = [d.room for d in designs if d.room.use == "shop" and d.room.area_m2 >= 300]
     A = sum(r.area_m2 for r in shops)
     if shops:
-        n = max(owner_std.AIR_MOVER_MIN, round(A / owner_std.AIR_MOVER_AREA))
+        n = owner_std.air_movers(A, warm)
         works = [d.room.poly for d in designs if d.room.use == "workroom"]
         s0 = min(shops, key=lambda r: min([r.poly.distance(w) for w in works] or [0]))
         lines = [s0.poly.exterior.intersection(w.buffer(800)) for w in works]
