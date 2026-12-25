@@ -122,7 +122,7 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
         pts = [(float(x) + (off[0] if off else 0), float(y) + (off[1] if off else 0)) for x, y in pl]
         plan.walls.extend(_LS([a, b]) for a, b in zip(pts[:-1], pts[1:]))
     plan.gondola_lines = []
-    if getattr(floor, "gondola_layers", None) and path.lower().endswith(".jww"):
+    if getattr(floor, "gondola_layers", None) and path.lower().endswith((".jww", ".jwc")):
         from . import jww_reader as jr
         gd = jr.read(path)
         lay = set(floor.gondola_layers)
@@ -189,7 +189,7 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
                 r.vent_table = v
                 hit.append(r.name)
         finish_notes.append(f"換気機器表: {len(hit)}室の換気量を機器表の風量にしました（{'・'.join(hit)}）")
-    if getattr(cond, "law_checklist", "") and cond.law_checklist.lower().endswith(".jww"):
+    if getattr(cond, "law_checklist", "") and cond.law_checklist.lower().endswith((".jww", ".jwc")):
         import unicodedata
         try:
             at = _read_area_table(cond.law_checklist)
@@ -234,8 +234,9 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
         for k, v in sp_.items():
             if k != "meter_via":                 # 引込み管の経路の点の列は位置ではない
                 plan.site[k] = tuple(v)
+        plan.tank_given = tuple(sp_.get("tank") or ())
         finish_notes.append("放流先・引込み位置を建物条件の指定で設定: " + "・".join(
-            {"sewer": "浄化槽" if getattr(cond, "septic", False) else "公設汚水桝", "meter": "量水器", "rain": "雨水の放流先", "main": "給水本管", "meter_via": "給水引込みの経路", "sewer_via": "公共桝までの汚水管の経路", "sewer_relay": "汚水の中継ポンプ槽", "trackyard_pit": "トラックヤードの排水ピット", "trackyard_ditch": "トラックヤードの排水を流す側溝"}.get(k, k) for k in sp_))
+            {"sewer": "浄化槽" if getattr(cond, "septic", False) else "公設汚水桝", "meter": "量水器", "rain": "雨水の放流先", "tank": "受水槽", "main": "給水本管", "meter_via": "給水引込みの経路", "sewer_via": "公共桝までの汚水管の経路", "sewer_relay": "汚水の中継ポンプ槽", "trackyard_pit": "トラックヤードの排水ピット", "trackyard_ditch": "トラックヤードの排水を流す側溝"}.get(k, k) for k in sp_))
     plan.site_boundary = getattr(cond, "site_boundary", None) or []
     plan.sewer_offset, plan.rain_offset = getattr(cond, "sewer_offset", 0), getattr(cond, "rain_offset", 0)
     plan.shop_ceiling_h = getattr(cond, "shop_ceiling_h", 0)
@@ -243,8 +244,13 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
     plan.single_relay = owner_std.is_trial(cond)
     plan.sewer_crossings = list(getattr(cond, "sewer_crossings", None) or [])
     plan.low_yards = getattr(cond, "low_yards", None) or []
-    plan.sewer_avoid = getattr(cond, "sewer_avoid", None) or []
     plan.gentle_sewer = owner_std.is_trial(cond) and getattr(cond, "drawing_mode", "") == modes.PRACTICE
+    if plan.gentle_sewer and plan.low_yards and getattr(cond, "sewer_pits", None):
+        cond.sewer_pits, cond.beam_sleeves, no_ = outdoor.skip_yard_pits(cond.sewer_pits, plan.low_yards, getattr(cond, "beam_sleeves", None) or [])
+        if no_:
+            finish_notes.append(f"配置図の汚水桝 {'・'.join(map(str, no_))} は、次の桝までの管が低い荷受場の床下（排水ポンプ槽のある所）を通るのでやめ、その分の排水は倉庫の床下を通して"
+                                "荷受場より下流の桝へ出しました（嬉野の設備図と同じ収まり。1店だけの根拠）。床下の管が長くなるので、掃除口の位置を確かめてください（要確認）。")
+    plan.sewer_avoid = getattr(cond, "sewer_avoid", None) or []
     floor_area = sum(r.area_m2 for r in plan.rooms)
     if not cond.total_area:
         cond.total_area = floor_area * max(1, cond.total_floors)
@@ -770,7 +776,10 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
                     outs += [(p, rules.AC_DRAIN_DFU * len(g), False) for p, g in _ac_drain_outlets(cond, plan, terms["DR"])]
                 if getattr(cond, "sewer_pits", None) and not gt_out:
                     outdoor.drain_pits(R, cond.sewer_pits, (cond.site_points or {}).get("sewer"), [(a, w) for a, w, _ in outs],
-                                       main=cond.sewer_main, as_drawn=mode == modes.PRACTICE, septic=getattr(cond, "septic", False), sewer_depth=cond.sewer_depth or None, frost_depth=_frost_drain(cond), exit_depth=ub_, deep=deep_)
+                                       main=cond.sewer_main, as_drawn=mode == modes.PRACTICE, septic=getattr(cond, "septic", False), sewer_depth=cond.sewer_depth or None, frost_depth=_frost_drain(cond), exit_depth=ub_, deep=deep_,
+                                       relay=(cond.site_points or {}).get("sewer_relay"), via=(cond.site_points or {}).get("sewer_via"), yards=cond.low_yards)
+                    if any(nm_ == outdoor.TANK_DRAIN for *_, nm_ in extra_):
+                        R.warnings.append("屋外の受水槽の水抜き・オーバーフローの行き先は、図面の汚水桝のつながりにないので描いていません。排水口空間をとった間接排水で、どの桝へつなぐかを決めてください（要確認）。")
                 elif gt_out and any(o[2] for o in outs):
                     outdoor.drain(R, plan, [(a, w) for a, w, gr in outs if not gr],
                                   grease=[(a, w) for a, w, gr in outs if gr], sewer_depth=cond.sewer_depth or None, frost_depth=_frost_drain(cond), septic=getattr(cond, "septic", False) and not getattr(cond, "renovation", False),
@@ -857,6 +866,13 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
                                                  frost_depth=getattr(cond, "frost_depth", 0.0), depth=cond.water_depth, size=cond.water_entry,
                                                  label="受水槽・加圧給水ポンプ（屋外）" if tank_out is not None else "量水器（位置は仮）" if site.get("assumed") else "量水器（配置図）")
                     _route_pipe(sysk, entry, tg, True, "給水引込み（外壁）→ 1階天井配管")
+                if tank_out is not None and site.get("meter") and not site.get("well") and owner_std.is_trial(cond):
+                    pts_ = [tuple(map(float, q)) for q in (site["meter"], *(cond.site_points or {}).get("meter_via", []), tank_out)]
+                    if len(pts_) == 2 and abs(pts_[0][0] - pts_[1][0]) > 1 and abs(pts_[0][1] - pts_[1][1]) > 1:
+                        pts_.insert(1, (pts_[1][0], pts_[0][1]))
+                    R.routes["CW"].append(Route("CW", pts_[0], [], [(a, b, f"CW {rules.TANK_INTAKE}A 埋設（受水槽へ）") for a, b in zip(pts_[:-1], pts_[1:])]))
+                    R.sources.setdefault((round(pts_[0][0]), round(pts_[0][1])), []).append("量水器（配置図）")
+                    R.warnings.append(owner_std.TANK_NOTE)
                 R.warnings.append(("給水はTRIAL標準により、" if owner_std.is_trial(cond) else "給水は物販店舗の標準（ドリームホープ館 機械-13・14）により、") + ("屋外の受水槽（加圧給水ポンプ）" if tank_out is not None else "量水器")
                                   + f"から最寄りの外壁で引き込み（屋外埋設 約{L:.0f}m）、1階の天井配管で各室へ下ろしました。"
                                   "作業室内は FL+2,000 以下に配管を露出させない。"
@@ -1310,7 +1326,7 @@ def _split_kitchen_sheet(ksh):
     ドリームホープ館 機械-25〜28: 惣菜・寿司・鮮魚は1つの図、産直は別の図 → 1回の位置合わせでは産直が合わなかった。"""
     path = ksh.get("path", "")
     labels = [x for x in ksh.get("room", "").split(",") if x]
-    if not path or len(labels) < 2 or not (path.lower().endswith(".jww") or open(path, "rb").read(8) == b"JwwData."):
+    if not path or len(labels) < 2 or not (path.lower().endswith((".jww", ".jwc")) or open(path, "rb").read(8) == b"JwwData."):
         return [ksh]
     from . import kitchen_jww
     cen = kitchen_jww.room_centers(path, labels)
@@ -1342,7 +1358,7 @@ def _add_kitchen(R, plan, ksh, terms, opt):
         # 厨房図がまだ届いていない店: 平面図に描かれた給排水の印から拾った接続点だけで描く（天理嘉幡 A-10・A-11,12）
         from types import SimpleNamespace
         path, ks, k, page = "（未着。平面図の印から）", SimpleNamespace(connections=[]), 1.0, 0
-    elif path.lower().endswith(".jww") or open(path, "rb").read(8) == b"JwwData.":
+    elif path.lower().endswith((".jww", ".jwc")) or open(path, "rb").read(8) == b"JwwData.":
         # JWW の厨房図: 文字がそのまま読めるので注記と引出線から接続点を取る（kitchen_jww）
         from . import kitchen_jww
         ks, segs, _box = kitchen_jww.read(path, near=ksh.get("_near"))
@@ -1705,7 +1721,10 @@ def _perim_min(cond):
 
 
 def _outdoor_tank(plan):
-    """屋外の受水槽の位置（平面図の建物外に「受水槽」の文字、なければ配置図）。なければ None。"""
+    """屋外の受水槽の位置（平面図の建物外に「受水槽」の文字、なければ配置図）。なければ None。
+    建物条件 site_points.tank があれば、それを先に使う（平面図が配置図より古く、位置が違う店。嬉野）。"""
+    if getattr(plan, "tank_given", None):
+        return plan.tank_given
     if plan.outline is not None:
         for t in list(plan.texts) + list(getattr(plan, "other_texts", [])):
             if "受水槽" in t.text and not plan.outline.contains(Point(t.x, t.y)) and plan.outline.distance(Point(t.x, t.y)) < 20000:
@@ -1906,7 +1925,7 @@ def _vent_mode(cond):
     import re as _re
     mode, why = "pipe", "機械設備図に通気弁の指定がないため通気管"
     for pth in (cond.fixture_table, cond.site_plan, cond.vent_table, getattr(cond, "mech_spec", "")):
-        if not pth or not pth.lower().endswith(".jww"):
+        if not pth or not pth.lower().endswith((".jww", ".jwc")):
             continue
         try:
             from . import jww_reader as jr
@@ -2544,7 +2563,7 @@ def _read_checklist(cond) -> list:
     """法規チェックリストの記載から排煙・換気の方針を読み取り、建物条件に反映する。"""
     from . import jww_reader as jr
     try:
-        if cond.law_checklist.lower().endswith(".jww"):
+        if cond.law_checklist.lower().endswith((".jww", ".jwc")):
             texts = [e.text for e in jr.entities_mm(jr.read(cond.law_checklist)) if e.kind == "text"]
         else:
             import ezdxf

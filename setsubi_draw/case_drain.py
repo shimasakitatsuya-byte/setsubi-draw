@@ -181,6 +181,25 @@ def back_exit(plan, g, ring_d):
     return best and best[1:]
 
 
+def back_holes(plan, holes):
+    """基礎梁の孔のうち、作業室・倉庫の並ぶ側の外壁にある物。正面と、売場に面した外壁の孔は冷ケースの出口に使わない
+    （構造図に孔の指定がある嬉野も、2系統とも東の作業室側へ出していた。正面にも孔があったのに使っていない）。1つもなければ全部を返す。"""
+    from .store_air import front_test
+    ext, front = plan.outline.exterior, front_test(plan)
+    back = unary_union([r.poly for r in getattr(plan, "rooms", None) or [] if r.poly is not None and r.use in BACK_USES])
+    ok = []
+    for h in holes:
+        w = ext.interpolate(ext.project(Point(h[:2])))
+        if not back.is_empty and back.distance(w) < 700 and not front(w):
+            ok.append(h)
+    return ok or holes
+
+
+def _near_hole(g, holes):
+    """排水点の組 g から直角に曲がって届く長さが最も短い (排水点, 孔)。"""
+    return min(((p, h) for p in g for h in holes), key=lambda t: abs(t[0][0] - t[1][0]) + abs(t[0][1] - t[1][1]))
+
+
 def route(R, plan, pts, sleeves=None, riser_fl=None, main_min=None, proposed=False):
     """排水点を近いものどうし床下横主管にまとめ、最寄りの外壁から屋外へ出す。戻り値 [(外壁の出口, 負荷)]。
     sleeves（構造図の基礎梁貫通孔）があれば、外壁の出口はその孔に限る（ドリームホープ館: 冷ケースの横主管は
@@ -189,8 +208,16 @@ def route(R, plan, pts, sleeves=None, riser_fl=None, main_min=None, proposed=Fal
     outs = []
     vp = main_min or rules.CASE_DRAIN_MIN      # main_min: 主管の最小（TRIAL 100A。立上りは施主標準の印があるので重ねて描かない）
     slv = [tuple(p) for p in (sleeves or [])]
+    if slv and main_min:
+        slv = back_holes(plan, slv)
     n_back = 0                                 # 作業室・倉庫側の外壁へ出した系統の数
-    for g in _cluster(pts, rules.CASE_CLUSTER * 1000):
+    groups = _cluster(pts, rules.CASE_CLUSTER * 1000)
+    if slv and main_min:                       # 同じ孔から出る系統は、床下で1本にまとめる（嬉野の設備図は北側と南側の2系統）
+        by = {}
+        for g in groups:
+            by.setdefault(_near_hole(g, slv)[1], []).extend(g)
+        groups = list(by.values())
+    for g in groups:
         # 外壁に最も近い点から出す。放流先（公設桝）が分かっていれば、床下の横主管＋外周の屋外管の合計が短くなる外壁から出す
         # （鳥取大杙 機械-04: 売場の冷ケース横主管は床下でバックヤードを横切り、公設桝のある西側の外壁へ出ている）
         far = min(g, key=lambda p: ext.distance(Point(p)))
@@ -216,9 +243,15 @@ def route(R, plan, pts, sleeves=None, riser_fl=None, main_min=None, proposed=Fal
                 far, bend, wall = next(p for p in g if tuple(p) == hit[0]), hit[1], hit[2]
                 n_back += 1
         if slv:
-            far, wall = min(((p, w_) for p in g for w_ in slv), key=lambda pw: abs(pw[0][0] - pw[1][0]) + abs(pw[0][1] - pw[1][1]))
+            far, wall = _near_hole(g, slv)
             q = ext.interpolate(ext.project(Point(wall)))
             wall = (q.x, q.y)
+            if main_min:                        # 外壁（基礎梁）に沿って長く走らせず、孔へまっすぐ当てる（嬉野・御所の設備図は売場の端で縦に集め、作業室の間を横へ抜く）
+                d = 100.0
+                along_x = any(abs(ext.distance(Point(wall[0] + s_ * d, wall[1]))) < 1 for s_ in (1, -1))
+                m = (wall[0], far[1]) if along_x else (far[0], wall[1])
+                if _outside([tuple(far), m, wall], inside) < 1:
+                    bend = m
         # 外壁に近い順に、すでにつながった点の最寄りへ枝をつなぐ（最小全域木）
         done, segs = [far], []
         rest = [p for p in g if p is not far]
@@ -240,7 +273,7 @@ def route(R, plan, pts, sleeves=None, riser_fl=None, main_min=None, proposed=Fal
         outs.append((wall, tot))
     R.warnings.append(f"冷ケースの排水 {len(pts)} 箇所（ピット内 VP{rules.CASE_DRAIN_MIN}A）を近いものどうし"
                       f"床下の横主管 {len(outs)} 系統にまとめ、"
-                      + ("倉庫か通路の床下を通して作業室・倉庫側の外壁から" if n_back == len(outs) else "放流先までの合計が短くなる外壁から") + "屋外の排水管へ出しました"
+                      + ("倉庫か通路の床下を通して作業室・倉庫側の外壁から" if n_back == len(outs) else "作業室・倉庫側の外壁の孔（正面と売場側の孔は使わない）から" if slv and main_min and len(slv) < len(sleeves) else "放流先までの合計が短くなる外壁から") + "屋外の排水管へ出しました"
                       "（油脂を含まないのでグリース阻集器は通さない。冷ケースのトラップ・間接排水は機器側で確認）。"
                       + (f"立上りは冷ケース図の記載どおり VP65A FL+{riser_fl} です。" if riser_fl and not main_min else "")
                       + ("外壁の出口は" + ("設備側で提案した孔" if proposed else "構造図の基礎梁貫通孔") + "に限り、孔の外の桝はトラップ付きとしました（ドリームホープ館 機械-12 の「T」桝）。" if slv else ""))

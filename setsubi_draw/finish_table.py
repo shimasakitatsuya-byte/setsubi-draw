@@ -146,7 +146,7 @@ def parse_texts(texts) -> FinishTable:
 
 def read(path: str, page: int | None = None) -> FinishTable:
     p = path.lower()
-    if p.endswith(".jww"):
+    if p.endswith((".jww", ".jwc")):
         from . import jww_reader as jr
         texts = [(e.data[0], e.data[1], e.text) for e in jr.entities_mm(jr.read(path)) if e.kind == "text"]
     elif p.endswith(".dxf"):

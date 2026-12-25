@@ -206,11 +206,13 @@ def _axis_pos(lines, lo, hi, smax):
     return [p for p in pos if lo - smax / 2 <= p <= hi + smax / 2]
 
 
-def _sp_column_grid(room: Room, r_mm: float, grid):
+def _sp_column_grid(room: Room, r_mm: float, grid, pair=False):
     """柱（通り芯）に合わせたSP配置: スパンを等分して梁（通り芯上）を避けた区画の中央に置く。
     列間隔 sx・行間隔 sy は長方形配置で sx²+sy² ≦ (2r)²（対角の中心から各ヘッドまで r 以内）。
     スパンの割り方を走査してヘッド数が最も少ないものを選ぶ
-    （北見: 柱割5.4m → 2.7m×2.7m、岩出: 7.5m/15m → 3.75m×3.6m 前後）。"""
+    （北見: 柱割5.4m → 2.7m×2.7m、岩出: 7.5m/15m → 3.75m×3.6m 前後）。
+    pair: 片方の向きで、2スパンをまとめて等分する割り方も試す（7.5m×2 を5等分 = 3.0m。桂川土居・嬉野の設備図）。
+    まとめたスパンの中の通り芯の上に来る列があるが、もう片方の向きは1スパンごとに割るので、柱には当たらない。"""
     if not grid or not grid[0] or not grid[1]:
         return None
     D = 2 * r_mm
@@ -224,10 +226,17 @@ def _sp_column_grid(room: Room, r_mm: float, grid):
     def maxgap(pos):
         return max((b - a for a, b in zip(pos[:-1], pos[1:])), default=0.0)
 
+    def layouts(lines):
+        """通り芯の並びと、2スパンずつまとめた並び（始まりを1スパンずらした物も）。"""
+        yield lines
+        if pair and len(lines) >= 4:
+            for i in (0, 1):
+                yield sorted({lines[0], *lines[i::2], lines[-1]})
+
     best = None
-    for first in (0, 1):
-        for c in cands(grid[first]):
-            p1 = _axis_pos(grid[first], (minx, miny)[first], (maxx, maxy)[first], c + 1)
+    for first, lines in ((f, ln) for f in (0, 1) for ln in layouts(grid[f])):
+        for c in cands(lines):
+            p1 = _axis_pos(lines, (minx, miny)[first], (maxx, maxy)[first], c + 1)
             g1 = maxgap(p1)
             if g1 >= D:
                 continue
@@ -238,10 +247,10 @@ def _sp_column_grid(room: Room, r_mm: float, grid):
             xs, ys = (p1, p2) if first == 0 else (p2, p1)
             pts = [(x, y) for x in xs for y in ys if area.contains(Point(x, y))]
             if pts and (best is None or len(pts) < len(best[0])):
-                best = (pts, xs, ys)
+                best = (pts, xs, ys, lines is not grid[first])
     if best is None:
         return None
-    room._sp_grid = (best[1], best[2])
+    room._sp_grid, room._sp_pair = (best[1], best[2]), best[3]
     return best[0]
 
 
@@ -832,11 +841,14 @@ def design_rooms(plan: Plan, opt: Options):
                                          "標準型ヘッドのため TRIAL の設計図の売場（伊達保原 2.8m × 3.6〜4.0m）に合わせた。"
                                          "高感度型（r=2.6m、建物条件 hs_sprinkler）なら 2.8m × 4.1〜4.4m に広がる）。"))
             if pts is None and getattr(plan, "sp_layout", rules.SP_LAYOUT) == "column" and grid and A >= rules.SP_GRID_MIN_AREA:
-                pts = _sp_column_grid(room, r, grid)
+                pts = _sp_column_grid(room, r, grid, pair=opt.owner == owner_std.TRIAL and not opt.law and u == "shop" and r < rules.SP_PAIR_MAX_R * 1000)
                 if pts is not None:
                     pts = _fill_sp(room, r, pts)
-                    d.warnings.append(f"SPヘッドは柱の通り芯に合わせ、スパンを等分して梁を避けた位置に並べました"
-                                      f"（{len(pts)}個、列 {max(np.diff(room._sp_grid[0]), default=0) / 1000:.2f}m × "
+                    on_ = getattr(room, "_sp_pair", False) and sum(1 for x in {round(p[0]) for p in pts} if any(abs(x - g) < 300 for g in grid[0])) + sum(
+                        1 for y in {round(p[1]) for p in pts} if any(abs(y - g) < 300 for g in grid[1]))
+                    d.warnings.append(f"SPヘッドは柱の通り芯に合わせ、" + (f"2スパンをまとめて等分しました（桂川土居・嬉野の設備図と同じ割り方。通り芯の近くに来る列が {on_} 列あるので、梁とヘッドの離れを確かめてください）"
+                                      if on_ else "スパンを等分して梁を避けた位置に並べました")
+                                      + f"（{len(pts)}個、列 {max(np.diff(room._sp_grid[0]), default=0) / 1000:.2f}m × "
                                       f"行 {max(np.diff(room._sp_grid[1]), default=0) / 1000:.2f}m 以下、対角の半分が散水半径 {r / 1000:.1f}m 以内）。")
             if pts is None and u == "shop" and gl:
                 pts = _sp_gondola(room, r, gl)
