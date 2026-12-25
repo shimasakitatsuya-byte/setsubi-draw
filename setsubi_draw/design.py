@@ -229,7 +229,8 @@ def _sp_column_grid(room: Room, r_mm: float, grid, pair=False):
     def layouts(lines):
         """通り芯の並びと、2スパンずつまとめた並び（始まりを1スパンずらした物も）。"""
         yield lines
-        if pair and len(lines) >= 4:
+        spans = sorted(b - a for a, b in zip(lines[:-1], lines[1:]))
+        if pair and len(lines) >= 4 and rules.SP_PAIR_SPAN[0] <= spans[len(spans) // 2] <= rules.SP_PAIR_SPAN[1]:
             for i in (0, 1):
                 yield sorted({lines[0], *lines[i::2], lines[-1]})
 

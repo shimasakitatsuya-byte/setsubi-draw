@@ -1013,6 +1013,10 @@ assert max(b_ - a_ for a_, b_ in zip(gx21_, gx21_[1:])) ** 2 + max(b_ - a_ for a
 for law21_, sp21_, w21_ in ((False, 2.6, 80), (True, 2.6, 96), (False, 2.8, 64)):
     d21_ = design.design_rooms(Ns_(rooms=[g21_], grid_lines=gr21_), design.Options(owner="trial", warm=True, sprinkler=True, sp_radius=sp21_, law=law21_))[0][0]
     assert d21_.sp_heads == w21_, (law21_, sp21_, d21_.sp_heads)
+#   柱の間隔が 5.4m の店（滝沢・十和田東）は、2.6m型でも1スパンごとのまま
+gr22_ = ([5400 * k_ for k_ in range(7)],) * 2
+g22_ = Room(id=0, poly=box(0, 0, 32400, 32400), name="店舗", use="shop")
+assert [len(design._sp_column_grid(g22_, 2600, gr22_, pair=pr_)) for pr_ in (False, True)] == [144, 144]
 #   冷ケースの出口に使う基礎梁の孔: 正面と売場に面した外壁の孔は使わない
 pl21_ = Ns_(outline=box(0, 0, 60000, 40000), rooms=[Room(id=0, poly=box(0, 6000, 40000, 40000), name="店舗", use="shop"), Room(id=1, poly=box(0, 0, 20000, 6000), name="風除室", use="corridor"),
                                                   Room(id=2, poly=box(40000, 0, 60000, 40000), name="倉庫", use="storage")])
