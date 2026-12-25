@@ -703,6 +703,15 @@ def rl16_(**k_):
     od_.drain(r_, Ns_(outline=box(0, 0, 100000, 60000), texts=[], other_texts=[], site={"sewer": [104000, 30000], "sewer_relay": [100000, 0]}), [((0, 30000), 20), ((100000, 10000), 20)], **k_)
     return float(re.search(r"流入の管底は GL-([0-9.]+)m", " ".join(r_.warnings)).group(1))
 assert abs(rl16_(deep=[((0, 30000), ru16_.PIT_START_DEPTH + 1.0)]) - rl16_() - 1.0) < 0.02
+# 日南平野: 外周の管から離れて描かれた中継ポンプ槽は、外周から自然流下の管でつなぎ、槽から公共桝へ圧送する（外周の管の上に寄せない）
+r17_ = Ns_(routes={}, sources={}, warnings=[])
+od_.drain(r17_, Ns_(outline=box(0, 0, 100000, 60000), texts=[], other_texts=[], site={"sewer": [-5000, 65000], "sewer_relay": [115000, 30000], "sewer_via": [[115000, 65000]]}, single_relay=True),
+          [((0, 30000), 20), ((100000, 10000), 20)])
+sg17_ = [s_ for v_ in r17_.routes["D"] for s_ in v_.segments]
+pu17_ = [k_ for k_, v_ in r17_.sources.items() if any("中継ポンプ槽" in n_ for n_ in v_)]
+assert pu17_ == [(115000, 30000)], pu17_
+assert any(b_ == (115000, 30000) and "圧送" not in l_ for _, b_, l_ in sg17_)                  # 槽へは自然流下
+assert [(a_, b_) for a_, b_, l_ in sg17_ if "圧送" in l_] == [((115000, 30000), (115000, 65000)), ((115000, 65000), (-5000, 65000))], sg17_
 # 東水巻: 隣の区画との界壁には、排水の出口も竪樋も置かない。図面の竪樋は少なくても位置を残す
 from shapely.geometry import LineString as LS14_
 from setsubi_draw import outdoor as od14_
