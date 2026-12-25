@@ -20,6 +20,9 @@ def classify_use(name: str) -> str:
     # 「荷受けステージ」の「ステージ」を舞台・集会と読まない（名古屋秋葉）
     if re.search(r"荷受|荷捌|荷さばき", name):
         return "outdoor"
+    # 室名が「搬入口」だけの室（月寒 A-11 61m2）は、壁とシャッターで囲まれた屋内の荷受け。外に開いた荷捌きとは分ける
+    if name.strip() == "搬入口":
+        return "storage"
     for use in rules.USE_ORDER:
         for kw in rules.ROOM_USES[use]:
             if kw in name:

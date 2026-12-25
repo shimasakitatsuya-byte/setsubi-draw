@@ -8,6 +8,8 @@ from __future__ import annotations
 import math
 import re
 
+from . import rules
+
 TRIAL = "trial"
 
 
@@ -24,6 +26,27 @@ def is_small(total_area) -> bool:
     return 0 < (total_area or 0) < SMALL_STORE_M2
 
 
+# 小型店の値は、延べ面積の近い方の店に合わせる: 1 = 今宿 1,986m2（温暖地）、2 = 月寒 2,999.9m2（札幌、機械図 2019-10-03）。境目は2店の真ん中
+SMALL_TIERS = ((1, 1985.78), (2, 2999.92))
+
+
+def small_tier(total_area) -> int:
+    """小型店の値の組（1 か 2）。小型店でなければ 0。"""
+    return min(SMALL_TIERS, key=lambda t: abs(t[1] - total_area))[0] if is_small(total_area) else 0
+
+
+# 小型店の売場の有圧換気扇: 売場m2×4（1人毎時20m3）を、1台 3,000m3/h までで割る。今宿 1,487m2 → 2台（答え 3,000×2）、月寒 1,906m2 → 3台（答え 2,710×3）
+def small_shop_fans(area_m2):
+    """(台数, 1台の風量 m3/h)"""
+    n = max(1, math.ceil(area_m2 * 4 / SHOP_EA_SMALL_M3H))
+    return n, math.ceil(area_m2 * 4 / n / 10) * 10
+
+
+# 意匠図が2019年の寒冷地の店で、売場の給気口が建物の排気の全部（天井内の換気扇の分も）を受ける店の数: 月寒 2,690×6、十和田東の制気口リスト 3,030（排気の合計÷6）
+#   ÷6 が合うのは2店だが、十和田東の平面図の数は12か所なので、数まで合うのは月寒だけ → 小型店だけに使う
+SMALL_COLD_INLETS = 6
+
+
 def is_warm_large(cond) -> bool:
     """TRIAL の温暖地の大きい店（名古屋秋葉・上熊本・富田林・天理嘉幡）か。寒冷地と小型店は別の値を使う。"""
     return is_trial(cond) and not getattr(cond, "cold_region", False) and not is_small(getattr(cond, "total_area", 0))
@@ -33,8 +56,11 @@ def is_warm_large(cond) -> bool:
 #   2019年までの意匠図: 滝沢（岩手・50Hz、意匠図 2019-09-30 まで・機械図 2020-01-29）は、温暖地の大きい店と同じ式で合う
 #     排気扇 2,720×6（売場m2×4÷6、意匠図の印6台のまま）、給気口5か所は排気扇と同じ端の壁、客用トイレ 430（10回/h）、売場の空調17組（0.105kW/m2）
 #   2020年からの意匠図: 苫小牧錦岡（2020-05-13）・花巻（2020-07）・おいらせ（2021-04）は排気扇2台、客用トイレ 15.7回/h
-#   間の時期（2019-10〜2020-04）の店は答えがない。建物条件 design_date がなければ、店の数の多い2020年からの値を使い、日付を確かめるよう知らせる
-COLD_EARLY_UNTIL = "2020-01-01"
+#   間の時期の十和田東（青森・50Hz、意匠図 2019-11-27 まで）は、排気扇だけ2台（3,410×2）で、客用トイレ 430（10回/h）と喫煙室 1,000 は滝沢と同じ
+#     → 排気扇の台数と、客用トイレ・喫煙室の風量は、境目を別にする。どちらの境目も1店ずつの根拠
+#   建物条件 design_date がなければ、店の数の多い2020年からの値を使い、日付を確かめるよう知らせる
+COLD_EARLY_UNTIL = "2020-01-01"          # 客用トイレ・喫煙室・売場の空調の組数
+COLD_SIX_FANS_UNTIL = "2019-11-01"       # 売場の排気扇の台数と給気口
 
 
 def is_cold_large(cond) -> bool:
@@ -42,9 +68,14 @@ def is_cold_large(cond) -> bool:
 
 
 def is_cold_early(cond) -> bool:
-    """TRIAL の寒冷地の大きい店のうち、意匠図が2019年までの店（滝沢）か。売場の換気・客用トイレ・売場の空調の組数に、温暖地の大きい店の式を使う。"""
+    """TRIAL の寒冷地の大きい店のうち、意匠図が2019年までの店（滝沢・十和田東）か。客用トイレ・喫煙室・売場の空調の組数を、2020年からの店と変える。"""
     d = str(getattr(cond, "design_date", "") or "")
     return is_cold_large(cond) and bool(d) and d < COLD_EARLY_UNTIL
+
+
+def is_cold_six_fans(cond) -> bool:
+    """TRIAL の寒冷地の大きい店のうち、売場の排気扇を2台にまとめず、温暖地の大きい店と同じ式にする店（滝沢）か。"""
+    return is_cold_early(cond) and str(cond.design_date) < COLD_SIX_FANS_UNTIL
 
 
 # 寒冷地の大きい店の青果作業室の空調 [kW]（花巻・おいらせ・苫小牧錦岡・滝沢の4店とも 12.5。面積の係数だけだと 52.9m2 の滝沢が 10 になる）
@@ -104,22 +135,37 @@ VENT_ACH_SMALL = {"客用トイレ": 10}      # 今宿 男 260m3/h・女 320m3/h
 #   寒冷地の店は電源が50Hz、温暖地の店は60Hzなので、換気扇の能力の差は周波数による可能性がある（推定）。50Hzの温暖地（関東など）は答えがまだない
 VENT_ACH_WARM = {"客用トイレ": 10}
 SMOKING_WARM = 800
+SMOKING_COLD_EARLY = 1000        # 意匠図が2019年までの寒冷地の店（滝沢・十和田東とも 1,000）。2020年からの3店は 900
 BARRIER_FREE_MIN_WARM = 160      # 便房の下限 [m3/h]（天理嘉幡・関片倉とも 6.24m2 で 160。回数だけだと 130 になる）
+BARRIER_FREE_SMALL = (5.1, 130)  # (この面積未満 [m2], 下限 [m3/h]): 日向日知屋 5.0m2・都農 4.6m2 は 130。富田林 5.2m2 と 6.2m2 前後の7店は 160
+
+
+def barrier_free_min(area_m2: float) -> int:
+    return BARRIER_FREE_SMALL[1] if area_m2 < BARRIER_FREE_SMALL[0] else BARRIER_FREE_MIN_WARM
+
+
+# 受水槽のある店（橿原豊田・嬉野の機器表と衛生設備図が同じ値）
+TANK_NOTE = (f"量水器から屋外の受水槽までの引込みは {rules.TANK_INTAKE}A としました（TRIAL の橿原豊田・嬉野の設備図は、どちらも本管100Aから30A。受水槽から建物へは50A）。"
+             "2店とも受水槽は FRP製 有効18.0m³（3,000×3,000×2,500H）、加圧給水ポンプは 40φ×230L/分×50m×2.2kW×2台（並列交互）、量水器は30mm と 40mm です。"
+             "配置図にこれより太い口径（嬉野の A-09 は50）が書かれているときは、受水槽までの管か建物までの管かを確かめ、1日の使用水量と水道の事業者の基準で決めてください（要確認）。")
+
 VENT_ACH_WORK = 3.1
 VENT_CH = 2.4
 # 事務室・休憩室は床面積あたりの風量 [m3/h・m2]。おいらせ・花巻の機器表が同じ値（休憩 220・事務 190・テナント事務 70 m3/h）で、面積から逆算した
 #   休憩 220÷53.9／54.2、事務 190÷35.5／37.0、テナント事務 70÷7.6。令20条の2（20m3/h・人、10m2/人 = 2.0）と
 #   1人毎時30m3 の指標（10m2/人 = 3.0）は、どちらも上回る
 VENT_RATE = (("テナント事務", 9.2), ("休憩", 4.08), ("事務", 5.25))
+#   月寒（延べ約3,000m2 の小型店）は 事務 120÷38.2、休憩 130÷52.0 と少ない。1人毎時30m3（10m2/人）の指標を下回らない 3.0 にする（休憩室の答え 130 は指標の 156 に足りない）
+VENT_RATE_SMALL2 = {"休憩": 3.0, "事務": 3.0}
 VENT_RATE_N = 10.0
 # 専用の換気扇を置かない室: おいらせ・花巻の機器表には、この室の換気扇がない（倉庫・通路とつながる開口か、扉のガラリ（建築工事）による）
 #   草津矢橋・郡山八山田の機器表には 段ボール置場 200〜400・ポンプ室 250・風除室 400 があったので、店ごとに機器表で確かめる
-VENT_NONE = ("段ボール", "風除", "ポンプ室", "常温室", "検収", "金庫", "掃除用具")
+VENT_NONE = ("段ボール", "風除", "ポンプ室", "常温室", "検収", "金庫", "掃除用具", "搬入口")   # 搬入口（月寒）は荷捌きと同じ扱いにした仮定
 
 
-def rate_m3h(name: str, area_m2: float):
+def rate_m3h(name: str, area_m2: float, small: int = 0):
     """床面積あたりで決める室の排気量 [m3/h] と係数。対象外の室は None。"""
-    k = next((v for w, v in VENT_RATE if w in (name or "")), None)
+    k = next(((VENT_RATE_SMALL2.get(w, v) if small == 2 else v) for w, v in VENT_RATE if w in (name or "")), None)
     return None if k is None else (max(math.ceil(3 * area_m2 / 10) * 10, round(area_m2 * k / 10) * 10), k)
 
 
@@ -147,6 +193,8 @@ WORK_CEILING_GRILLE = 600
 WORK_CEILING_GRILLE_WARM = 850   # 温暖地の大きい店（富田林・関片倉 850×850×3）
 #   小型店（今宿 機械-09 FE-13・14、サーモ運転）: 作業室に近い倉庫まわりの外壁に 1,490×2、離れたもう1つの倉庫の外壁に 1,000×1
 WORK_CEILING_SMALL = (1490, 1000)
+#   月寒（機械-13・14 FE-14、サーモ運転）は、作業室側の外壁に 2,490×2 だけ。制気口リストのパスは 1,930×2 で機器表と食い違う（機器表を採る）
+WORK_CEILING_SMALL2 = (2490,)
 # 売場に換気扇・給気ファンがある店の倉庫: 外から入れず、売場の空気を送風機で倉庫へ送り、倉庫の壁の有圧扇で出す
 #   （名古屋秋葉 2,090×3台を送り 2,640 を排気・495m2、上熊本 2,580×3台を送り 2,560 を排気・485m2）。残りは作業室・便所の排気へ回る
 STORE_TRANSFER_M3H = 2300
@@ -154,7 +202,7 @@ STORE_TRANSFER_AREA = 170.0     # 送風機1台あたりの倉庫の面積 [m2]
 STORE_TRANSFER_EA = 2600        # 倉庫の壁の有圧換気扇 [m3/h]
 # 売場のエアー搬送ファン: 草津矢橋 1,450×5、郡山八山田 1,450×6、宮田 1,450×4、名古屋秋葉 1,100×4
 AIR_MOVER_M3H = 1450
-#   新しい店の答え: おいらせ 3,776m2・花巻 3,633m2・天理嘉幡 4,261m2 が4台、関片倉 3,808m2 が3台、上熊本 5,993m2 が4台、今宿 1,487m2 が2台。
+#   新しい店の答え: おいらせ 3,776m2・花巻 3,633m2・天理嘉幡 4,261m2 が4台、関片倉 3,808m2 が3台、上熊本 5,993m2 が4台、今宿 1,487m2 が2台、桂川土居 4,085m2・都農 4,206m2・橿原豊田 4,204m2・日向日知屋が5台、桜井粟殿・滝沢が3台。
 #   面積だけでは決まらず、図にも「台数は現場で調整」とあるので、標準は変えない
 AIR_MOVER_AREA = 1000.0    # 1台あたりの売場の面積 [m2]
 AIR_MOVER_MIN = 3          # 売場 1,487m2 の今宿でも3台
@@ -194,7 +242,7 @@ EH_ROOMS = ("作業室", "サラダ", "休憩")
 EH_COUNT = {"青果": 2, "鮮魚": 2, "寿司": 2, "惣菜": 2}      # 手洗器用と流し用（おいらせ 機械-02・給水の完成図 9台: 青果1・鮮魚2・寿司2・惣菜2・精肉1・休憩室1。
 #   花巻 機械-02 11台: 青果2・鮮魚2・寿司2・刺身1・惣菜2・精肉1・休憩室1）
 # 小型店は、図に温水器の描かれた作業室に1台ずつ（今宿 機械-02 EH-1 14L×3: 鮮魚・寿司・惣菜。青果にはない）
-EH_SMALL = ("鮮魚", "寿司", "惣菜")
+EH_SMALL = ("鮮魚", "寿司", "惣菜")       # 月寒は大きい店と同じ EH_COUNT で合う（14L×10台: 青果2・鮮魚2・寿司2・惣菜2・精肉1・休憩室1）
 # 給湯の接続点が図面に描かれた店（kitchen_sheets の「温水器」）は、描かれた作業室と休憩室に1台ずつ（天理嘉幡 機械-02 14L×4: 鮮魚・寿司・惣菜・休憩室）
 EH_DRAWN = "温水器"
 EH_INSTANT = {"精肉": "電気湯沸器（瞬間式 15kW・3φ200V）", "惣菜": "電気湯沸器（瞬間式 20kW・3φ200V）"}
@@ -226,6 +274,10 @@ AC_MIN = (("惣菜", 14.0), ("休憩", 3.6), ("事務", 3.6))     # 惣菜は厨
 # 小型店の値（今宿 機械-07）: 作業室の小さい室はルームエアコン。倉庫にも置く（14kW/132m2・7.1kW/61m2 = 約0.11kW/m2。大きい店の答えにはない）
 AC_KW_FIX_SMALL = (("寿司", 2.5), ("青果作業室", 2.2), ("生ごみ", 2.5), ("生ゴミ", 2.5))
 AC_KW_M2_SMALL = (("倉庫", 0.11),)
+# 月寒（機械-10、延べ約3,000m2）: 精肉 7.1/44.5m2、事務 10/38.2m2、休憩 7.1/52.0m2、寿司 3.6、生ごみ 2.5、常温室 2.2。倉庫にはない。青果 7.1・鮮魚 10・惣菜 14 は大きい店の係数で合う
+AC_KW_FIX_SMALL2 = (("寿司", 3.6), ("生ごみ", 2.5), ("生ゴミ", 2.5), ("常温", 2.2))
+AC_KW_M2_SMALL2 = (("精肉", 0.16), ("事務", 0.26), ("休憩", 0.137))
+AC_SEIKA_SHOP_SMALL2 = 12.5       # 売場（青果前）: 月寒 RUHA14031M は冷房 12.5kW・暖房 14.0kW
 # 売場のうち青果作業室の前に、売場の25kWとは別の1台（郡山・宮田・秋葉 12.5〜14kW、上熊本・花巻・今宿 14kW）
 AC_SEIKA_SHOP_KW = 14.0
 # 温暖地の大きい店の値（答え: 富田林・天理嘉幡・名古屋秋葉・上熊本）。寒冷地は上の値のまま
@@ -238,19 +290,36 @@ AC_SEIKA_SHOP_KW = 14.0
 AC_KW_M2_WARM = (("精肉", 0.225), ("青果", 0.22))
 AC_GARBAGE_WARM = ((14.0, 2.8), (17.0, 4.0))      # (この面積未満 [m2], 能力 [kW])。これより広ければ AC_KW_FIX の 5.6kW
 AC_OFFICE_WARM = 7.1
-AC_OFFICE_ICE = 14.0             # 氷蓄熱マルチの店の事務室（富田林・天理嘉幡・御所。桜井粟殿は氷蓄熱で 12.5kW）
+AC_OFFICE_ICE = 14.0             # 氷蓄熱マルチの店の事務室（富田林・天理嘉幡・御所・橿原豊田。桜井粟殿は氷蓄熱で 12.5kW）
+# 近畿の大きい店（大阪・奈良の5店）は、事務室が全部氷蓄熱マルチで、惣菜作業室も他の地域（14kW）と違う。
+#   富田林・天理嘉幡・御所・橿原豊田の4店が 事務14・惣菜12.5、桜井粟殿だけ 事務12.5・惣菜14。ほかの地域で氷蓄熱なのは下関長府（7.1kW）だけ
+#   惣菜の12.5kWは名古屋秋葉・都農にもあり、近畿だけの値ではない。ほかの地域は14kWの店が多い（4店）ので14kWのまま
+KINKI = ("滋賀", "京都", "大阪", "兵庫", "奈良", "和歌山")
+AC_KINKI = (("惣菜", 12.5), ("事務", AC_OFFICE_ICE))
 # 作業室天井内・売場の除湿機（今宿 機械-08 2.2L/h×6台。大きい店の機器表にはない）
 DEHUMID_SMALL = "除湿機 2.2L/h×6台（天井内）"
 AC_SIZES = (2.8, 3.6, 4.0, 5.0, 5.6, 7.1, 10.0, 12.5, 14.0, 20.0, 25.0)     # 国内の店舗用エアコンの冷房能力（P280 は 25.0、P160 は 14.0）
 
 
-def standard_ac(units, area_of, small: bool = False, warm: bool = False, cold: bool = False):
+NO_AC_ROOMS = ("テナント事務",)     # 空調機を置かない室: 天理嘉幡・関片倉・日向日知屋・桜井粟殿・滝沢・都農・橿原豊田の7店の機器表に、テナント事務室の空調機はない（換気だけ）
+
+
+def no_ac(name: str) -> bool:
+    return any(k in (name or "") for k in NO_AC_ROOMS)
+
+
+def is_kinki(cond) -> bool:
+    """建物条件 prefecture が近畿の、TRIAL の大きい店か。"""
+    return is_warm_large(cond) and str(getattr(cond, "prefecture", "") or "").startswith(KINKI)
+
+
+def standard_ac(units, area_of, small: int = 0, warm: bool = False, cold: bool = False, kinki: bool = False):
     """意匠図の型番から読んだ能力（ac_units の design_model）を、過去の機器表の値に直す。戻り値 (直した一覧, [(室名, 型番のkW, 直したkW)])。
     苫小牧錦岡 A-10 は精肉・鮮魚・青果・事務・休憩とも 14kW の型番だったが、設備図の機器表は 7.1〜12.5kW で、過去の店の「能力÷面積」と合った。
     売場は型番のとおり（25kW・14kW）で、直さない。"""
     out, diff = [], []
     for a in units:
-        kw = ac_kw(a["room"], area_of.get(a["room"], 0), small, warm, cold) if a.get("design_model") and area_of.get(a["room"]) else None
+        kw = ac_kw(a["room"], area_of.get(a["room"], 0), small, warm, cold, kinki) if a.get("design_model") and area_of.get(a["room"]) else None
         if kw and kw != a["kw"]:
             diff.append((a["room"], a["kw"], kw))
             a = dict(a, kw=kw, label=f"{kw:g}kW 級（意匠図の型番 {a['label']}）")
@@ -291,21 +360,23 @@ def shop_ac_count(units, shops, cut: bool, warm: bool):
     return [a for a in units if not any(a is d for d in drop)], s + f"設備図に合わせて {want} 組にし、売場に面していない壁の屋外機から外しました。負荷計算は空調の設計者に確かめてください。"
 
 
-def ac_kw(name: str, area_m2: float, small: bool = False, warm: bool = False, cold: bool = False):
+def ac_kw(name: str, area_m2: float, small: int = 0, warm: bool = False, cold: bool = False, kinki: bool = False):
     """TRIAL の室の空調能力の目安 [kW]。能力の並びのうち、面積から出した値に最も近いもの。表にない室は None。"""
     n = name or ""
+    if kinki and "テナント" not in n and any(k in n for k, _ in AC_KINKI):
+        return next(kw for k, kw in AC_KINKI if k in n)
     if warm and not small and re.search("生ごみ|生ゴミ", n) and area_m2:
         kw = next((kw for a, kw in AC_GARBAGE_WARM if area_m2 < a), None)
         if kw:
             return kw
-    for k, kw in (AC_KW_FIX_SMALL if small else ()) + AC_KW_FIX:
+    for k, kw in (AC_KW_FIX_SMALL2 if small == 2 else AC_KW_FIX_SMALL if small else ()) + AC_KW_FIX:
         if k in n:
             return kw
     if cold and not small and "青果作業" in n:
         return AC_SEIKA_COLD
     warm = warm and not small
     lo = AC_OFFICE_WARM if warm and "事務" in n and "テナント" not in n else next((v for k, v in AC_MIN if k in n), 0)
-    for k, w in (AC_KW_M2_SMALL if small else AC_KW_M2_WARM if warm else ()) + AC_KW_M2:
+    for k, w in (AC_KW_M2_SMALL2 if small == 2 else AC_KW_M2_SMALL if small else AC_KW_M2_WARM if warm else ()) + AC_KW_M2:
         if k in n:
             return max(lo, min(AC_SIZES, key=lambda s: abs(s - w * area_m2)))
     return None
@@ -395,10 +466,10 @@ SEPTIC_PUMP_A = 50        # 放流ポンプの吐出管（おいらせ 機械-15
 
 # ---- 過去の店の数量 [m2 に1つ]（延べ面積 ÷ 数）。作図のたびに比べ、範囲を外れたら「要確認」にする（selfcheck）。最後の列は苫小牧錦岡 5,745m2
 #      名古屋秋葉 5,423m2・上熊本 7,549m2・おいらせ 5,267m2・花巻 5,055m2・郡山 8,926m2・今宿 1,986m2 の答えの数
-#      続けて 富田林 5,706m2・天理嘉幡 5,598m2（消火器は屋外の分も入れた数）、関片倉 5,146m2（消火器は屋外の記載がないので入れない）、日向日知屋 5,613m2・下関長府 4,013m2・桂川土居 5,431m2・須恵旅石 6,340m2、桜井粟殿 4,630m2・御所 5,006m2・滝沢 5,300m2
+#      続けて 富田林 5,706m2・天理嘉幡 5,598m2（消火器は屋外の分も入れた数）、関片倉 5,146m2（消火器は屋外の記載がないので入れない）、日向日知屋 5,613m2・下関長府 4,013m2・桂川土居 5,431m2・須恵旅石 6,340m2、桜井粟殿 4,630m2・御所 5,006m2・滝沢 5,300m2・都農 5,778m2
 #      須恵旅石の汚水桝15か所は、ほかの店よりずっと少なく、範囲が広がりすぎて点検にならないので入れない
 PAST_COUNTS = (
-    ("消火器", (31, 39, 32, 31, 15, 31, 32, 30, 28, 23, 32, 35, 30, 32, 33), (5423, 7549, 5267, 5055, 1986, 5745, 5706, 5598, 5613, 4013, 5431, 6340, 4630, 5006, 5300)),
-    ("補助散水栓", (4, 6, 5, 4, 8, 4, 6, 5, 6, 7, 6, 5, 6, 4, 6, 6), (5423, 7549, 5267, 5055, 8926, 5745, 5706, 5598, 5146, 5613, 4013, 5431, 6340, 4630, 5006, 5300)),
-    ("汚水桝", (23, 33, 33, 27, 22, 29, 40, 30, 25, 33, 42, 24, 31, 23, 35), (5423, 7549, 5267, 5055, 1986, 5745, 5706, 5598, 5146, 5613, 4013, 5431, 4630, 5006, 5300)),
+    ("消火器", (31, 39, 32, 31, 15, 31, 32, 30, 28, 23, 32, 35, 30, 32, 33, 32, 28), (5423, 7549, 5267, 5055, 1986, 5745, 5706, 5598, 5613, 4013, 5431, 6340, 4630, 5006, 5300, 5778, 3000)),
+    ("補助散水栓", (4, 6, 5, 4, 8, 4, 6, 5, 6, 7, 6, 5, 6, 4, 6, 6, 6, 3), (5423, 7549, 5267, 5055, 8926, 5745, 5706, 5598, 5146, 5613, 4013, 5431, 6340, 4630, 5006, 5300, 5778, 3000)),
+    ("汚水桝", (23, 33, 33, 27, 22, 29, 40, 30, 25, 33, 42, 24, 31, 23, 35, 20, 33), (5423, 7549, 5267, 5055, 1986, 5745, 5706, 5598, 5146, 5613, 4013, 5431, 4630, 5006, 5300, 5778, 3000)),
 )

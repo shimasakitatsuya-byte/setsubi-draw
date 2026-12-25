@@ -226,6 +226,8 @@ WARM_INLETS = (27.0, 31.0, 35.0, 39.0, 43.0)
 WARM_INLET_GAP = 8.0
 STORE_INLET_PITCH = 2700.0
 STORE_INLET_START = 1100.0
+STORE_INLET_SIDE = 1500.0        # キュービクル・受水槽から離す距離 [mm]
+OUT_UNIT_HALF = 2500.0           # キュービクル・受水槽の大きさの半分の見込み [mm]
 
 
 def _walls(plan):
@@ -241,8 +243,9 @@ def _same_line(g, h, tol=1500):
     return off(c) < tol and off(d) < tol
 
 
-def _shop_end(plan):
-    """売場の端の壁（作業室から最も遠い外壁）と、倉庫のある面の壁、その角。取れなければ None。"""
+def _shop_end(plan, alone=False):
+    """売場の端の壁（作業室から最も遠い外壁）と、倉庫のある面の壁、その角。取れなければ None。
+    alone=True なら、倉庫のある面に売場の外壁がない店（月寒）でも、端の壁と角だけ返す（2番目は None）。"""
     shops, works = [r for r in plan.rooms if r.use == "shop"], [r for r in plan.rooms if r.use == "workroom"]
     st = max((r for r in plan.rooms if r.use == "storage"), key=lambda r: r.area_m2, default=None)
     if not shops or not works or st is None:
@@ -256,7 +259,7 @@ def _shop_end(plan):
     end = max(own, key=lambda g: g.interpolate(0.5, normalized=True).distance(W))
     corner = Point(min(end.coords, key=lambda p: Point(p).distance(st.poly)))
     side = [g for g in own if g is not end and g.distance(corner) < 600]
-    return (end, side[0], corner, st) if side else None
+    return (end, side[0] if side else None, corner, st) if side or alone else None
 
 
 def _toward(corner, g):
@@ -306,7 +309,8 @@ def _end_inlets(corner, end, fans, boxes):
 
 def warm_layout(plan, cond, opt, mode):
     """温暖地の大きい店で、意匠図に売場の換気扇の印がないとき、過去の2店（富田林・天理嘉幡）と同じ並びで排気扇を置く。
-    落としどころ版では、倉庫の外壁の給気口も自動で付ける。戻り値は警告の一覧。"""
+    落としどころ版では、倉庫の外壁の給気口も自動で付ける。戻り値は警告の一覧。
+    意匠図が2019年までの寒冷地の店（滝沢・十和田東）も、給気口は排気扇と同じ端の壁に並ぶ。排気扇を2台にまとめる店は trim_shop_exhaust が減らす。"""
     plan.warm_inlets = [tuple(p[:2]) for p in getattr(cond, "shop_inlets", None) or []] or None
     if not mode or not (opt.warm or opt.cold_early) or not opt.ventilation or getattr(cond, "supply_fans", None):
         return []
@@ -332,7 +336,7 @@ def warm_layout(plan, cond, opt, mode):
                                                           "wall": True, "design_model": True, "unmarked": True}]
             out.append(f"意匠図に売場の換気扇の印がないため、作業室と反対の端の壁に4台、倉庫と同じ面の壁に2台を仮に置きました（各 {q} m3/h。富田林・天理嘉幡の2店と同じ並び）。"
                        "位置は立面図の看板・ガラリと合わせて確かめてください。")
-        elif mode == modes.PRACTICE and modes.SHOP_FANS < len(marked) < modes.WARM_FANS and all(v.get("design_model") for v in marked):
+        elif mode == modes.PRACTICE and (opt.warm or opt.cold_six) and modes.SHOP_FANS < len(marked) < modes.WARM_FANS and all(v.get("design_model") for v in marked):
             add = _more_end_fans(corner, end, marked, modes.WARM_FANS - len(marked))
             for p in add:
                 r = min(shops, key=lambda r_: r_.poly.distance(Point(p)))
@@ -348,6 +352,59 @@ def warm_layout(plan, cond, opt, mode):
     # 寒冷地の店は、倉庫の専用の給気口を設けない（滝沢・花巻・おいらせ・苫小牧錦岡）
     opt.store_inlets = bool(cond.store_inlets) or (opt.warm and cond.store_inlets is None and mode == modes.PRACTICE and bool(_store_spots(plan, cond)))
     plan.store_auto = opt.store_inlets and not cond.store_inlets
+    return out
+
+
+# 小型店の売場の端の壁（作業室の反対側）の並び。倉庫のある面の角からの距離 [m]（月寒 機械-14: 排気扇 6.4・10.2・14.3、給気口 22.4〜42.6 を約4.05m おき）
+SMALL_FAN_START, SMALL_PITCH = 6.3, 4.05
+
+
+def small_layout(plan, cond, opt, mode):
+    """小型店で、意匠図に売場の換気扇の印がないとき、月寒の設備図と同じ並びで排気扇を置く。仮定で入れた排気口が正面の外壁にあれば、作業室側の外壁へ移す。
+    戻り値は警告の一覧。"""
+    if not opt.small or not mode or not opt.ventilation or getattr(cond, "supply_fans", None):
+        return []
+    out, shops = [], [r for r in plan.rooms if r.use == "shop"]
+    names = {r.name for r in shops}
+    e = _shop_end(plan, alone=True)
+    A = sum(r.area_m2 for r in shops)
+    if A and not any(v.get("wall") and v["room"] in names for v in opt.vent_units):
+        n, q = owner_std.small_shop_fans(A)
+        if e and e[0].length / 1000 >= SMALL_FAN_START + SMALL_PITCH * n + WARM_INLET_GAP:
+            for i in range(n):
+                p = _from(e[2], e[0], SMALL_FAN_START + SMALL_PITCH * i)
+                r = min(shops, key=lambda r_: r_.poly.distance(Point(p)))
+                opt.vent_units = list(opt.vent_units) + [{"room": r.name, "x": p[0], "y": p[1], "m3h": q, "label": "有圧換気扇（位置・台数は仮定）",
+                                                          "wall": True, "unmarked": True}]
+            if getattr(cond, "store_transfer", None) is None:
+                opt.store_transfer = False
+            out.append(f"意匠図に売場の換気扇の印がないため、作業室と反対の端の壁に {n} 台（各 {q} m3/h）を仮に置きました（小型店。今宿 3,000×2、月寒 2,710×3 の設備図と合う決め方: 売場の1人毎時20m3 の量を、1台 3,000m3/h までで割る）。"
+                       "この壁が隣地境界線に近ければ、延焼のおそれのある部分の防火ダンパーの要否も確かめてください。")
+        else:
+            out.append("意匠図に売場の換気扇の印がなく、売場の端の壁の形が過去の小型店と違うため、仮の位置を決められません。建物条件 vent_units に入れてください。")
+    if e and not plan.warm_inlets and mode == modes.PRACTICE:
+        at = LineString(_toward(e[2], e[0]))
+        last = max((at.project(Point(v["x"], v["y"])) / 1000 for v in opt.vent_units if v.get("wall") and v["room"] in names and e[0].distance(Point(v["x"], v["y"])) < 1500), default=0.0)
+        if last:
+            plan.small_inlets = [_from(e[2], e[0], last + WARM_INLET_GAP + SMALL_PITCH * i) for i in range(12) if last + WARM_INLET_GAP + SMALL_PITCH * i <= at.length / 1000 - 1.0]
+    # 仮定で入れた排気口（図面に印がないもの）は、客の来る正面の外壁に出さない
+    front, works = front_test(plan), [r.poly for r in plan.rooms if r.use == "workroom"]
+    side = [g for s in front.side for g in getattr(s, "geoms", [s]) if works and g.distance(unary_union(works)) < 5000]
+    move = [v for v in opt.vent_units if v.get("assumed") and not v.get("wall") and front(Point(v["x"], v["y"]))]
+    if side and move:
+        used = [Point(v["x"], v["y"]) for v in opt.vent_units if v not in move]
+        new = {}
+        for v in move:
+            to = Point(v["at"]) if v.get("at") and not isinstance(v["at"][0], (list, tuple)) else Point(v["x"], v["y"])
+            g = min(side, key=lambda k: k.distance(to))
+            s0 = g.project(to)
+            spots = [g.interpolate(s) for k in range(200) for s in (s0 + k * 100, s0 - k * 100) if 300 <= s <= g.length - 300]
+            p = next((p for p in spots if all(p.distance(o) >= owner_std.VENT_OUTLET_PITCH for o in used)), None)
+            if p is not None:
+                used.append(p)
+                new[id(v)] = dict(v, x=p.x, y=p.y)
+        opt.vent_units = [new.get(id(v), v) for v in opt.vent_units]
+        out.append("・".join(dict.fromkeys(v["room"] for v in move)) + " の排気口は、正面ではなく作業室側の外壁へ出しました（小型店の今宿・月寒の換気図と同じ。月寒は約25mのダクト。換気扇の静圧が足りるか確かめてください）。")
     return out
 
 
@@ -382,12 +439,19 @@ def _store_spots(plan, cond, avoid=()):
     a, b = ln.coords[0], ln.coords[-1]
     if Point(a).distance(S) < Point(b).distance(S):        # 売場から遠い端から並べる
         a, b = b, a
-    gen = [Point(p[0], p[1]) for p in getattr(cond, "elec_points", None) or [] if "発電機" in (p[2] if len(p) > 2 else "")]
+    el = [(Point(p[0], p[1]), p[2] if len(p) > 2 else "") for p in getattr(cond, "elec_points", None) or []]
+    gen = [p for p, n in el if "発電機" in n]
+    # 壁に余裕があれば、キュービクル・受水槽の前も避ける（橿原豊田: 北の壁の、機器のない所に4か所）。余裕がなければ今までどおり。
+    #   冷凍機の置場の前は避けない（桂川土居の設備図は置場の前に並ぶ）
+    big = [p.buffer(OUT_UNIT_HALF) for p, n in el if "キュービクル" in n]
+    big += [Point(t.x, t.y).buffer(OUT_UNIT_HALF) for t in list(getattr(plan, "texts", [])) + list(getattr(plan, "other_texts", []))
+            if "受水槽" in t.text and not plan.outline.contains(Point(t.x, t.y))]
+    open_ = lambda r: all(g.distance(Point(p)) >= STORE_INLET_SIDE for g in big for p in r)
     at = lambda s: (a[0] + (b[0] - a[0]) * s / ln.length, a[1] + (b[1] - a[1]) * s / ln.length)
     rows = [[at(s + i * STORE_INLET_PITCH) for i in range(modes.STORE_INLET_N)] for s in range(int(STORE_INLET_START), int(ln.length - need + STORE_INLET_START) + 1, 500)]
     clear = lambda r: all(g.distance(Point(p)) >= rules.AIR_INTAKE_CLEAR for g in gen for p in r)
     away = lambda r: clear(r) and all(math.dist(p, a) >= rules.AIR_INTAKE_CLEAR for a in avoid for p in r)
-    return next((r for r in rows if away(r)), next((r for r in rows if clear(r)), rows[0]))
+    return next((r for r in rows if away(r) and open_(r)), next((r for r in rows if away(r)), next((r for r in rows if clear(r)), rows[0])))
 
 
 def store_inlet_list(plan, designs, cond):
@@ -404,7 +468,7 @@ def store_inlet_list(plan, designs, cond):
 def trim_shop_exhaust(plan, designs, warnings, small=False, cold=False, store_in=0.0, early=False, dated=False):
     """落としどころ版: 意匠図の売場の有圧換気扇の印が3か所以上あっても、寒冷地と小型店の設備図では2台になる（おいらせ・苫小牧錦岡とも 6か所→2台）。
     温暖地の大きい店は減らない（名古屋秋葉 6台。印が5台の富田林・日向日知屋は6台。足すのは warm_layout）。store_in は倉庫の給気口の合計 [m3/h]。
-    early は意匠図が2019年までの寒冷地の店（滝沢: 意匠図・設備図とも6台、2,720×6）で、温暖地の大きい店と同じ式にする。
+    early は意匠図が2019年10月までの寒冷地の店（滝沢: 意匠図・設備図とも6台、2,720×6）で、温暖地の大きい店と同じ式にする。
     風量は、給気口の合計と建物全体の排気が釣り合うように決める。仮定で足した換気扇（assumed）と、風量まで図面にある店は触らない。"""
     shops = [d for d in designs if d.room.use == "shop"]
     old = [v for d in shops for v in getattr(d, "vent_units", None) or [] if v.get("wall")]
@@ -421,7 +485,10 @@ def trim_shop_exhaust(plan, designs, warnings, small=False, cold=False, store_in
     if len(old) <= modes.SHOP_FANS or not all(v.get("design_model") for v in old):
         return
     merge = modes.merge_shop_fans(cold and not early, small)
-    keep = modes.keep_shop_fans(old, plan) if merge else old
+    n_keep = max(modes.SHOP_FANS, owner_std.small_shop_fans(sum(d.room.area_m2 for d in shops))[0]) if small else modes.SHOP_FANS     # 月寒は3台
+    if len(old) <= n_keep and merge:
+        return
+    keep = modes.keep_shop_fans(old, plan, n_keep) if merge else old
     n, unit = modes.shop_inlets(sum(d.room.area_m2 for d in shops), owner_std.SHOP_OA_SMALL_M3H if small else owner_std.SHOP_OA_M3H)
     hood = sum(hood_m3h(w, h) for d in designs if "惣菜" in (d.room.name or "") for v in getattr(d, "vent_units", None) or [] if v.get("hood")
                for w, h in (v["hood"] if isinstance(v["hood"][0], (list, tuple)) else [v["hood"]]))        # 惣菜のフードは同量を給気する
@@ -439,9 +506,11 @@ def trim_shop_exhaust(plan, designs, warnings, small=False, cold=False, store_in
             continue
         d.vent_units = [v for v in vu if not v.get("wall")] + [dict(v, m3h=q) for v in vu if any(v is k for k in keep)]
         d.exhaust_m3h = sum(v["m3h"] for v in d.vent_units)
-        d.exhaust_basis = (f"落としどころ版: 意匠図の印 {len(old)} か所のうち {len(d.vent_units)} 台（寒冷地と小型店の過去4店は売場の有圧換気扇が2台）" if merge else
+        # 室の設計で書いた台数と風量を、まとめた後の値に直す
+        d.warnings = [re.sub(r"有圧換気扇 \d+ 台（計 \d+ m3/h）", f"有圧換気扇 {len(d.vent_units)} 台（計 {d.exhaust_m3h:.0f} m3/h）", w) for w in getattr(d, "warnings", None) or []]
+        d.exhaust_basis = (f"落としどころ版: 意匠図の印 {len(old)} か所のうち {len(d.vent_units)} 台（寒冷地と小型店の過去5店は売場の有圧換気扇が2台）" if merge else
                            f"落としどころ版: 意匠図の印 {len(old) - more} 台に {more} 台足して6台（富田林・日向日知屋とも、印5台→設備図6台）" if more else
-                           f"落としどころ版: 意匠図の印のとおり {len(d.vent_units)} 台" + ("（意匠図が2019年までの寒冷地の店。滝沢も印6台のまま 2,720×6）" if early else "（温暖地の大きい店は減らない。富田林・名古屋秋葉）"))
+                           f"落としどころ版: 意匠図の印のとおり {len(d.vent_units)} 台" + ("（意匠図が2019年10月までの寒冷地の店。滝沢も印6台のまま 2,720×6）" if early else "（温暖地の大きい店は減らない。富田林・名古屋秋葉）"))
     guess = all(v.get("unmarked") for v in old)          # 意匠図に印がなく、台数と位置を過去の店から仮定した店（天理嘉幡）
     if not merge and guess:
         for d in shops:
@@ -450,12 +519,12 @@ def trim_shop_exhaust(plan, designs, warnings, small=False, cold=False, store_in
     if not merge:
         warnings.append(f"落としどころ版: 売場の有圧換気扇は、{'意匠図に印がないため、過去の店の台数から仮定した' if guess else f'意匠図の印に {more} 台足した' if more else '意匠図の印のとおり'} {len(keep)} 台（各 {q:.0f} m3/h）としました。"
                         + ("風量は、売場の1人毎時20m3 の量を台数で割った値です（6台のとき、富田林・天理嘉幡の機器表と合う）。" if q_w else "風量は給気口の合計と釣り合う量です。")
-                        + ("寒冷地でも、意匠図が2019年までの滝沢は台数が減りませんでした（1店だけの根拠）。2020年からの意匠図の3店（苫小牧錦岡・花巻・おいらせ）は2台です。換気の機器表で確かめてください。" if early else
+                        + ("寒冷地でも、意匠図が2019年9月までの滝沢は台数が減りませんでした（1店だけの根拠）。2019年11月からの意匠図の4店（十和田東・苫小牧錦岡・花巻・おいらせ）は2台です。換気の機器表で確かめてください。" if early else
                            "温暖地の大きい店は台数が減りません（名古屋秋葉6台、富田林・日向日知屋は意匠図5台に対し設備図6台）。換気の機器表で確かめてください。"))
         return
     warnings.append(f"落としどころ版: 売場の有圧換気扇は、意匠図の印 {len(old)} か所ではなく {len(keep)} 台（各 {q:.0f} m3/h）としました（おいらせ・苫小牧錦岡とも、意匠図の6か所が設備図で2台になった。"
-                    "花巻・今宿も2台）。風量は給気口の合計と釣り合う量です。"
-                    + ("意匠図が2019年までの寒冷地の店（滝沢）は、印の6台のまま 2,720×6 でした。意匠図のいちばん新しい日付を、建物条件 design_date に入れてください。" if cold and not small and not dated else ""))
+                    "十和田東・花巻・今宿も2台）。風量は給気口の合計と釣り合う量です。"
+                    + ("意匠図が2019年9月までの寒冷地の店（滝沢）は、印の6台のまま 2,720×6 でした。意匠図のいちばん新しい日付を、建物条件 design_date に入れてください。" if cold and not small and not dated else ""))
 
 
 def _store_inlets(R, plan, designs, pts):
@@ -572,8 +641,10 @@ def place(R, plan, designs, supply_fans=None, small=False, practice=False, inlet
         back = [d.room for d in designs if d.room.use in ("storage", "cold", "workroom", "corridor") and "風除" not in (d.room.name or "")]
         near_w = lambda r: min(w.poly.distance(r.poly) for w in works)
         far_st = [r for r in back if r.use == "storage" and r.area_m2 >= 40 and near_w(r) >= 6000]
-        for grp, q, k_ in ((([r for r in back if near_w(r) < 4000]), owner_std.WORK_CEILING_SMALL[0], 2), (far_st, owner_std.WORK_CEILING_SMALL[1], 1)):
+        for grp, q, k_ in ((([r for r in back if near_w(r) < 4000]), (owner_std.WORK_CEILING_SMALL2 if small == 2 else owner_std.WORK_CEILING_SMALL)[0], 2), (far_st, owner_std.WORK_CEILING_SMALL[1], 0 if small == 2 else 1)):
             cand = [p for r in grp for p in wall_points(r) if not front(p)]
+            if small == 2:          # 倉庫が長い店で、作業室から離れた壁を選ばない（月寒の2台は、作業室の並びの外の通路の外壁）
+                cand = [p for p in cand if min(w.poly.distance(p) for w in works) < 4000] or cand
             for _ in range(k_):
                 cand = [p for p in cand if gap(p, hot) >= 5000]
                 if not cand:
@@ -603,7 +674,7 @@ def place(R, plan, designs, supply_fans=None, small=False, practice=False, inlet
     q_hot = sum(ea.get(p, c_ea) for p in hot)
     if k and small:
         R.warnings.append(f"作業室の天井内の熱を抜く有圧換気扇を {k} 台（" + "・".join(f"{ea[p]:,}" for p in hot) + " m3/h、温度で運転）、作業室と倉庫の側面の外壁に置きました"
-                          "（小型店の TRIAL標準。今宿 1,490×2＋1,000×1）。天井内への空気は、倉庫の壁の開口（金網付き）から吸います。")
+                          "（小型店の TRIAL標準。今宿 1,490×2＋1,000×1、月寒 2,490×2）。天井内への空気は、倉庫の壁の開口（金網付き）から吸います。")
     if k and not small:
         # 吸込みのパス: 倉庫の壁 → 通路の天井内（花巻 機械-15 制気口リスト: 倉庫 VHS 600×600・通路 HS 600×600 各3か所）
         st = [d.room for d in designs if d.room.use == "storage" and d.room.area_m2 >= 100]
@@ -631,7 +702,7 @@ def place(R, plan, designs, supply_fans=None, small=False, practice=False, inlet
             unit = owner_std.SHOP_OA_SMALL_M3H if small else owner_std.SHOP_OA_M3H
             A_ = sum(d.room.area_m2 for d in designs if d.room.use == "shop")
             n, unit = modes.shop_inlets(A_, unit)
-            as_warm = warm or early          # 意匠図が2019年までの寒冷地の店も、売場の給気口は温暖地の大きい店と同じ（滝沢: 端の壁に5か所）
+            as_warm = warm or early          # 意匠図が2019年10月までの寒冷地の店も、売場の給気口は温暖地の大きい店と同じ（滝沢: 端の壁に5か所）
             if as_warm and modes.warm_shop_air(A_) and len(fans) >= modes.WARM_FANS - 1:      # 売場が3,000m2前後でも5か所（下関長府）。排気扇の少ない店（須恵旅石の竣工）は除く
                 n = modes.SHOP_INLET_N
             wc = sum(d.exhaust_m3h for d in designs if d.room.use == "toilet" and re.search("客用|便房|福祉", d.room.name or ""))
@@ -650,8 +721,14 @@ def place(R, plan, designs, supply_fans=None, small=False, practice=False, inlet
                 R.warnings.append(f"落としどころ版: 売場の排気扇が {len(fans)} 台と少なく、作業室の外気は倉庫の給気口から入るため、売場の給気口は売場側の排気"
                                   f"（排気扇＋客用トイレ・便房 {side:.0f} m3/h）と釣り合う {unit} m3/h × {n} か所としました。1人毎時20m3 の量は入りません。"
                                   "外気を取り入れる空調（デシカント空調など）がある店は、その外気の風量を機器表で確かめてください。")
+            # 小型店の寒冷地で意匠図が2019年までの店（月寒）: 給気口は建物の排気の全部を受ける6か所（2,690×6 ＝ 排気の合計 16,160÷6）
+            whole = small == 2 and getattr(cond, "cold_region", False) and "" < str(getattr(cond, "design_date", "") or "") < owner_std.COLD_EARLY_UNTIL
+            if whole:
+                n = owner_std.SMALL_COLD_INLETS
+                unit = math.ceil((base + q_hot) / n / 10) * 10
+                R.warnings.append(f"落としどころ版: 売場の給気口は {unit} m3/h × {n} か所としました。建物全体の排気（天井内の換気扇の分も入れ、給気ファンの分は引く）を全部受ける量です（月寒 2,690×6 と同じ決め方。1店だけの根拠）。")
             Q = n * unit
-            if not guided and not desic:
+            if not whole and not guided and not desic:
                 R.warnings.append(f"落としどころ版: 売場の給気口は、排気の合計ではなく1人毎時20m3（{modes.SHOP_OA_PER_PERSON * A_ / modes.SHOP_PEOPLE_M2:.0f} m3/h）から決め、{unit:.0f} m3/h × {n} か所としました"
                               + (f"（数は秋葉・上熊本・おいらせ・花巻・今宿・苫小牧錦岡と同じ決め方。1か所の風量は、売場の排気扇と客用トイレ・便房 {wc:.0f} m3/h の合計÷{n}。富田林 3,580・天理嘉幡 3,620・桂川土居 3,480・下関長府 2,540 と合う）。" if by_fan else
                                  "（秋葉・上熊本・おいらせ・花巻・今宿・苫小牧錦岡の6店の数と同じ決め方）。")
@@ -680,6 +757,8 @@ def place(R, plan, designs, supply_fans=None, small=False, practice=False, inlet
         elif mark and any(ext.distance(p) > 900 for p in mark):
             raise ValueError("shop_inlets の点が外壁の近くにありません")
         pref = [Point(p) for p in getattr(plan, "warm_inlets", None) or []] if practice or mark else []
+        if not pref and len(getattr(plan, "small_inlets", None) or []) >= n:
+            pref = [Point(p) for p in plan.small_inlets[:n]]
         pref = [ext.interpolate(ext.project(p)) for p in pref]
         if len(pref) == n and best and all(ok(p, over=True) for p in pref):
             over = sum(near_unit(p) for p in pref)
@@ -776,7 +855,7 @@ def place(R, plan, designs, supply_fans=None, small=False, practice=False, inlet
             (x0, y0), (x1, y1) = a_, b_
         drawn = [tuple(p[:2]) for p in getattr(cond, "air_movers", None) or []]        # 図面に描かれた位置
         n = len(drawn) or n
-        spots = drawn or (_along_side(plan, shops, n, fans) if small else [])
+        spots = drawn or (_along_side(plan, shops, n, fans) if small == 1 else [])      # 月寒は大きい店と同じく、作業室側の壁沿い
         for x, y in spots:
             put(Point(x, y), f"エアー搬送ファン {owner_std.AIR_MOVER_M3H}m3/h")
         for i in range(0 if spots else n):

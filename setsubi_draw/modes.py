@@ -109,11 +109,11 @@ def shop_inlets(area_m2, unit):
     return n, unit
 
 
-def keep_shop_fans(units, plan):
-    """落としどころ版: 意匠図の売場の有圧換気扇の印が3か所以上あるとき、残す2台を選ぶ。
+def keep_shop_fans(units, plan, n=SHOP_FANS):
+    """落としどころ版: 意匠図の売場の有圧換気扇の印が3か所以上あるとき、残す n 台（ふつう2台）を選ぶ。
     印の最も多い外壁で、正面（風除室）から最も遠い端の並びの2台（苫小牧錦岡 機械-13）。units は {"x", "y"} を持つ辞書。"""
     from shapely.geometry import LineString, Point
-    if len(units) <= SHOP_FANS:
+    if len(units) <= n:
         return list(units)
     cs = list(plan.outline.simplify(300).exterior.coords)
     walls = [LineString([a, b]) for a, b in zip(cs[:-1], cs[1:]) if a != b]
@@ -124,7 +124,7 @@ def keep_shop_fans(units, plan):
     g = max(by.values(), key=len)
     front = [r.poly for r in plan.rooms if "風除" in (r.name or "") or "ポーチ" in (r.name or "")]
     far = lambda u: min([f.distance(Point(u["x"], u["y"])) for f in front] or [0.0])
-    return sorted(g if len(g) >= SHOP_FANS else units, key=far, reverse=True)[:SHOP_FANS]
+    return sorted(g if len(g) >= n else units, key=far, reverse=True)[:n]
 
 
 def pit_slope(pits, no, L_mm, sewer_depth):

@@ -262,8 +262,67 @@ def _find_layer_names(b: bytes, end: int, doc: JwwDoc):
             doc.group_names[g] = best[256 + g]
 
 
+def _read_jwc(b: bytes) -> JwwDoc:
+    """旧形式（DOS版 Jw_cad の .jwc）を読む。嬉野店の意匠図（A-09・A-10・A-12・A-27〜30）を調べて決めた並び。
+
+    200バイト目から文字で「線,円,文字,点」の数。1731 から文字種1〜10の幅と高さ [0.1mm]、1797 から縮尺×16、
+    2421 から線(22バイト)・円(32)・文字(24)・文字列・点(12)、最後に レイヤ名 256×8 バイト・グループ名 16×16 バイト。
+    座標は単精度で、用紙の幅を文字の部の31番目の数（7枚とも 518）とした単位。A1（幅841mm）の 7枚で柱の間隔が図の寸法と合った。
+    文字の幅と高さはそのまま mm。ほかの大きさの用紙はまだ確かめていない。レイヤの番号は 1 バイト（上位4ビットがグループ）。ソリッドとブロックはない。
+    """
+    head = b[200:300].split(b"\0")[0].strip().split(b",")
+    n_line, n_arc, n_text, n_point = (int(v) for v in head[:4])
+    k = 841 / float(head[30])      # 用紙上の mm への倍率
+    doc = JwwDoc(version=0, scales=[float(v) for v in struct.unpack_from("<16f", b, 1797)])
+    sizes = struct.unpack_from("<22H", b, 1731)
+
+    def base(lay, color, style=1):
+        return dict(group=lay >> 4, layer=lay & 15, color=color, style=style)
+
+    p = 2421
+    for i in range(n_line):
+        *xy, style, color, lay = struct.unpack_from("<4f3B", b, p + 22 * i)
+        doc.entities.append(JEnt("line", data=tuple(v * k for v in xy), **base(lay, color, style)))
+    p += 22 * n_line
+    for i in range(n_arc):      # 角度は 1/100000 度。始点と終点が同じなら円
+        cx, cy, rad, flat, a0, a1, tilt, style, color, lay = struct.unpack_from("<3fH3i3B", b, p + 32 * i)
+        full = int(a0 == a1)
+        s, t = (math.radians(a / 1e5) for a in (a0, a1))
+        da = 2 * math.pi if full else (t - s) % (2 * math.pi)
+        doc.entities.append(JEnt("arc", data=(cx * k, cy * k, rad * k, s, da, math.radians(tilt / 1e5), flat / 1e4, full),
+                                 **base(lay, color, style)))
+    p += 32 * n_arc
+    pool = p + 24 * n_text
+    end = pool
+    for i in range(n_text):
+        x0, y0, x1, y1, off, kind, lay = struct.unpack_from("<4fI2B", b, p + 24 * i)
+        z = b.index(b"\0", pool + off)
+        end = max(end, z + 1)
+        w, h = (sizes[kind] / 10, sizes[11 + kind] / 10) if kind <= 10 else (0.0, 0.0)
+        ang = math.degrees(math.atan2(y1 - y0, x1 - x0))
+        doc.entities.append(JEnt("text", data=(x0 * k, y0 * k, x1 * k, y1 * k, w, h, ang),
+                                 text=b[pool + off:z].decode("cp932", errors="replace"), **base(lay, 0)))
+    for i in range(n_point):
+        x, y, lay, color = struct.unpack_from("<2f2B", b, end + 12 * i)
+        doc.entities.append(JEnt("point", data=(x * k, y * k), **base(lay, color)))
+    end += 12 * n_point
+    if len(b) - end != 256 * 8 + 16 * 16:
+        raise ValueError("JWCファイルの並びが想定と違います（Jw_cad で .jww に保存し直してください）")
+
+    def name(pos, size):
+        return b[pos:pos + size].split(b"\0")[0].decode("cp932", errors="replace")
+
+    for g in range(16):
+        for l in range(16):
+            doc.layer_names[(g, l)] = name(end + 8 * (16 * g + l), 8)
+        doc.group_names[g] = name(end + 2048 + 16 * g, 16)
+    return doc
+
+
 def read(path: str) -> JwwDoc:
     b = open(path, "rb").read()
+    if b[:9] == b"jw_cad(c)":
+        return _read_jwc(b)
     if b[:8] != b"JwwData.":
         raise ValueError("JWWファイルではありません")
     r = _R(b, 8)

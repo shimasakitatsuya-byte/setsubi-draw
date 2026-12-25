@@ -714,7 +714,7 @@ def grid_offset(ref: dict, g: dict):
 
 def load(path: str, **kw) -> Plan:
     ext = Path(path).suffix.lower()
-    if ext == ".jww":
+    if ext in (".jww", ".jwc"):
         return load_jww(path, kw.get("wall_layers"), kw.get("name_layers"), kw.get("fire_layers"))
     if ext == ".dxf":
         return load_dxf(path, kw.get("wall_layers"))

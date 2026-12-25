@@ -37,6 +37,10 @@ class FinishTable:
             stem = lambda s: re.sub(r"[室庫場]$", "", s)
             cands = [r for r in self.rows if any(stem(x) == stem(k) and len(stem(k)) >= 3 for x in _keys(r.name))]
         if not cands:
+            # 「生ごみ庫」と「生ゴミ庫」、「常温室」と「常温庫」、「ポンプ室」と「消火ポンプ庫」、「掃除用具庫」と「清掃用具庫」（月寒）
+            same = lambda s: re.sub(r"[室庫場]$", "", s.replace("ゴミ", "ごみ")).replace("清掃", "掃除").replace("消火ポンプ", "ポンプ")
+            cands = [r for r in self.rows if any(same(x) == same(k) and len(same(k)) >= 2 for x in _keys(r.name))]
+        if not cands:
             return None
         same = [r for r in cands if floor is None or r.floor in (None, floor)]
         return (same or cands)[0]
@@ -88,8 +92,14 @@ def _height(t: str):
 def parse_texts(texts) -> FinishTable:
     """texts: [(x, y, 文字)]（y は上向き）。見出しごとに表ブロックを読む。"""
     T = [(x, y, s) for x, y, s in texts if s and s.strip()]
+    scaled = False
+    if T:                                               # 縮尺のかかった図（月寒 A-10: 幅 76m 相当）は、紙の大きさ（A3 の幅）に直してから読む
+        w = max(x for x, _, _ in T) - min(x for x, _, _ in T)
+        if w > 3000:
+            scaled = True
+            T = [(x * 400 / w, y * 400 / w, s) for x, y, s in T]
     heads_n = [(x, y) for x, y, s in T if norm(s).rstrip(".").startswith("室名")]
-    heads_h = [(x, y) for x, y, s in T if norm(s) == "天井高"]
+    heads_h = [(x, y) for x, y, s in T if norm(s) in ("天井高", "CH")]
     tab = FinishTable()
     seen = set()
     for hx, hy in heads_h:
@@ -113,6 +123,8 @@ def parse_texts(texts) -> FinishTable:
             continue
         # 室名列: 見出しは中央寄せ・室名は左寄せのことがあるので、見出し付近（列幅程度）の最も数の多い集まり
         near_n = [(n, -abs(c - nx), c) for c, n in cls if abs(c - nx) <= 0.05 * w + 15]
+        if scaled:                                      # 見出しの右は隣の列（床の仕上）が入りやすいので、見出しより左の集まりを先に見る（月寒 A-10）
+            near_n = [t for t in near_n if t[2] <= nx + 5] or near_n
         cn = max(near_n)[2] if near_n else min(cxs, key=lambda c: abs(c - nx))
         col_n = sorted([(y, x, t) for x, y, t in below if abs(x - cn) <= 4], reverse=True)
         # 天井高列: 「平均 5.43」のように数値の位置が行ごとにずれるので、見出し付近の数値をすべて拾う
@@ -146,7 +158,7 @@ def parse_texts(texts) -> FinishTable:
 
 def read(path: str, page: int | None = None) -> FinishTable:
     p = path.lower()
-    if p.endswith(".jww"):
+    if p.endswith((".jww", ".jwc")):
         from . import jww_reader as jr
         texts = [(e.data[0], e.data[1], e.text) for e in jr.entities_mm(jr.read(path)) if e.kind == "text"]
     elif p.endswith(".dxf"):

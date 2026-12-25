@@ -568,6 +568,29 @@ st13_ = sa12_.store_inlet_list(pl13_, [Ns_(room=rm13_[3], exhaust_m3h=10040), Ns
 assert [q_ for *_, q_ in st13_] == [4070] * 4 and all(abs(y_ - 30000) < 5 and math.dist((x_, y_), (-43000, 33000)) >= 3000 for x_, y_, _ in st13_), st13_
 #   倉庫の給気口は、冷凍機の置場の前でも動かさない（桂川土居の答えと同じ。知らせるだけ）
 assert sa12_._store_spots(pl13_, dataclasses.replace(c13_, shop_inlet_avoid=[[-45000, 29500, -32000, 36000]])) == sa12_._store_spots(pl13_, c13_)
+#   キュービクルと屋外の受水槽の前は、壁に余裕があれば避ける。余裕がなければ今までの位置（橿原豊田）
+q16_ = dataclasses.replace(c13_, elec_points=[[-43000, 33000, "キュービクル"]])
+s16_ = sa12_._store_spots(pl13_, q16_)
+assert all(math.dist(p_, (-43000, 33000)) >= 4000 for p_ in s16_) and sa12_._store_spots(pl13_, dataclasses.replace(c13_, elec_points=[])) != s16_, s16_
+t16_ = Ns_(rooms=rm13_, outline=pl13_.outline, texts=[Ns_(text="受水槽", x=-43000, y=33000)], other_texts=[])
+assert sa12_._store_spots(t16_, dataclasses.replace(c13_, elec_points=[])) == s16_
+assert sa12_._store_spots(pl13_, dataclasses.replace(c13_, elec_points=[[x_, 33000, "キュービクル"] for x_ in range(-45000, -15000, 5000)])) == sa12_._store_spots(pl13_, dataclasses.replace(c13_, elec_points=[]))
+#   近畿の大きい店の空調（富田林・天理嘉幡・御所・橿原豊田）。ほかの地域と、所在地を入れない店は変えない
+assert os_.is_kinki(dataclasses.replace(warm_, prefecture="奈良県")) and not os_.is_kinki(dataclasses.replace(warm_, prefecture="宮崎県")) and not os_.is_kinki(warm_)
+assert [os_.ac_kw(n_, 35, warm=True, kinki=True) for n_ in ("事務室", "惣菜作業室")] == [14.0, 12.5] and [os_.ac_kw(n_, 35, warm=True) for n_ in ("事務室", "惣菜作業室")] == [7.1, 14.0]
+assert os_.ac_kw("テナント事務室", 8, warm=True, kinki=True) == os_.ac_kw("テナント事務室", 8, warm=True)
+#   側溝の下をくぐる管の離れと、屋外の受水槽の水抜き
+from setsubi_draw import outdoor as od16_
+assert abs(od16_._crossing_gap([(0, 0), (0, -20000)], {"line": [(-5000, -10000), (5000, -10000)], "bottom": 1.45}, 1.6, 0.01, 150) - 0.1) < 1e-6
+assert od16_._crossing_gap([(0, 0), (0, -5000)], {"line": [(-5000, -10000), (5000, -10000)], "bottom": 1.45}, 1.6, 0.01, 150) is None
+for d_, want_ in ((1.6, True), (3.5, False)):
+    pl16_ = Ns_(outline=box(0, 0, 40000, 30000), texts=[], other_texts=[], site={"sewer": (20000, -20000)}, single_relay=True, sewer_crossings=[{"name": "側溝", "line": [[0, -10000], [40000, -10000]], "bottom": 1.45}])
+    R16_ = Ns_(routes={}, warnings=[], sources={})
+    od16_.drain(R16_, pl16_, [((0, 15000), 10), ((20000, 0), 10)], sewer_depth=d_, perim_min=150, extra=[((-5000, 28000), 2.0, od16_.TANK_DRAIN)])
+    assert any("余裕は約" in w_ for w_ in R16_.warnings) is want_, (d_, R16_.warnings)
+    assert any("受水槽の水抜き" in v_ and "トラップ付き桝" in v_ for vs_ in R16_.sources.values() for v_ in vs_)
+    if want_:
+        assert any("側溝の下をくぐり" in w_ for w_ in R16_.warnings)
 #   給気口の並びの下に屋外機があっても、別の壁へ移さずに知らせる（答えも地上の屋外機の上に並ぶ）
 ds13_ = [Ns_(room=r_, exhaust_m3h=0, vent_req_m3h=0, warnings=[], exhaust_basis="", vent_units=[]) for r_ in rm13_]
 ds13_[1].vent_units = [v_ for v_ in op13_.vent_units]
@@ -760,7 +783,7 @@ F15_ = FloorInfo(name="1F", level=1, path="samples/sample_office.dxf",
 k15_ = dict(fire_use="4", total_area=2000, owner_standard="trial", floors_above=1, floors=[F15_],
             ac_units=[{"room": "売場", "kw": 25, "label": "25kW", "at": [[10000, 10000], [20000, 10000]]}, {"room": "事務室", "kw": 10, "label": "10kW", "at": [[48000, -3000]]}])
 p15_ = engine.run_building(BuildingConditions(**k15_, party_walls=[[[0, -500], [0, 30000]], [[0, 30000], [40000, 30000]]])).floors[0]
-q15_ = engine.run_building(BuildingConditions(**k15_)).floors[0]
+q15_ = engine.run_building(BuildingConditions(**{**k15_, "total_area": 4000})).floors[0]      # 小型店は、界壁がなくても作業室側の外壁へ出す（今宿・月寒）
 front15_ = lambda r_: [rt.source for rt in r_.routes["EA"] if rt.source[1] < -5000 and rt.source[0] < 59000]
 assert not front15_(p15_) and front15_(q15_), (front15_(p15_), front15_(q15_))
 wc15_ = [rt.source for rt in p15_.routes["EA"]]
@@ -799,13 +822,22 @@ early16_ = dataclasses.replace(cold16_, design_date="2019-09-30")
 assert [os_.is_cold_early(c_) for c_ in (cold16_, early16_, dataclasses.replace(cold16_, design_date="2020-05-13"), dataclasses.replace(early16_, cold_region=False),
                                          dataclasses.replace(early16_, total_area=2000), dataclasses.replace(early16_, owner_standard=""))] == [False, True, False, False, False, False]
 assert os_.ac_kw("青果作業室", 52.9, cold=True) == 12.5 and os_.ac_kw("青果作業室", 52.9) == 10.0 and os_.ac_kw("青果作業室", 28, True, cold=True) == 2.2
+# 十和田東の答え合わせ: 意匠図 2019-11-27 の店は、客用トイレと喫煙室は滝沢と同じ、売場の排気扇は2020年からの店と同じ2台
+mid16_ = dataclasses.replace(cold16_, design_date="2019-11-27")
+assert [(os_.is_cold_early(c_), os_.is_cold_six_fans(c_)) for c_ in (early16_, mid16_, dataclasses.replace(cold16_, design_date="2020-05-13"), cold16_)] == \
+    [(True, True), (True, False), (False, False), (False, False)]
+for early_, q_ in ((True, 1000), (False, 900)):
+    d16_, _ = design.design_rooms(NS(rooms=[Room(id=0, poly=box(0, 0, 2000, 2000), name="喫煙室", use="rest")]),
+                                  design.Options(sprinkler=False, owner="trial", cold_large=True, cold_early=early_))
+    assert d16_[0].exhaust_m3h == q_, (early_, d16_[0].exhaust_m3h)
 def fans16_(**k_):
     r_ = [NS_(id=0, name="店舗(1)", use="shop", area_m2=4074.7, poly=box_(0, 0, 70000, 58000)), NS_(id=1, name="風除室", use="corridor", area_m2=50, poly=box_(30000, -5000, 40000, 0))]
     v_ = [{"room": "店舗(1)", "x": 70000, "y": y_, "m3h": 2160, "wall": True, "design_model": True} for y_ in (30000, 36000, 42000, 48000)] \
         + [{"room": "店舗(1)", "x": x_, "y": 58000, "m3h": 2160, "wall": True, "design_model": True} for x_ in (55000, 64000)]
-    d_ = NS_(room=r_[0], vent_units=v_, exhaust_m3h=12960, exhaust_basis="")
+    d_ = NS_(room=r_[0], vent_units=v_, exhaust_m3h=12960, exhaust_basis="", warnings=["売場は平面図の記載どおり壁付の有圧換気扇 6 台（計 12960 m3/h）で排気します"])
     w_ = []
     store_air.trim_shop_exhaust(NS_(outline=box_(0, 0, 70000, 58000), rooms=r_, desiccant=False), [d_], w_, cold=True, **k_)
+    assert not d_.warnings or f"{len(d_.vent_units)} 台（計 {d_.exhaust_m3h:.0f} m3/h）" in d_.warnings[0], d_.warnings
     return [v["m3h"] for v in d_.vent_units], w_
 q16_, w16_ = fans16_(early=True, dated=True)
 assert q16_ == [2720] * 6 and "滝沢" in w16_[0], (q16_, w16_)
@@ -890,4 +922,144 @@ fh20_ = design._place_hydrants(pl15_, 15000, area=[r_ for r_ in rs15_ if r_.use 
 a20_ = uu_([r_.poly for r_ in rs15_ if r_.use != "shop"])
 cov20_ = lambda ts_: a20_.difference(uu_([Point(t_.x, t_.y).buffer(15000, 64) for t_ in ts_])).area
 assert all(cov20_([t_ for t_ in fh20_ if t_ is not q_]) > cov20_(fh20_) + 1 for q_ in fh20_)
+
+# 都農の答え合わせ: 避ける範囲（冷凍機置場の基礎など）と建物の下を通らずに、放流先まで汚水管を回す
+def av21_(avoid_, sewer_=(95000, 65000), boundary_=()):
+    pl20_.site, pl20_.single_relay, pl20_.gentle_sewer, pl20_.low_yards, pl20_.sewer_avoid, pl20_.site_boundary = {"sewer": sewer_}, True, False, [], avoid_, list(boundary_)
+    r_ = Ns_(warnings=[], sources={}, routes={})
+    od14_.drain(r_, pl20_, [((70000, 55000), 60), ((70000, 20000), 60), ((40000, 0), 30)], septic=True, start_depth=0.5)
+    return r_, [LineString(s_[:2]) for rt_ in r_.routes["D"] for s_ in rt_.segments]
+bx21_ = [[78000, 45000, 90000, 75000]]
+hit21_ = lambda ls_, b_: sum(l_.intersection(box(*b_)).length for l_ in ls_)
+assert hit21_(av21_([])[1], bx21_[0]) > 10000
+r21_, l21_ = av21_(bx21_)
+assert hit21_(l21_, bx21_[0]) == 0 and hit21_(l21_, [500, 500, 69500, 59500]) == 0 and any("sewer_avoid" in w_ for w_ in r21_.warnings), r21_.warnings
+assert any(l_.distance(Point(95000, 65000)) < 1 for l_ in l21_)
+#   敷地の中で回れる道がないときは、まっすぐ引いて知らせる。放流先が範囲の中にあるときは、その範囲を数えない
+r21_ = av21_([[78000, -9000, 90000, 75000]], boundary_=[(-5000, -9500), (99000, -9500), (99000, 75500), (-5000, 75500)])[0]
+assert any("見つからない" in w_ for w_ in r21_.warnings), r21_.warnings
+assert not any("見つからない" in w_ for w_ in av21_([[90000, 60000, 99000, 70000]])[0].warnings)
+#   公共桝の深さが分かる店でも、範囲を避けたまま、足りなければ落としどころ版だけ1/150を試す
+pl20_.sewer_avoid, pl20_.site_boundary = bx21_, []
+for dep21_, gen21_, want21_ in ((3.0, False, (0.01, 0)), (1.35, True, (1 / 150, 0)), (0.9, True, (0.01, 1))):
+    r21_, _, rel21_ = dr20_(dep21_, gen21_, sewer_=(95000, 65000))
+    ls21_ = [LineString(s_[:2]) for rt_ in r21_.routes["D"] for s_ in rt_.segments]
+    assert (r21_.sewer_profile[1], rel21_) == want21_ and hit21_(ls21_, bx21_[0]) == 0, (dep21_, r21_.sewer_profile, rel21_)
+pl20_.sewer_avoid, pl20_.site_boundary = [], []
+#   トラックヤードの排水ピットから側溝への自然流下と、給水引込みの口径
+r21_ = Ns_(warnings=[], sources={}, routes={})
+od14_.trackyard_gravity(r21_, (0, 0), (25000, 0), 0.85)
+assert "200A" in r21_.routes["RD"][0].segments[0][2] and "GL-1.40m" in r21_.warnings[0], r21_.warnings
+for q21_, w21_ in ((0, "CW 50A"), (40, "CW 40A")):
+    r21_ = Ns_(warnings=[], sources={}, routes={})
+    od14_.water_entry(r21_, pl20_, (-20000, 0), (0, 5000), size=q21_)
+    assert all(s_[2].startswith(w21_) for s_ in r21_.routes["CW"][0].segments)
+for bad21_ in (dict(sewer_avoid=[[5, 0, 1, 1]]), dict(site_points={"trackyard_pit": (0, 0)}), dict(site_points={"trackyard_pump": (0, 0), "trackyard_pit": (0, 0), "trackyard_ditch": (1, 0)})):
+    try:
+        BuildingConditions(**bad21_)
+    except ValueError:
+        continue
+    raise AssertionError(f"入れ方の誤りを見逃した: {bad21_}")
+#   テナント事務室には空調機を置かない（TRIAL だけ）
+for own21_, n21_ in (("trial", 0), ("", 1)):
+    g21_ = Room(id=0, poly=box(0, 0, 3700, 2000), name="テナント事務室", use="office")
+    d21_ = design.design_rooms(Ns_(rooms=[g21_]), design.Options(owner=own21_, warm=True, sprinkler=False))[0][0]
+    assert len(d21_.indoor_units) == n21_, (own21_, d21_.indoor_units, d21_.warnings)
+#   便房の換気の下限は広さで分ける（日向日知屋 5.0m2・都農 4.6m2 は 130、6.2m2 の店は 160）
+for a21_, q21_ in ((4.62, 130), (5.0, 130), (6.24, 160)):
+    g21_ = Room(id=0, poly=box(0, 0, 2000, a21_ * 500), name="福祉型便房", use="toilet")
+    assert design.design_rooms(Ns_(rooms=[g21_]), design.Options(owner="trial", warm=True, sprinkler=False))[0][0].exhaust_m3h == q21_, (a21_, q21_)
+# 嬉野 A-09: 図面の桝を中継ポンプ槽へ自然流下で集め、公設桝まで圧送する。低い荷受場の下を通る桝は落差桝にする
+r21_ = Ns_(warnings=[], sources={}, routes={}, marks=[])
+od_.drain_pits(r21_, [dict(no=1, xy=[0, 0], to=2), dict(no=2, xy=[10000, 0], to="sewer")], (20000, -30000), [((0, 1000), 8)], sewer_depth=0.3,
+               relay=(20000, 0), via=[(20000, -10000)], yards=[dict(name="荷受場", box=[2000, -1000, 8000, 1000], gl=-0.85)])
+s21_ = r21_.routes["D"][0].segments
+assert [q_[:2] for q_ in s21_ if "圧送" in q_[2]] == [((20000, 0), (20000, -10000)), ((20000, -10000), (20000, -30000))], s21_
+assert ((10000, 0), (20000, 0)) in [q_[:2] for q_ in s21_] and any("中継ポンプ槽" in n_ for n_ in r21_.sources[(20000, 0)])
+d21_ = {q_[0]: q_[3] for q_ in r21_.pit_table}
+assert d21_[1] >= 0.85 + ru_.YARD_COVER + 0.075 and abs(d21_[2] - d21_[1] - 0.1) < 0.011 and any("落差桝" in n_ for n_ in r21_.sources[(0, 0)]), d21_
+assert not any("管底の深さの照合" in w_ for w_ in r21_.warnings)
+# 旧形式の .jwc: 線・円・文字・点とレイヤ名を、用紙上の mm で読む。並びが違うファイルは止める
+import struct as st21_
+b21_ = bytearray(2421)
+b21_[:9] = b"jw_cad(c)"
+h21_ = b",".join([b"1", b"1", b"1", b"1"] + [b"0"] * 26 + [b"518"])
+b21_[200:200 + len(h21_)] = h21_
+st21_.pack_into("<22H", b21_, 1731, *[20] * 11, *[30] * 11)
+st21_.pack_into("<16f", b21_, 1797, *[100.0] * 16)
+b21_ += st21_.pack("<4f3B3x", 0, 0, 518, 0, 1, 2, 0x12) + st21_.pack("<3fH3i3B3x", 259, 0, 51.8, 10000, 0, 9000000, 0, 1, 2, 0)
+b21_ += st21_.pack("<4fI2B2x", 0, 0, 10, 0, 0, 1, 0x12) + "倉庫".encode("cp932") + b"\0" + st21_.pack("<2f2B2x", 518, 518, 0, 1)
+n21_ = bytearray(256 * 8 + 16 * 16)
+n21_[8 * 0x12:8 * 0x12 + 4] = "室名".encode("cp932")
+f21_ = os.path.join(tempfile.mkdtemp(), "a.jwc")
+open(f21_, "wb").write(b21_ + n21_)
+j21_ = {e_.kind: e_ for e_ in jr_.read(f21_).entities}
+assert abs(j21_["line"].data[2] - 841) < 0.01 and (j21_["line"].group, j21_["line"].layer) == (1, 2) and j21_["text"].text == "倉庫" and j21_["text"].data[4:6] == (2.0, 3.0)
+assert abs(j21_["arc"].data[2] - 84.1) < 0.01 and abs(j21_["arc"].data[4] - math.pi / 2) < 1e-6 and abs(j21_["point"].data[1] - 841) < 0.01
+assert jr_.read(f21_).layer_names[(1, 2)] == "室名" and jr_.read(f21_).scales[0] == 100
+open(f21_, "ab").write(b"x")
+try:
+    jr_.read(f21_)
+    assert False, "並びの違う .jwc を読んだ"
+except ValueError:
+    pass
+# 嬉野の答え合わせ: 2.6m型のヘッドの売場は、柱2スパンをまとめて等分する（落としどころ版の TRIAL だけ）
+g21_ = Room(id=0, poly=box(0, 0, 30000, 30000), name="店舗", use="shop")
+gr21_ = ([0, 7500, 15000, 22500, 30000], [0, 7500, 15000, 22500, 30000])
+n21_ = {pr_: design._sp_column_grid(g21_, 2600, gr21_, pair=pr_) for pr_ in (False, True)}
+assert (len(n21_[False]), len(n21_[True])) == (96, 80), {k_: len(v_) for k_, v_ in n21_.items()}
+gx21_, gy21_ = [np21_ for np21_ in g21_._sp_grid]
+assert max(b_ - a_ for a_, b_ in zip(gx21_, gx21_[1:])) ** 2 + max(b_ - a_ for a_, b_ in zip(gy21_, gy21_[1:])) ** 2 <= 5200 ** 2
+for law21_, sp21_, w21_ in ((False, 2.6, 80), (True, 2.6, 96), (False, 2.8, 64)):
+    d21_ = design.design_rooms(Ns_(rooms=[g21_], grid_lines=gr21_), design.Options(owner="trial", warm=True, sprinkler=True, sp_radius=sp21_, law=law21_))[0][0]
+    assert d21_.sp_heads == w21_, (law21_, sp21_, d21_.sp_heads)
+#   柱の間隔が 5.4m の店（滝沢・十和田東）は、2.6m型でも1スパンごとのまま
+gr22_ = ([5400 * k_ for k_ in range(7)],) * 2
+g22_ = Room(id=0, poly=box(0, 0, 32400, 32400), name="店舗", use="shop")
+assert [len(design._sp_column_grid(g22_, 2600, gr22_, pair=pr_)) for pr_ in (False, True)] == [144, 144]
+#   冷ケースの出口に使う基礎梁の孔: 正面と売場に面した外壁の孔は使わない
+pl21_ = Ns_(outline=box(0, 0, 60000, 40000), rooms=[Room(id=0, poly=box(0, 6000, 40000, 40000), name="店舗", use="shop"), Room(id=1, poly=box(0, 0, 20000, 6000), name="風除室", use="corridor"),
+                                                  Room(id=2, poly=box(40000, 0, 60000, 40000), name="倉庫", use="storage")])
+assert cd15_.back_holes(pl21_, [(10000, 0), (50000, 0), (0, 20000), (60000, 20000)]) == [(60000, 20000)]
+assert cd15_.back_holes(pl21_, [(10000, 0)]) == [(10000, 0)]
+#   低い荷受場の床下を通る桝と、その上流の桝をやめる。やめた桝の近くの孔も使わない
+ps21_ = [dict(no=1, xy=[30000, 20000], to=2), dict(no=2, xy=[30000, 10000], to=3), dict(no=3, xy=[10000, 10000], to=4), dict(no=4, xy=[10000, 0], to="sewer")]
+yd21_ = [dict(name="荷受場", box=[12000, 5000, 20000, 15000], gl=-0.85)]
+k21_ = od_.skip_yard_pits(ps21_, yd21_, [[29000, 15000], [9000, 9000]])
+assert [p_["no"] for p_ in k21_[0]] == [3, 4] and k21_[1] == [[9000, 9000]] and k21_[2] == [1, 2], k21_
+assert od_.skip_yard_pits(ps21_, yd21_, [[29000, 15000]])[2] == [] and od_.skip_yard_pits([dict(p_, inv=-1.0) for p_ in ps21_], yd21_, [])[2] == []
+#   冷ケースの主管は外壁に沿わせず、孔へまっすぐ当てる
+r21_ = Ns_(warnings=[], sources={}, routes={})
+pl21_.site = {"sewer": (70000, 0)}
+o21_ = cd15_.route(r21_, pl21_, [(39000, 30000), (39000, 35000)], sleeves=[(60000, 20000)], main_min=100)
+assert o21_[0][0] == (60000, 20000) and ((39000, 20000), (60000, 20000)) in [s_[:2] for s_ in r21_.routes["D"][0].segments], r21_.routes["D"][0].segments
+r21_ = Ns_(warnings=[], sources={}, routes={})
+assert len(cd15_.route(r21_, pl21_, [(39000, 10000), (39000, 30000)], sleeves=[(60000, 20000)], main_min=100)) == 1 and len(r21_.routes["D"]) == 1      # 同じ孔なら1本に
+#   入隅の出口: 室内の管の端がずれていても、その系統の太さで屋外へ出す
+r21_.routes = {"D": [Rt14_("D", (0, 0), [], [((300, 300), (5000, 300), "D 100A 1/100")])]}
+assert od_._pipe_at(r21_, (0, 0)) == 100 and od_._pipe_at(r21_, (9000, 0)) == 0
 print("OK")
+
+# 月寒店: 「Ｃ・Ｈ」の見出しで縮尺のかかった内部仕上表、搬入口の用途、図面のSPなしの室
+_T = [(0, 60000, "室名"), (60000, 60000, "Ｃ・Ｈ"), (-2000, 58000, "店舗"), (60000, 58000, "平均"), (60000, 57500, "５．２４８"),
+      (-2000, 56000, "生ｺﾞﾐ庫"), (60000, 56000, "２．５０"), (-2000, 54000, "消火ﾎﾟﾝﾌﾟ庫"), (60000, 54000, "３．００")]
+_ft = finish_table.parse_texts(_T)
+assert _ft.lookup("店舗", 1).ceiling_h == 5.248 and _ft.lookup("生ごみ庫", 1).ceiling_h == 2.5 and _ft.lookup("ポンプ室", 1).ceiling_h == 3.0
+from setsubi_draw import analyze as _an
+assert _an.classify_use("搬入口") == "storage" and _an.classify_use("荷捌き(搬入口)") == "outdoor"
+print("OK 月寒")
+
+# 月寒店の答え合わせ: 小型店の値を延べ面積の近い店で2組に分ける
+from setsubi_draw import owner_std as _os, design as _ds, engine as _en
+assert [_os.small_tier(a_) for a_ in (1986, 2400, 2600, 2999.92, 3000, 5784)] == [1, 1, 2, 2, 0, 0]
+assert _os.small_shop_fans(1487.03) == (2, 2980) and _os.small_shop_fans(1906.27)[0] == 3
+assert [_os.ac_kw(n_, a_, 2) for n_, a_ in (("精肉作業室", 44.5), ("事務室", 38.2), ("休憩室", 52.0), ("寿司作業室", 16.2), ("生ごみ庫", 10.9), ("常温室", 11.9), ("青果作業室", 34.5), ("鮮魚作業室", 44.2), ("惣菜作業室", 44.5))] == [7.1, 10, 7.1, 3.6, 2.5, 2.2, 7.1, 10, 14]
+assert _os.rate_m3h("休憩室", 52.0, 2)[0] >= 156 and _os.rate_m3h("休憩室", 52.0, 2)[0] < _os.rate_m3h("休憩室", 52.0)[0]
+_g103 = ([i_ * 10300 for i_ in range(6)], [i_ * 8100 for i_ in range(6)])
+assert _ds._wide_pitch(_g103, 2600) == 3000 and _ds._wide_pitch(([i_ * 7500 for i_ in range(6)], _g103[1]), 2600) is None and _ds._wide_pitch(None, 2600) is None
+#   トラップ付きの桝は、器具のトラップがない系統の出口だけに置く
+_dry = Ns_(label=rules.FIXTURES["floor_drain"][0]); _wet = Ns_(label=rules.FIXTURES["wc_tank"][0])
+_R = Ns_(sources={}, warnings=[], routes={"D": [Rt14_("D", (0, 0), [], [((0, 0), (0, -1000), "D 100A"), ((5000, 0), (5000, -1000), "D 100A")])]})
+_en._trap_pits(_R, Ns_(outline=box(-100, 0, 9000, 9000)), [((0, 0), [_dry], None), ((5000, 0), [_dry, _wet], None)])
+assert _R.sources == {(0, -500): ["屋外桝（トラップ付き・間接排水の出口）"]} and len(_R.warnings) == 1
+print("OK 月寒の答え合わせ")

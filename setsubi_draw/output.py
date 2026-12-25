@@ -536,7 +536,7 @@ def report_lines(res: Result, cond) -> list:
         L += [f"| {d.room.name} | {d.sp_heads} |" for d in res.designs if d.sp_heads]
         L += ["", f"合計 {sum(d.sp_heads for d in res.designs)} 個", ""]
         if getattr(res, "sp_alt", None):
-            L += [f"- 有効散水半径が {res.sp_alt[0]:g}m の型なら 約{res.sp_alt[1]} 個です。どちらの型になるかは意匠図では決まりません（過去の店は 2.6m が 天理嘉幡・桂川土居・関片倉・下関長府、2.8m が 富田林・日向日知屋・須恵旅石）。"
+            L += [f"- 有効散水半径が {res.sp_alt[0]:g}m の型なら 約{res.sp_alt[1]} 個です。どちらの型になるかは意匠図では決まりません（過去の店は 2.6m が 天理嘉幡・桂川土居・関片倉・下関長府・御所・滝沢など、2.8m が 富田林・日向日知屋・須恵旅石・桜井粟殿・都農など）。"
                   "消火設備の機器表の値を、建物条件 sp_radius に入れてください", ""]
         # 水源・ポンプ（規則13条の6第1項・第2項, 規則14条1項11号）: 同時開放個数 × 1.6m3、× 90 L/min ★
         hs = bool(getattr(cond, "hs_sprinkler", False))

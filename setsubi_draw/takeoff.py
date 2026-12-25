@@ -103,6 +103,8 @@ def compute(B) -> Takeoff:
             is_duct = s in DUCTS
             for rt in routes:
                 for a, b, lab in rt.segments:
+                    if "ピット" in lab and s == "R":      # 床のピットの線は管ではない
+                        continue
                     L = math.dist(a, b) / 1000
                     sz, v = _size(lab)
                     bur = s == "D" and buried_floor
@@ -162,6 +164,8 @@ def compute(B) -> Takeoff:
                 T.add(fl, "R", "3 器具・機器", f"室内機（{ {'壁掛': '壁掛形', 'スポット': '天井埋込スポット形・冷房専用'}.get(d.ac_kind, d.ac_kind or '天井カセット形')}）", "", f"{kw}kW", "台", 1, float(kw))
         if len(r.routes.get("R", [])) > 1:
             for rt in r.routes["R"]:
+                if not rt.terminals:                # 図面から写した線（冷媒ピットなど）は屋外機ではない
+                    continue
                 kw = sum(t.load for t in rt.terminals)
                 T.add(fl, "R", "3 器具・機器", ("屋外機（空冷パッケージ）" if getattr(r, "ac_package_main", False) else "屋外機（空冷パッケージ・別途工事）") if getattr(r, "ac_package", False)
                       else "屋外機（ビル用マルチ）", "", f"{math.ceil(kw / 2) * 2:.0f}kW級", "台", 1)
@@ -179,6 +183,8 @@ def compute(B) -> Takeoff:
                     n = max(1, math.ceil(kw / rules.OUTDOOR_UNIT_MAX_KW))
                     T.add(fl, "R", "3 器具・機器", "屋外機（ビル用マルチ）",
                           "", f"{kw / n:.0f}kW級（室内機計{kw:.0f}kW）", "台", n)
+                elif nm.startswith("屋外桝（トラップ付き"):
+                    T.add(fl, "D", "3 器具・機器", "屋外桝（トラップ付き・間接排水の出口）", "", "", "箇所", 1)
                 elif nm == "屋外桝":
                     T.add(fl, "D", "3 器具・機器", "屋外桝（汚水・雑排水）", "", "", "箇所", 1)
                 elif nm.startswith("パス"):
