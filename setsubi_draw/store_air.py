@@ -662,8 +662,10 @@ def place(R, plan, designs, supply_fans=None, small=False, practice=False, inlet
                 ea[hot[-1]] = q
     given = [] if small or desic else [ext.interpolate(ext.project(Point(p[0], p[1]))) for p in getattr(cond, "work_ceiling_fans", None) or []]
     hot += [(p.x, p.y) for p in given]          # 図面に印がある位置（関片倉 A-10）
+    front = front_test(plan) if works else None
     for r in [] if small or given else works:
         cand = wall_points(r)
+        cand = [c for c in cand if not front(c)] or cand          # 正面にも側面にも面する角の作業室（青果）は、側面の外壁に置く（三田の答えは作業室側の外壁だけ）
         if cand and len(hot) < owner_std.WORK_CEILING_N:
             p = max(cand, key=lambda c: gap(c, busy + hot))
             hot.append((p.x, p.y))

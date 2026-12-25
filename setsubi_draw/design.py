@@ -648,6 +648,7 @@ def design_rooms(plan: Plan, opt: Options):
                 for q_ in at:
                     t = Terminal("EA", q_[0], q_[1], room.id, v["m3h"] / len(at), "EA " + v["label"])
                     t.outlet = (v["x"], v["y"])
+                    t.outlet_assumed = bool(v.get("assumed"))
                     t.hood = bool(v.get("hood")) and opt.owner == owner_std.TRIAL
                     terms["EA"].append(t)
             for (x, y) in _grid_points(room, 1, 300) if gen_m3h else []:
@@ -1015,6 +1016,30 @@ AUX_DRAWN_ALL = 3
 AUX_NOT_IN = ("冷蔵", "冷凍", "掃除", "金庫", "保管庫", "ポンプ室", "生ごみ", "生ゴミ", "ゴミ")
 
 
+def _fewer_hydrants(chosen, cands, ok, S, C, r_mm, n_fixed):
+    """補助散水栓を1か所ずつ選んだ後で、2か所を1か所に置き換えても全部包めるなら、少ない方に直す（図面の位置の n_fixed か所は動かさない）。
+
+    1か所ずつ選ぶと、先に置いた物のせいで最後に小さな漏れが残り、1か所多くなる（三田・箕面森町・都農・嬉野: 7か所 → 6か所。答えは 6・6・6・5）。"""
+    import numpy as np
+    from itertools import combinations
+    if not len(S):
+        return chosen
+    idx = np.flatnonzero(ok)
+    D = np.hypot(C[idx, None, 0] - S[None, :, 0], C[idx, None, 1] - S[None, :, 1]) <= r_mm
+    better = True
+    while better:
+        better = False
+        d = np.array([np.hypot(S[:, 0] - p.x, S[:, 1] - p.y) <= r_mm for p, _ in chosen])
+        for out in combinations(range(n_fixed, len(chosen)), 2):
+            left = ~np.delete(d, out, axis=0).any(axis=0)          # この2か所を外すと届かなくなる点
+            hit = np.flatnonzero(D[:, left].all(axis=1))
+            if len(hit):
+                chosen = [c for k, c in enumerate(chosen) if k not in out] + [cands[idx[hit[0]]]]
+                better = True
+                break
+    return chosen
+
+
 def _place_hydrants(plan: Plan, r_mm: float, area=None, fixed=(), spots=None, extra=()):
     """廊下等の共用部の壁際に、階の全域（area指定時はその室群）を半径rで包含するよう貪欲法で配置する。
 
@@ -1073,7 +1098,7 @@ def _place_hydrants(plan: Plan, r_mm: float, area=None, fixed=(), spots=None, ex
             rest = [k for k in keep if k != i]
             if rest and not (d[i] & ~d[rest].any(axis=0)).any():
                 keep = rest
-        chosen = [chosen[k] for k in keep]
+        chosen = _fewer_hydrants([chosen[k] for k in keep], cands, ok, S0, C, r_mm, len(fixed or ()))
     if not extra and area is not None and chosen:
         # 1m の格子では室の隅の漏れが見えない（月寒の青果冷蔵庫）。0.3m² を超えて残る室があれば、その隅も点に加えて置き直す
         cover = unary_union([p.buffer(r_mm - 20, 32) for p, _ in chosen])

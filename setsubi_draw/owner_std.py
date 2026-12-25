@@ -331,15 +331,16 @@ def standard_ac(units, area_of, small: int = 0, warm: bool = False, cold: bool =
 
 # 温暖地の大きい店の売場の 25kW 同時ツインの組数 = 売場の面積 × 0.105kW/m2 ÷ 25kW（四捨五入）。青果前の14kWは別に1台。
 #   下関長府 2,912m2 12組、関片倉 3,808m2 16組、桂川土居 4,085m2 17組、富田林 4,209m2・天理嘉幡 4,261m2 18組が、5店とも合う。あとの御所 3,805m2 16組も合う。
-#   意匠図の型番の数は、下関長府だけ16組で、設備図の12組と違った（ほかの4店は同じ）。須恵旅石（デシカント空調の併用）と上熊本（28組）には合わない
+#   意匠図の型番の数は、下関長府だけ16組で、設備図の12組と違った（ほかの4店は同じ）。三田 4,262m2 は印が16組、設備図は式と同じ18組。須恵旅石（デシカント空調の併用）と上熊本（28組）には合わない
 SHOP_AC_KW_M2 = 0.105
 SHOP_AC_KW = 25.0
 
 
-def shop_ac_count(units, shops, cut: bool, warm: bool):
+def shop_ac_count(units, shops, cut: bool, warm: bool, desiccant: bool = False):
     """意匠図の型番から読んだ売場の25kWの組数を、面積から出した組数と比べる。戻り値 (直した一覧, 説明の文)。
     落としどころ版（cut）で図の方が多ければ、売場に面していない壁の分から外す（下関長府は作業室側の壁の3組がなくなり、残りは最も多い並びから1組減った）。
-    少ない店は足さない（デシカント空調などの併用があるため、知らせるだけにする）。"""
+    図の方が少なければ足し、屋外機は作業室側の外壁に置く（三田: 印は16組、設備図は18組で、2組が作業室側の壁）。
+    デシカント空調のある店（須恵旅石）と、室内機の位置まで描かれた店は足さず、知らせるだけにする。"""
     from shapely.geometry import Point
     names = {r.name for r in shops}
     big = [a for a in units if a["room"] in names and a.get("design_model") and a["kw"] >= 20]
@@ -348,6 +349,13 @@ def shop_ac_count(units, shops, cut: bool, warm: bool):
         return units, ""
     s = (f"売場の25kWの空調は、意匠図の型番では {len(big)} 組ですが、過去の温暖地の大きい店（下関長府・関片倉・桂川土居・富田林・天理嘉幡）の設備図と同じ"
          f" {SHOP_AC_KW_M2} kW/m2 では {want} 組です。")
+    if cut and len(big) < want and not desiccant and not any(a.get("at") for a in big):
+        add = []
+        for _ in range(want - len(big)):          # 面積のわりに組数の少ない売場から足す
+            r = max(shops, key=lambda r: r.area_m2 * SHOP_AC_KW_M2 / SHOP_AC_KW - sum(a["room"] == r.name for a in big + add))
+            add.append(dict(next((a for a in big if a["room"] == r.name), big[0]), room=r.name, x=None, y=None, beside_work=True))
+        return units + add, s + (f"足りない {len(add)} 組を足し、屋外機は作業室側の外壁に置きました（三田の設備図にならう。位置は1店だけの根拠）。"
+                                 "意匠図の設計者に屋外機の置き場所を伝え、負荷計算は空調の設計者に確かめてください。")
     if not cut or len(big) < want:
         return units, s + ("図の数のまま描きました。" if len(big) > want else "図の数のまま描きました。デシカント空調など、外気を処理する空調の併用がないか確かめてください。")
     side = {}
@@ -360,6 +368,16 @@ def shop_ac_count(units, shops, cut: bool, warm: bool):
         far = [g for g in rows if g and min(r.poly.distance(Point(g[0]["x"], g[0]["y"])) for r in shops) > 3000]
         drop.append((far[-1] if far else max(rows, key=len)).pop())
     return [a for a in units if not any(a is d for d in drop)], s + f"設備図に合わせて {want} 組にし、売場に面していない壁の屋外機から外しました。負荷計算は空調の設計者に確かめてください。"
+
+
+# 温暖地の大きい店で、排気を正面ではなく作業室側の外壁へ出す室。換気の図を見直した12店のうち、
+#   三田・都農・桂川土居・嬉野・箕面森町・日南・関片倉（喫煙室だけ確認）・日向日知屋・橿原豊田の9店が作業室側、御所・富田林・天理嘉幡の3店が正面（桜井粟殿は未確認）
+#   休憩室は9店が正面で3店（三田・都農・桂川土居）が作業室側、客用便所・便房は全店が正面なので、正面のままにする
+SIDE_VENT_ROOMS = ("事務室", "喫煙室")
+
+
+def side_vent(name: str) -> bool:
+    return any(k in (name or "") for k in SIDE_VENT_ROOMS) and "テナント" not in (name or "")
 
 
 def ac_kw(name: str, area_m2: float, small: int = 0, warm: bool = False, cold: bool = False, kinki: bool = False):
