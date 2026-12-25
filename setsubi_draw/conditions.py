@@ -228,7 +228,7 @@ class BuildingConditions:
     kubun: list = field(default_factory=list)
     ac_units_note: str = ""            # ac_units の位置と能力が図面の記載でないときの根拠
     renovation: bool = False           # 既存建物の改修（伊勢崎 2026-12-17: 屋外排水を新設しにくいので GT は作業室ごとの室内型。機器表 GT-1〜3 室内）
-    design_date: str = ""              # 意匠図のいちばん新しい日付 "YYYY-MM-DD"。TRIAL の寒冷地の大きい店は、2019年までと2020年からで売場の換気が違う（owner_std.is_cold_early）
+    design_date: str = ""              # 意匠図のいちばん新しい日付 "YYYY-MM-DD"。TRIAL の寒冷地の大きい店は、時期で売場の換気が違う（owner_std.is_cold_early・is_cold_six_fans）
     cold_region: bool = False          # 寒冷地（給水の地下型水抜栓・凍結深度・SP不凍液の注記）
     water_depth: float = 0.0           # 図面に描かれた給水の埋設の深さ [m]（GLから管まで）。寒冷地の TRIAL は標準の 1.2m と深い方（花巻 A-09 は FL-750、機械-03 は1.2m）
     water_depth_note: str = ""         # その根拠
