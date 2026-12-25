@@ -55,7 +55,7 @@ class Options:
     cold_early: bool = False          # TRIAL の寒冷地の大きい店で、意匠図が2019年まで（owner_std.is_cold_early）
     cold_large: bool = False          # TRIAL の寒冷地の大きい店
     kinki: bool = False               # TRIAL の近畿の大きい店（owner_std.is_kinki）
-    small: bool = False               # TRIAL の小型店（延べ 3,000m2 未満。owner_std.is_small）
+    small: int = 0                    # TRIAL の小型店（延べ 3,000m2 未満）の値の組（owner_std.small_tier）。0 = 小型店でない
     store_rules: bool = True          # 物販店舗（TRIAL等）の売場の実績値を使う（売場に換気扇なし・25kWツイン）
 
     @classmethod
@@ -77,7 +77,7 @@ class Options:
                    sp_points=[tuple(p[:2]) for p in getattr(c, "sp_points", None) or []] if getattr(c, "sp_points_fixed", False) else [],
                    law=getattr(c, "drawing_mode", "") == "law",
                    warm=owner_std.is_warm_large(c), kinki=owner_std.is_kinki(c), cold_early=owner_std.is_cold_early(c), cold_six=owner_std.is_cold_six_fans(c), cold_large=owner_std.is_cold_large(c),
-                   small=owner_std.is_trial(c) and owner_std.is_small(c.total_area),
+                   small=owner_std.small_tier(c.total_area) if owner_std.is_trial(c) else 0,
                    store_transfer=c.store_transfer if getattr(c, "store_transfer", None) is not None else
                    not ((getattr(c, "cold_region", False) or (owner_std.is_trial(c) and owner_std.is_small(c.total_area))) and any(v.get("wall") for v in getattr(c, "vent_units", None) or [])),
                    store_inlets=bool(getattr(c, "store_inlets", None)),
@@ -209,13 +209,14 @@ def _axis_pos(lines, lo, hi, smax):
     return [p for p in pos if lo - smax / 2 <= p <= hi + smax / 2]
 
 
-def _sp_column_grid(room: Room, r_mm: float, grid, pair=False):
+def _sp_column_grid(room: Room, r_mm: float, grid, pair=False, pitch=None):
     """柱（通り芯）に合わせたSP配置: スパンを等分して梁（通り芯上）を避けた区画の中央に置く。
     列間隔 sx・行間隔 sy は長方形配置で sx²+sy² ≦ (2r)²（対角の中心から各ヘッドまで r 以内）。
     スパンの割り方を走査してヘッド数が最も少ないものを選ぶ
     （北見: 柱割5.4m → 2.7m×2.7m、岩出: 7.5m/15m → 3.75m×3.6m 前後）。
     pair: 片方の向きで、2スパンをまとめて等分する割り方も試す（7.5m×2 を5等分 = 3.0m。桂川土居・嬉野の設備図）。
-    まとめたスパンの中の通り芯の上に来る列があるが、もう片方の向きは1スパンごとに割るので、柱には当たらない。"""
+    まとめたスパンの中の通り芯の上に来る列があるが、もう片方の向きは1スパンごとに割るので、柱には当たらない。
+    pitch: 列と行の間隔の上限 [mm]（月寒の設備図）。"""
     if not grid or not grid[0] or not grid[1]:
         return None
     D = 2 * r_mm
@@ -224,7 +225,7 @@ def _sp_column_grid(room: Room, r_mm: float, grid, pair=False):
 
     def cands(lines):
         sp = {round(b - a) for a, b in zip(lines[:-1], lines[1:]) if b - a > 500}
-        return sorted({v / n for v in sp for n in range(1, 8) if D * 0.45 <= v / n < D}, reverse=True)
+        return sorted({v / n for v in sp for n in range(1, 8) if D * 0.45 <= v / n < D and (not pitch or v / n <= pitch)}, reverse=True)
 
     def maxgap(pos):
         return max((b - a for a, b in zip(pos[:-1], pos[1:])), default=0.0)
@@ -245,7 +246,7 @@ def _sp_column_grid(room: Room, r_mm: float, grid, pair=False):
             if g1 >= D:
                 continue
             p2 = _axis_pos(grid[1 - first], (minx, miny)[1 - first], (maxx, maxy)[1 - first],
-                           math.sqrt(D ** 2 - g1 ** 2) - 1)
+                           min(math.sqrt(D ** 2 - g1 ** 2) - 1, pitch or 1e9))
             if maxgap(p2) ** 2 + g1 ** 2 > D ** 2 + 1:
                 continue
             xs, ys = (p1, p2) if first == 0 else (p2, p1)
@@ -256,6 +257,14 @@ def _sp_column_grid(room: Room, r_mm: float, grid, pair=False):
         return None
     room._sp_grid, room._sp_pair = (best[1], best[2]), best[3]
     return best[0]
+
+
+def _wide_pitch(grid, r_mm):
+    """柱の間隔が広い（約10m）2.6m型の店の、ヘッドの間隔の上限 [mm]。ほかの店は None。"""
+    if r_mm >= rules.SP_PAIR_MAX_R * 1000 or not grid or not grid[0] or not grid[1]:
+        return None
+    med = max(sorted(b - a for a, b in zip(g[:-1], g[1:]))[(len(g) - 1) // 2] for g in grid if len(g) > 1)
+    return rules.SP_WIDE_PITCH if rules.SP_WIDE_SPAN[0] <= med <= rules.SP_WIDE_SPAN[1] else None
 
 
 def _sp_rect(room: Room, r_mm: float, pitch: float):
@@ -442,7 +451,7 @@ def design_rooms(plan: Plan, opt: Options):
                 hit = (hit[0], owner_std.SMOKING_WARM, hit[2], "FE 消音型の排気ファン（温暖地の大きい店）")
             elif hit and "喫煙" in hit[0] and opt.cold_early:
                 hit = (hit[0], owner_std.SMOKING_COLD_EARLY, hit[2], "FE 消音型の排気ファン（滝沢・十和田東）")
-            rate = owner_std.rate_m3h(nm_, A) if u in rules.HABITABLE else None
+            rate = owner_std.rate_m3h(nm_, A, opt.small) if u in rules.HABITABLE else None
             if any(k in nm_ for k in owner_std.VENT_NONE):
                 d.exhaust_m3h, trial_sa, d.vent_req_m3h = 0, 0, 0
                 d.persons = 0
@@ -454,14 +463,14 @@ def design_rooms(plan: Plan, opt: Options):
                 d.vent_req_m3h = math.ceil(rules.VENT_PER_PERSON * A / N_ / 10) * 10
                 d.vent_basis = (f"厚労省の指標 1人毎時30m3: 30×{A:.1f}/{N_:g} → {d.vent_req_m3h:.0f} m3/h（令20条の2 は 20×{A:.1f}/{N_:g}"
                                 f"={20 * A / N_:.0f}。{N_:g}m2/人は同条の人数の下限）")
-                d.exhaust_basis = (f"TRIAL標準: 天井換気扇（24時間換気） {rate[1]:g}m3/h・m2 × {A:.1f}m2 = {rate[0]} m3/h（おいらせ・花巻の機器表。"
+                d.exhaust_basis = (f"TRIAL標準: 天井換気扇（24時間換気） {rate[1]:g}m3/h・m2 × {A:.1f}m2 = {rate[0]} m3/h（{'月寒の事務室' if opt.small == 2 else 'おいらせ・花巻'}の機器表。"
                                    f"1人30m3 なら同時に {rate[0] // 30} 人まで。これより多く使う室は増やす）")
                 sa = rate[0]
             elif ach:
-                low = owner_std.barrier_free_min(A) if (opt.warm or opt.cold_early) and any(k in nm_ for k in ("便房", "福祉")) else 0
+                low = owner_std.barrier_free_min(A) if (opt.warm or opt.cold_early or opt.small == 2) and any(k in nm_ for k in ("便房", "福祉")) else 0
                 d.exhaust_m3h = max(ach[0], low, d.exhaust_m3h if u in rules.HABITABLE else 0)
                 d.exhaust_basis = (f"TRIAL標準: 天井換気扇 {ach[1]}回/h × {A:.1f}m2 × {room.ceiling_h or owner_std.VENT_CH}m = {ach[0]} m3/h"
-                                   "（" + ("小型店の今宿" if opt.small and "客用" in nm_ else "滝沢・十和田東・名古屋秋葉・天理嘉幡" if opt.cold_early and "客用" in nm_ else "名古屋秋葉・天理嘉幡" if opt.warm and "客用" in nm_ else "名古屋秋葉・上熊本・おいらせ・花巻") + "の機器表から逆算した回数）")
+                                   "（" + ("小型店の今宿・月寒" if opt.small and "客用" in nm_ else "滝沢・十和田東・名古屋秋葉・天理嘉幡" if opt.cold_early and "客用" in nm_ else "名古屋秋葉・天理嘉幡" if opt.warm and "客用" in nm_ else "名古屋秋葉・上熊本・おいらせ・花巻") + "の機器表から逆算した回数）")
                 if low > ach[0]:
                     d.exhaust_basis += f" → 便房の下限 {low} m3/h（{"日向日知屋・都農" if low < owner_std.BARRIER_FREE_MIN_WARM else "天理嘉幡・関片倉"}の機器表）"
             elif u == "workroom" and not any(k in nm_ for k in ("惣菜", "検収")) and not (nm_ and "寿司" in nm_ and opt.sushi_hood_m3h) \
@@ -649,7 +658,7 @@ def design_rooms(plan: Plan, opt: Options):
 
         # ---- 空調（ビル用マルチ）
         # 居室でなくても、図面に空調機の記載がある室（生ごみ庫の RAC-1 など）は描く
-        t_small = owner_std.ac_kw(room.name, A, True) if opt.small and u == "storage" else None      # 小型店は倉庫・生ごみ庫にも置く
+        t_small = owner_std.ac_kw(room.name, A, opt.small) if opt.small and u == "storage" else None      # 小型店は倉庫・生ごみ庫にも置く
         if (u in rules.HABITABLE or t_small or any(a["room"] == room.name for a in opt.ac_units)) and opt.air_conditioning:
             wpm = rules.COOLING_W_PER_M2.get(u, 150)
             if u == "shop" and opt.store_rules and opt.owner != owner_std.TRIAL and "客席" not in (room.name or ""):
@@ -696,8 +705,8 @@ def design_rooms(plan: Plan, opt: Options):
                 p_ = room.poly.buffer(-2500)
                 p_ = nearest_points(p_, seika[0].poly)[0] if not p_.is_empty else room.poly.representative_point()
                 pts_.append((p_.x, p_.y))
-                units_.append(owner_std.AC_SEIKA_SHOP_KW)
-                d.warnings.append(f"青果作業室の前の売場に、売場の空調とは別の {owner_std.AC_SEIKA_SHOP_KW:g}kW を1台置きました（TRIAL標準。郡山八山田・宮田・名古屋秋葉・上熊本・花巻・今宿の機器表の「店舗（青果）」）。")
+                units_.append(owner_std.AC_SEIKA_SHOP_SMALL2 if opt.small == 2 else owner_std.AC_SEIKA_SHOP_KW)
+                d.warnings.append(f"青果作業室の前の売場に、売場の空調とは別の {units_[-1]:g}kW を1台置きました（TRIAL標準。郡山八山田・宮田・名古屋秋葉・上熊本・花巻・今宿の機器表の「店舗（青果）」）。")
             drawn = bool(au) and all(a.get("at") for a in au)          # 室内機の位置が図面にある（同時ツインは1台の屋外機に2点）
             if drawn:
                 units_, pts_ = zip(*[(a["kw"] / len(a["at"]), p) for a in au for p in a["at"]])
@@ -851,7 +860,8 @@ def design_rooms(plan: Plan, opt: Options):
                                          "標準型ヘッドのため TRIAL の設計図の売場（伊達保原 2.8m × 3.6〜4.0m）に合わせた。"
                                          "高感度型（r=2.6m、建物条件 hs_sprinkler）なら 2.8m × 4.1〜4.4m に広がる）。"))
             if pts is None and getattr(plan, "sp_layout", rules.SP_LAYOUT) == "column" and grid and A >= rules.SP_GRID_MIN_AREA:
-                pts = _sp_column_grid(room, r, grid, pair=opt.owner == owner_std.TRIAL and not opt.law and u == "shop" and r < rules.SP_PAIR_MAX_R * 1000)
+                pts = _sp_column_grid(room, r, grid, pair=opt.owner == owner_std.TRIAL and not opt.law and u == "shop" and r < rules.SP_PAIR_MAX_R * 1000,
+                                      pitch=_wide_pitch(grid, r) if opt.owner == owner_std.TRIAL and not opt.law and u in ("shop", "storage") else None)
                 if pts is not None:
                     pts = _fill_sp(room, r, pts)
                     on_ = getattr(room, "_sp_pair", False) and sum(1 for x in {round(p[0]) for p in pts} if any(abs(x - g) < 300 for g in grid[0])) + sum(

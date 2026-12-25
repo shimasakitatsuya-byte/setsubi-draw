@@ -783,7 +783,7 @@ F15_ = FloorInfo(name="1F", level=1, path="samples/sample_office.dxf",
 k15_ = dict(fire_use="4", total_area=2000, owner_standard="trial", floors_above=1, floors=[F15_],
             ac_units=[{"room": "売場", "kw": 25, "label": "25kW", "at": [[10000, 10000], [20000, 10000]]}, {"room": "事務室", "kw": 10, "label": "10kW", "at": [[48000, -3000]]}])
 p15_ = engine.run_building(BuildingConditions(**k15_, party_walls=[[[0, -500], [0, 30000]], [[0, 30000], [40000, 30000]]])).floors[0]
-q15_ = engine.run_building(BuildingConditions(**k15_)).floors[0]
+q15_ = engine.run_building(BuildingConditions(**{**k15_, "total_area": 4000})).floors[0]      # 小型店は、界壁がなくても作業室側の外壁へ出す（今宿・月寒）
 front15_ = lambda r_: [rt.source for rt in r_.routes["EA"] if rt.source[1] < -5000 and rt.source[0] < 59000]
 assert not front15_(p15_) and front15_(q15_), (front15_(p15_), front15_(q15_))
 wc15_ = [rt.source for rt in p15_.routes["EA"]]
@@ -1048,3 +1048,18 @@ assert _ft.lookup("店舗", 1).ceiling_h == 5.248 and _ft.lookup("生ごみ庫",
 from setsubi_draw import analyze as _an
 assert _an.classify_use("搬入口") == "storage" and _an.classify_use("荷捌き(搬入口)") == "outdoor"
 print("OK 月寒")
+
+# 月寒店の答え合わせ: 小型店の値を延べ面積の近い店で2組に分ける
+from setsubi_draw import owner_std as _os, design as _ds, engine as _en
+assert [_os.small_tier(a_) for a_ in (1986, 2400, 2600, 2999.92, 3000, 5784)] == [1, 1, 2, 2, 0, 0]
+assert _os.small_shop_fans(1487.03) == (2, 2980) and _os.small_shop_fans(1906.27)[0] == 3
+assert [_os.ac_kw(n_, a_, 2) for n_, a_ in (("精肉作業室", 44.5), ("事務室", 38.2), ("休憩室", 52.0), ("寿司作業室", 16.2), ("生ごみ庫", 10.9), ("常温室", 11.9), ("青果作業室", 34.5), ("鮮魚作業室", 44.2), ("惣菜作業室", 44.5))] == [7.1, 10, 7.1, 3.6, 2.5, 2.2, 7.1, 10, 14]
+assert _os.rate_m3h("休憩室", 52.0, 2)[0] >= 156 and _os.rate_m3h("休憩室", 52.0, 2)[0] < _os.rate_m3h("休憩室", 52.0)[0]
+_g103 = ([i_ * 10300 for i_ in range(6)], [i_ * 8100 for i_ in range(6)])
+assert _ds._wide_pitch(_g103, 2600) == 3000 and _ds._wide_pitch(([i_ * 7500 for i_ in range(6)], _g103[1]), 2600) is None and _ds._wide_pitch(None, 2600) is None
+#   トラップ付きの桝は、器具のトラップがない系統の出口だけに置く
+_dry = Ns_(label=rules.FIXTURES["floor_drain"][0]); _wet = Ns_(label=rules.FIXTURES["wc_tank"][0])
+_R = Ns_(sources={}, warnings=[], routes={"D": [Rt14_("D", (0, 0), [], [((0, 0), (0, -1000), "D 100A"), ((5000, 0), (5000, -1000), "D 100A")])]})
+_en._trap_pits(_R, Ns_(outline=box(-100, 0, 9000, 9000)), [((0, 0), [_dry], None), ((5000, 0), [_dry, _wet], None)])
+assert _R.sources == {(0, -500): ["屋外桝（トラップ付き・間接排水の出口）"]} and len(_R.warnings) == 1
+print("OK 月寒の答え合わせ")

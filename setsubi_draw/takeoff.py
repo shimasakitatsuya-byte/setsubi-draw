@@ -183,6 +183,8 @@ def compute(B) -> Takeoff:
                     n = max(1, math.ceil(kw / rules.OUTDOOR_UNIT_MAX_KW))
                     T.add(fl, "R", "3 器具・機器", "屋外機（ビル用マルチ）",
                           "", f"{kw / n:.0f}kW級（室内機計{kw:.0f}kW）", "台", n)
+                elif nm.startswith("屋外桝（トラップ付き"):
+                    T.add(fl, "D", "3 器具・機器", "屋外桝（トラップ付き・間接排水の出口）", "", "", "箇所", 1)
                 elif nm == "屋外桝":
                     T.add(fl, "D", "3 器具・機器", "屋外桝（汚水・雑排水）", "", "", "箇所", 1)
                 elif nm.startswith("パス"):

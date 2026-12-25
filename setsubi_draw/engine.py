@@ -284,7 +284,7 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
     if owner_std.is_trial(cond):
         roof_n = _roof_units(plan, opt)
     mode = modes.check(cond)
-    air_notes = store_air.warm_layout(plan, cond, opt, mode) if owner_std.is_trial(cond) else []
+    air_notes = store_air.warm_layout(plan, cond, opt, mode) + store_air.small_layout(plan, cond, opt, mode) if owner_std.is_trial(cond) else []
     sp_alt = _sp_other_radius(plan, opt) if owner_std.is_trial(cond) else None
     designs, terms = design.design_rooms(plan, opt)
     R = Result(plan, designs, floor, judg)
@@ -332,7 +332,8 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
     if owner_std.is_trial(cond) and not cond.roof_condensers and any("冷凍機" in t for t in alltx):
         R.warnings.append("図面に「冷凍機」の文字があります。屋根の上に置く店では、そばに掃除用の給水20Aと消火器1本が要ります（今宿の設備図）。位置を建物条件 roof_condensers に入れてください。")
     if opt.small:
-        R.warnings.append(f"小型店（延べ {owner_std.SMALL_STORE_M2:,.0f}m2 未満）の TRIAL の値を使いました（今宿の設備図の1店だけが根拠）。天井内の湿気対策として {owner_std.DEHUMID_SMALL} の例があります（空調の設計者に確認）。")
+        R.warnings.append(f"小型店（延べ {owner_std.SMALL_STORE_M2:,.0f}m2 未満）の TRIAL の値を使いました（延べ面積の近い{'月寒 2,999.9m2' if opt.small == 2 else '今宿 1,986m2'} の設備図の値。小型店の答えはこの2店だけ）。"
+                          + ("" if opt.small == 2 else f"天井内の湿気対策として {owner_std.DEHUMID_SMALL} の例があります（空調の設計者に確認）。"))
     grid = router.Grid(plan, res=res)
 
     def tree(system, root_xy, ts, root_is_outside=False):
@@ -406,12 +407,13 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
                 # 隣の店との界壁があるモールの区画は、遠くても正面に出さず、界壁でない横の外壁まで引く（東水巻: 客用便所・休憩室・事務室も最長約45m）
                 side = [outdoor.free_wall(plan, g) for g in trial_front.side if not (party and outdoor.on_party_wall(plan, g.centroid))] or trial_front.side
                 gs_ = [g for s in side for g in getattr(s, "geoms", [s])]
-                if party:       # 売場の側の壁ではなく、作業室の排気が出ている側の壁へまとめる
+                if party or opt.small:       # 売場の側の壁ではなく、作業室の排気が出ている側の壁へまとめる
                     back = unary_union([r.poly for r in plan.rooms if r.use in ("workroom", "kitchen")])
                     gs_ = [g for g in gs_ if g.distance(back) < 5000] or gs_
                 q = min((g.interpolate(g.project(to)) for g in gs_), key=lambda k: k.distance(to))
-                if party or q.distance(to) <= p.distance(to) + rules.FRONT_VENT_DETOUR:
-                    p = _spaced(q, plan, [rt.source for rt in R.routes.get("EA", [])] + fixed_out) if party and sysk == "EA" else q
+                # 小型店は遠くても横の外壁へ出す（今宿・月寒とも、客用便所・休憩室・事務室を作業室側の外壁へ。月寒は約25m）
+                if party or opt.small or q.distance(to) <= p.distance(to) + rules.FRONT_VENT_DETOUR:
+                    p = _spaced(q, plan, [rt.source for rt in R.routes.get("EA", [])] + fixed_out) if (party or opt.small) and sysk == "EA" else q
                     if party:
                         far_side.append((plan.rooms[rid].name, p.distance(to)))
             given_in = sysk == "OA" and plan.rooms[rid].name in cond.oa_inlets
@@ -541,15 +543,15 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
                                 any(k in d.room.name for k in owner_std.EH_ROOMS))
                                 and (d.room.fixtures or not getattr(d.room, "fixtures_given", False))})
             eh_all = hot_rooms
-            if opt.small:
+            if opt.small == 1:
                 hot_rooms = [nm for nm in hot_rooms if any(k in nm for k in owner_std.EH_SMALL)]
             R.local_instant = [(nm, v) for nm in eh_all for k, v in owner_std.EH_INSTANT.items() if k in nm]
         R.warnings.append("給湯は局所式（各室に電気温水器・瞬間湯沸器）とし、中央式の給湯配管は作図していません。"
                           "対象室: " + "・".join(hot_rooms))
         drawn = {k_["room"] for k_ in cond.kitchen_sheets for p_ in k_.get("points") or [] if len(p_) > 4 and owner_std.EH_DRAWN in str(p_[4])}
-        if owner_std.is_trial(cond) and not opt.small and drawn:
+        if owner_std.is_trial(cond) and not opt.small and drawn:      # 小型店の月寒は、描かれた数ではなく EH_COUNT で合う
             hot_rooms = [nm for nm in hot_rooms if nm in drawn or "作業室" not in nm]
-        elif owner_std.is_trial(cond) and not opt.small:
+        elif owner_std.is_trial(cond) and opt.small != 1:
             hot_rooms = [nm for nm in hot_rooms for _ in range(next((n for k, n in owner_std.EH_COUNT.items() if k in nm), 1))]
         R.local_heaters = hot_rooms     # 材料拾い表に電気温水器を各室1台で計上（台数・容量は平面詳細図・厨房機器表で確認）
     ev = [r for r in plan.rooms if r.use in ("eave", "void")]
@@ -793,6 +795,8 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
                                   slope=getattr(cond, "outdoor_drain_slope", 0.0), existing=getattr(cond, "renovation", False),
                                   trunk=_trunk(cond), extra=extra_, perim_min=_perim_min(cond), pit_gap=owner_std.PIT_GAP_M if owner_std.is_trial(cond) else 0.0, holes=_given_holes(cond),
                                   start_depth=sd_, start_note=sn_, deep=deep_)
+                if opt.small == 2 and not getattr(cond, "sewer_pits", None):
+                    _trap_pits(R, plan, groups)
                 if not any(g.get("sys") == "RD" for g in getattr(cond, "given_pipes", None) or []):
                     outdoor.rain(R, plan, downspouts=_downspouts(cond, plan), septic=getattr(cond, "septic", False),
                                  how="建物条件で指定した竪樋・樋桝の位置" if getattr(cond, "downspouts", None) else getattr(plan, "downspout_how", None),
@@ -1624,6 +1628,30 @@ def _given_holes(cond):
     return [] if getattr(cond, "beam_sleeves_proposed", False) else [tuple(s[:2]) for s in getattr(cond, "beam_sleeves", None) or []]
 
 
+def _trap_pits(R, plan, groups):
+    """TRIAL: 床排水・冷蔵庫のドレン・冷ケースだけの系統（器具のトラップがない）は、外壁の出口と外周の汚水桝の間に、トラップ付きの桝を別に置く。
+    月寒 機械-02・03 の桝1・7・10・13・16・20・22・30・32・34、嬉野の冷ケースと日配の冷蔵庫の出口。外周の汚水桝だけだと、汚水管の臭いが室内へ戻る。
+    月寒と同じ大きさの小型店だけに使う。滝沢・御所・十和田東・都農は、外周の汚水桝そのものをトラップ付きにしていて、別に置くと桝が増えすぎる（都農は 39 か所、答え 20）。"""
+    dry = {rules.FIXTURES[k][0] for k in ("floor_drain", "sump", "cold_drain", "ice")}
+    at = [src for src, g, _ in groups if g and all(t.label in dry for t in g)]
+    for k, v in list(R.sources.items()):
+        if any(n.startswith("トラップ付き桝（冷ケース排水") for n in v):
+            at.append(k)
+            R.sources[k] = [n for n in v if not n.startswith("トラップ付き桝（冷ケース排水")]
+            if not R.sources[k]:
+                del R.sources[k]
+    n = 0
+    for x, y in dict.fromkeys((round(a[0]), round(a[1])) for a in at):
+        # 外壁の出口から外周の桝までの管（室の外の短い線）の途中に置く
+        end = next((s[1] for rt in R.routes.get("D", []) for s in rt.segments if math.dist(s[0], (x, y)) < 2 and not plan.outline.contains(Point(s[1])) and math.dist(s[0], s[1]) > 400), None)
+        if end:
+            R.sources.setdefault((round((x + end[0]) / 2), round((y + end[1]) / 2)), []).append("屋外桝（トラップ付き・間接排水の出口）")
+            n += 1
+    if n:
+        R.warnings.append(f"床排水・冷蔵庫のドレン・冷ケースだけの系統 {n} か所は、外壁の出口のすぐ外にトラップ付きの桝（封水150）を置き、そのあと外周の汚水桝へつなぎました（月寒・嬉野の設備図）。"
+                          "器具にトラップのある系統とは分けます（二重トラップを避ける）。桝の数と、寒冷地での封水の凍結を確かめてください。")
+
+
 def _by_room(plan, ts, dmax):
     """排水の出口を室ごとに分ける。各室からまっすぐ外壁へ出し、屋外の桝で合流させる（宮田 37桝・名古屋秋葉 22桝の設備図。
     室内の横引きが短くなり、詰まりが隣の室に及ばない）。便所は男・女・便房ごとに出し、掃除用具庫は隣の便所にまとめる
@@ -2086,6 +2114,8 @@ def _place_extinguishers(R, plan, cond):
     if not rooms:
         return
     walk = rules.EXT_WALK_PLAN_WARM if owner_std.is_warm_large(cond) and modes.check(cond) != modes.LAW else rules.EXT_WALK_PLAN
+    if owner_std.is_trial(cond) and owner_std.small_tier(cond.total_area) == 2 and modes.check(cond) != modes.LAW:
+        walk = rules.EXT_WALK_PLAN_SMALL2
     out = _extinguisher_points(rooms, walk * 1000)
     if not out:
         return
