@@ -1039,3 +1039,12 @@ assert len(cd15_.route(r21_, pl21_, [(39000, 10000), (39000, 30000)], sleeves=[(
 r21_.routes = {"D": [Rt14_("D", (0, 0), [], [((300, 300), (5000, 300), "D 100A 1/100")])]}
 assert od_._pipe_at(r21_, (0, 0)) == 100 and od_._pipe_at(r21_, (9000, 0)) == 0
 print("OK")
+
+# 月寒店: 「Ｃ・Ｈ」の見出しで縮尺のかかった内部仕上表、搬入口の用途、図面のSPなしの室
+_T = [(0, 60000, "室名"), (60000, 60000, "Ｃ・Ｈ"), (-2000, 58000, "店舗"), (60000, 58000, "平均"), (60000, 57500, "５．２４８"),
+      (-2000, 56000, "生ｺﾞﾐ庫"), (60000, 56000, "２．５０"), (-2000, 54000, "消火ﾎﾟﾝﾌﾟ庫"), (60000, 54000, "３．００")]
+_ft = finish_table.parse_texts(_T)
+assert _ft.lookup("店舗", 1).ceiling_h == 5.248 and _ft.lookup("生ごみ庫", 1).ceiling_h == 2.5 and _ft.lookup("ポンプ室", 1).ceiling_h == 3.0
+from setsubi_draw import analyze as _an
+assert _an.classify_use("搬入口") == "storage" and _an.classify_use("荷捌き(搬入口)") == "outdoor"
+print("OK 月寒")
