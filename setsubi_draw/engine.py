@@ -257,6 +257,7 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
             finish_notes.append(f"配置図の汚水桝 {'・'.join(map(str, no_))} は、次の桝までの管が低い荷受場の床下（排水ポンプ槽のある所）を通るのでやめ、その分の排水は倉庫の床下を通して"
                                 "荷受場より下流の桝へ出しました（嬉野の設備図と同じ収まり。1店だけの根拠）。床下の管が長くなるので、掃除口の位置を確かめてください（要確認）。")
     plan.sewer_avoid = getattr(cond, "sewer_avoid", None) or []
+    plan.sewer_pump = bool(getattr(cond, "sewer_pump", False))
     plan.indoor_pits = outdoor.indoor_pits(plan, getattr(cond, "sewer_pits", None)) if getattr(cond, "beam_sleeves", None) else []
     floor_area = sum(r.area_m2 for r in plan.rooms)
     if not cond.total_area:
@@ -1765,6 +1766,13 @@ def _detail_hoods(cond, plan, opt):
             v["hood"] = [list(w) for w in v["hood"]] if isinstance(v["hood"][0], (list, tuple)) else [list(v["hood"])]
             v["hood"][i] = list(left[0])
             out.append(f"[{nm}] 建物条件のフード {z[0]:.0f}×{z[1]:.0f} は平面詳細図にないので、詳細図の {left[0][0]:.0f}×{left[0][1]:.0f} に直して計算しました。")
+        elif ours and not diff and len(left) == 1:
+            # 詳細図にフードがあるのに換気扇の印が1つ足りない店は、ファンを足す。器具洗浄機のフードのファンは、機器表を見た過去の16店中15店にある（ないのは日南だけ。山鹿の A-09 は印がなく、機器表は FEK-4 1,350m3/h）
+            new = store_air.hood_fan(used, left[0], hs, getattr(getattr(plan, "outline", None), "exterior", None),
+                                     next((r.poly for r in plan.rooms if r.name == nm), None))
+            opt.vent_units.append(new)
+            out.append(f"[{nm}] 平面詳細図のフード {left[0][0]:.0f}×{left[0][1]:.0f} に換気扇の印がないので、排気ファンを1台（{store_air.hood_m3h(*left[0]):,} m3/h）足しました。"
+                       "過去の店は、ほとんどがフードごとに1台です（日南平野だけ、器具洗浄機のフードにファンがない）。フードと吐出口の位置は、詳細図の文字の位置からの仮定です（要確認）。")
         elif ours and (diff or left):
             out.append(f"[{nm}] 建物条件のフードの寸法が平面詳細図（{txt}）と合いません。建物条件 vent_units の hood を確かめてください。")
         for r in plan.rooms:

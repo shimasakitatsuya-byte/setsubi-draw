@@ -148,6 +148,18 @@ def _trunk_dirs(rg, sink, outlets, obstacles=None):
     return out
 
 
+def _relay_point(rg, pos, sink, trunk, obst):
+    """中継ポンプ槽の位置。出口がどれも同じ向きに流れるときは、最後に流れ込む桝のすぐ下流に置き、残りは圧送する（山鹿・須恵旅石・嬉野の設備図）。
+    両側から流れ込むときと、最後の桝から公共桝側の端までが近いときは、これまでどおり端に置く（関片倉）。"""
+    dirs = _trunk_dirs(rg, sink, pos, obst) if trunk else [(s, w, *rg.fwd(s, sink)) for s, w in pos]
+    s, _, fwd, d = min(dirs, key=lambda q: q[3], default=(sink, 0, True, 0.0))
+    step = rules.RELAY_AFTER * 1000
+    if d < 3 * step or len({q[2] for q in dirs}) > 1:
+        return rg.pt(sink)
+    p = rg.pt(s + step if fwd else s - step)
+    return rg.pt(sink) if any(math.dist(p, o) < step for o in obst or []) else p
+
+
 def _spare_holes(rg, holes, used):
     """排水の出口にしていない基礎梁の孔の、外周上の位置。PIT_HOLE_MERGE 以内に並ぶ孔は1つの桝で受け、出口の桝のすぐ脇の孔は
     その桝で受ける（苫小牧錦岡: 構造図 S-21 で 0.8〜0.9m 間隔の孔2つに、機械-04 の桝は1つ）。"""
@@ -369,6 +381,7 @@ def drain(R, plan, outlets, grease=None, label="汚水・雑排水", sewer_depth
     # 中継ポンプ槽1台: 外周の汚水を全部1か所へ自然流下で集め、そこから公共桝まで圧送する（関片倉・須恵旅石の答え）。
     #   位置は建物条件 site_points.sewer_relay。なければ、TRIAL の店で公共桝が浅くて届かないときに、外周の下流の端に置く
     relay = None if septic or drawn or not site.get("sewer") else site.get("sewer_relay")
+    near_pit, thin = sD, None               # thin = 自然流下をやめた理由になった余裕 [m]
     # TRIAL の店で、公共桝に最も近い最終桝では届かないとき: ポンプを置く前に、建物の角などへ最終桝を移して自然流下で届くかを見る（桜井粟殿 機械-04）
     if not relay and known and site.get("sewer") and not septic and not drawn and (around or not via) and getattr(plan, "single_relay", False):
         soft = getattr(plan, "gentle_sewer", False) and not slope
@@ -392,7 +405,15 @@ def drain(R, plan, outlets, grease=None, label="汚水・雑排水", sewer_depth
     lmax = (depth - start) / S * 1000      # 自然流下で届く延長 [mm]
     if not relay and known and site.get("sewer") and not septic and not drawn and getattr(plan, "single_relay", False) \
             and any(rg.fwd(s, sD)[1] + lost.get(s, 0.0) > lmax for s, _ in pos):
-        relay = rg.pt(sD)
+        relay, thin = _relay_point(rg, pos, sD, trunk, obst), None
+    elif not relay and pos and site.get("sewer") and not septic and not drawn and getattr(plan, "single_relay", False):
+        ask = getattr(plan, "sewer_pump", False)
+        if ask or (known and not slope and getattr(plan, "gentle_sewer", False)):
+            dirs_ = _trunk_dirs(rg, sD, pos, obst) if trunk else [(s, w, *rg.fwd(s, sD)) for s, w in pos]
+            room = (lmax - max(d_ + lost.get(s, 0.0) for s, _, _, d_ in dirs_)) / 1000 * S
+            if ask or room < rules.RELAY_MARGIN:
+                thin, sD = None if ask else max(room, 0.0), near_pit      # 圧送管は勾配が要らないので、最終桝を移さず、公共桝に近い所へ送る
+                relay = _relay_point(rg, pos, sD, trunk, obst)
     spare = _spare_holes(rg, holes or [], [s for s, _ in pos] + [sD])
 
     def deep_run(sink, outs_):
@@ -446,7 +467,11 @@ def drain(R, plan, outlets, grease=None, label="汚水・雑排水", sewer_depth
         need = start + S * (max(mlen_p, mdeep) + lead)
         notes.append(f"外周の汚水は、屋外の中継ポンプ槽1台に自然流下で集め、公共桝まで圧送管 {pump_a}A で送ります。槽までの最長は {mlen_p + lead:.0f}m で、"
                      f"流入の管底は GL-{need:.2f}m 程度です（勾配だけの計算。桝ごとに1〜2cmの落差を付けると、日南平野の設備図は同じ条件の計算より約0.5m深い GL-1.99m でした。槽の深さは桝リストを作って決める）。{owner_std.SEWER_RELAY}。槽の大きさとポンプの量・揚程は流入量から選びます。"
-                     + ("槽の位置は、公共桝に近い外周の端に仮に置きました（建物条件 site_points.sewer_relay で指定できます）。" if not site.get("sewer_relay") else ""))
+                     + ("" if site.get("sewer_relay") else "槽の位置は、" + ("公共桝に近い外周の端" if abs(d - sD) <= 1 else "最後に流れ込む桝のすぐ下流")
+                        + "に仮に置きました（建物条件 site_points.sewer_relay で指定できます）。"))
+        if thin is not None:
+            notes.append(f"1/100 の自然流下でも計算では公共桝に届きますが、余裕が約{thin:.2f}m と {rules.RELAY_MARGIN:g}m より小さいので、中継ポンプ槽にしました"
+                         "（橿原豊田の設備図と同じ選び方。0.3m以上の今宿・上熊本・花巻は自然流下）。公共桝の管底を実測して十分深ければ、自然流下にできます（法令順守版は自然流下で描く。要確認）。")
     elif drawn:
         dps = [rg.proj(q) for q in drawn]
         dest = {}
@@ -597,8 +622,8 @@ def drain(R, plan, outlets, grease=None, label="汚水・雑排水", sewer_depth
                              f"公共桝までの余裕 約{max(spare_m, 0):.2f}m の範囲で手前の桝を深くするか、中継ポンプ槽にするかを決めてください（要確認。橿原豊田の設備図は中継ポンプ槽）。")
         if spare_m < rules.SEWER_MARGIN:
             notes.append(f"公共桝へ自然流下で届きますが、余裕は約{max(spare_m, 0):.2f}m しかありません（最終桝から公共桝まで約{conn:.0f}m）。過去の店は、同じくらいの条件でも分かれました: "
-                         "橿原豊田は中継ポンプ槽と圧送100A、桜井粟殿は自然流下。公共桝の管底の実測と、途中で交わる側溝・雨水管の深さを確かめて決めてください（要確認）。"
-                         "ポンプにするときは、建物条件 site_points.sewer_relay に槽の位置を入れると描き直せます。")
+                         "橿原豊田（0.13m）と山鹿（0.66m、公共桝の深さは仮定）は中継ポンプ槽と圧送100A、今宿・上熊本（約0.3m）・花巻（0.59m）・桜井粟殿は自然流下。公共桝の管底の実測と、途中で交わる側溝・雨水管の深さを確かめて決めてください（要確認）。"
+                         "ポンプにするときは、建物条件 sewer_pump を true にすると描き直せます（槽の位置は site_points.sewer_relay でも指定できます）。")
     R.warnings.append(msg)
     R.warnings += notes
     R.pumps = getattr(R, "pumps", []) + pumps
