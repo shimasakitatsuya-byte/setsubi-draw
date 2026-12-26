@@ -1353,3 +1353,16 @@ assert sa_un_._two_ceiling_fans(_ka, _kr2, _kf, _kc([])) == [(80000, 6000), (800
 assert sa_un_._two_ceiling_fans(_ka, _kr2, _kf, _kc([(80000, 21000)]))[1] in [(80000, 20000), (80000, 22000)]     # 排気口の真上は避ける
 assert sa_un_._two_ceiling_fans(_ka[:5], _kr2, _kf, _kc([])) == []                                               # 壁が短ければ、これまでの置き方
 print("OK 雲南加茂の答え合わせ")
+
+# 新唐津店の作図: 斜めの外壁の外へ出たヘッドを内側へ寄せる。図面の印の給気口は、計算の数と違っても印の位置に置く（指定した店だけ）
+from setsubi_draw import design as ds_sk_
+from setsubi_draw.model import Terminal as Tm_sk_
+_so = __import__("shapely.geometry", fromlist=["Polygon"]).Polygon([(0, 0), (20000, 0), (20000, 10000), (0, 14000)])
+_st = {"SP": [Tm_sk_("SP", 10000, 12600, 0, 1, "SPヘッド"), Tm_sk_("SP", 5000, 5000, 0, 1, "SPヘッド"), Tm_sk_("SP", 10000, 13000, 0, 1, "補助散水栓")]}
+assert ds_sk_._heads_inside(Ns_(outline=_so), _st) == 1
+assert _so.buffer(-290).contains(_Pt(_st["SP"][0].x, _st["SP"][0].y)) and (_st["SP"][1].x, _st["SP"][1].y) == (5000, 5000) and _st["SP"][2].y == 13000
+_sg = ([i_ * 10800 for i_ in range(6)], [i_ * 10800 for i_ in range(6)])
+_sp = [(x_ * 3640, y_ * 3640) for x_ in range(8) for y_ in range(8)]
+assert ds_sk_._wide_pitch(_sg, 2600) == 3000 and ds_sk_._wide_pitch(_sg, 2600, ds_sk_._drawn_pitch(_sp)) is None
+assert ds_sk_._drawn_pitch(_sp[:20]) == 0 and ds_sk_._wide_pitch(_sg, 2600, 2700) == 3000
+print("OK 新唐津の作図")
