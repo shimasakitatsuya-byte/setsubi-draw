@@ -813,6 +813,19 @@ def indoor_pits(plan, pits):
     return [tuple(map(float, p["xy"])) for p in pits or [] if inner.contains(Point(p["xy"]))]
 
 
+def low_ground_exits(plan, grounds, outlets, frost_depth=0.0):
+    """設計GLより低い屋外の地盤（建物条件 low_grounds）へ出る出口の管底 [(出口, 管底 m, 名前)]。その地盤から起点の深さをとる。"""
+    rg = Ring(ring_of(plan, _off(plan, "sewer_offset", rules.PERIM_OFFSET)))
+    cover = max(rules.PIT_START_DEPTH, (frost_depth or 0) + 0.15)
+    out = []
+    for a in outlets:
+        q = Point(rg.pt(rg.proj(a)))
+        g = max((y for y in grounds or [] if box(*y["box"]).intersects(q)), key=lambda y: -y["gl"], default=None)
+        if g:
+            out.append((a, cover - g["gl"], g.get("name", "低い地盤")))
+    return out
+
+
 def exit_at(plan, s):
     """床下の排水の出口の位置。基礎梁の孔 s は外壁の線の上に寄せ、建物の床下の桝はその位置のまま返す。"""
     s = tuple(map(float, s[:2]))
@@ -976,10 +989,30 @@ def free_wall(plan, line):
     return line if rest.is_empty else rest
 
 
-def rain(R, plan, downspouts=None, roof_area=None, outfall=None, septic=False, how=None, ditch=False, cold=False, main_note=""):
+RAIN_PIT_CLEAR = 200                        # 雨水桝の芯から敷地境界まで残す距離 [mm]
+
+
+def _rain_ring(plan, downspouts):
+    """外周の雨水管の道と、敷地境界が近いので寄せたか。標準の離れ（rules.RAIN_OFFSET）だと桝が敷地境界の外に出る店は、境界の近い側だけ外壁へ寄せる
+    （敷戸: 境界まで約1.5m の壁で、設備図の主管は外壁から約0.8〜1.1m）。建物条件 rain_offset があればそのまま。"""
+    ring = ring_of(plan, _off(plan, "rain_offset", rules.RAIN_OFFSET))
+    sb = getattr(plan, "site_boundary", None) or []
+    if len(sb) < 3 or getattr(plan, "rain_offset", 0) or not downspouts:
+        return ring, False
+    inner, rg = Polygon(sb).buffer(-RAIN_PIT_CLEAR), Ring(ring)
+    if all(inner.contains(Point(rg.pt(rg.proj(p)))) for p in downspouts if inner.contains(Point(p))):
+        return ring, False
+    cut = Polygon(ring).intersection(inner)
+    if cut.geom_type != "Polygon" or cut.area < plan.outline.area:       # 敷地境界が資料の範囲だけの店など
+        return ring, False
+    return cut.exterior, True
+
+
+def rain(R, plan, downspouts=None, roof_area=None, outfall=None, septic=False, how=None, ditch=False, cold=False, main_note="", direct_boxes=None):
     """雨水: 竪樋（なければ長辺の外壁に間隔 DOWNSPOUT_SPACING で仮定）から外周の雨水管で放流先へ。
     ditch=True: 外周管でまとめず、竪樋ごとに雨水桝を経て最寄りの側溝へ短く接続する（郡山八山田 機械-03）。"""
-    rg = Ring(ring_of(plan, _off(plan, "rain_offset", rules.RAIN_OFFSET)))
+    ring_, tight = (ring_of(plan, _off(plan, "rain_offset", rules.RAIN_OFFSET)), False) if ditch else _rain_ring(plan, downspouts)
+    rg = Ring(ring_)
     A = roof_area or plan.outline.area / 1e6
     how = how or "屋根伏図の竪樋"
     snow = getattr(plan, "snow_drop_roof", False)
@@ -1041,14 +1074,21 @@ def rain(R, plan, downspouts=None, roof_area=None, outfall=None, septic=False, h
     site = getattr(plan, "site", None) or {}
     # 竪樋から桝・側溝までの横引きも横管なので、竪樋1本の屋根面積で選ぶ（郡山八山田: 424m2/本 → 150A・1/200。答えの150φと一致）
     stub = max(100, rain_size(w))
-    if ditch:
+    near_ditch = list(downspouts) if ditch else [p for p in downspouts if any(box(*b).intersects(Point(p)) for b in direct_boxes or [])]
+    if near_ditch:
         segs = []
-        for p in downspouts:
+        for p in near_ditch:
             q = _inside_site(plan, p, rg.pt(rg.proj(p)))
             segs.append((tuple(p), q, f"RD {stub}A"))
             R.sources.setdefault((round(p[0]), round(p[1])), []).append("竪樋")
             R.sources.setdefault((round(q[0]), round(q[1])), []).append("雨水桝（泥だめ150以上）→ 側溝へ接続")
             R.routes.setdefault("RD", []).append(Route("RD", q, [], [segs[-1]]))
+    if near_ditch and not ditch:
+        R.warnings.append(f"側溝がすぐ外にある壁の竪樋 {len(near_ditch)} 本は、竪樋ごとに雨水桝を経て側溝へ {stub}A で直結しました（建物条件 rain_ditch_boxes。敷戸の設備図は、この形と外周の主管を壁ごとに使い分けている）。")
+        downspouts = [p for p in downspouts if p not in near_ditch]
+        if not downspouts:
+            return
+    if ditch:
         R.warnings.append(f"雨水は{how}（{len(downspouts)} 本、1本あたり屋根 {w:.0f}m²）から、竪樋ごとに雨水桝を経て最寄りの側溝へ"
                           f"{stub}A（勾配1/{round(1 / rules.RAIN_SLOPE)}、降雨強度 {rules.RAIN_INTENSITY:.0f}mm/h の雨水横管の許容屋根面積で選定）で短く接続しました（外周の雨水管でまとめない。郡山八山田 機械-03「側溝へ接続」）。"
                           "側溝・集水桝の位置は外構図で確認してください。"
@@ -1107,7 +1147,7 @@ def rain(R, plan, downspouts=None, roof_area=None, outfall=None, septic=False, h
     if len(groups) > 1:
         R.warnings.append(f"雨水は放流先 {len(groups)} か所へ系統を分けました（竪樋を外周に沿って近い放流先へ）。")
     R.warnings.append(f"雨水は{how}（{len(downspouts)} 本、1本あたり屋根 {w:.0f}m²）から外周の雨水管（外壁から"
-                      f"{rules.RAIN_OFFSET:.1f}m）・雨水桝で放流先へ流しました。管径は SHASE-S206 の雨水横管"
+                      f"{_off(plan, "rain_offset", rules.RAIN_OFFSET):.1f}m{'。敷地境界が近い側は、桝が敷地に収まるように外壁へ寄せた' if tight else ''}）・雨水桝で放流先へ流しました。管径は SHASE-S206 の雨水横管"
                       f"（勾配1/{round(1 / getattr(rules, 'RAIN_SLOPE', 0.01))}、降雨強度 {rules.RAIN_INTENSITY:.0f}mm/h）の許容屋根面積で選定。汚水とは分流"
                       "（放流先・降雨強度は所管の下水道・道路管理者で確認）。" + main_note
                       + ("" if outs[0] or not main_note else "放流先（側溝・調整池・地下貯留）の位置が分からないので、最終の桝までを描きました。外構図・開発図で確かめ、site_points の rain に入れてください。"))

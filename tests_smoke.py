@@ -1263,3 +1263,30 @@ assert _en._cut_aisle(_mp, (34000, 29000), _mt((2000, 25000)), [(34000, 3000)], 
 assert _en._cut_aisle(_mp, (34000, 29000), _mt((2000, 25000)), [], used=[(34000, 3000)])[1][0] == (34000, 3000)            # 空いた孔がなければ、近い室の排水が使う孔へまとめる
 assert _en._cut_aisle(_mp, (34000, 29000), _mt((14000, 25000)), [], used=[(34000, 9000)]) is None                          # 短くなる分が小さければ、まとめない
 print("OK 間々田の答え合わせ")
+
+# 敷戸店の答え合わせ: 天井内の換気扇2台、狭い事務室の空調、製氷機、低い地盤へ出る汚水管、敷地境界に合わせた雨水の主管と壁ごとの直結
+_wr = lambda st_, back_: [Ns_(use="storage", area_m2=st_, name="倉庫"), Ns_(use="workroom", area_m2=back_, name="惣菜作業室"), Ns_(use="shop", area_m2=2448, name="店舗(1)")]
+assert os_.work_ceiling(_wr(307, 348), "2019-03-11", True) == (2, 1470)                # 敷戸の答え 1,460×2
+assert os_.work_ceiling(_wr(627, 348), "2019-03-11", True) == os_.work_ceiling(_wr(307, 348), "2020-01-09", True) == (3, os_.WORK_CEILING_EA_WARM)
+assert os_.work_ceiling(_wr(307, 348), "2019-03-11", False) == (3, os_.WORK_CEILING_EA)
+assert [os_.ac_kw("事務室", a_, warm=True) for a_ in (16.4, 24.7, 35.0)] == [4.0, 7.1, 7.1]
+_ip = Ns_(texts=[Ns_(text="製氷機", x=5000, y=100), Ns_(text="製氷機", x=5000, y=-9000), Ns_(text="製氷機詳細図参照", x=30000, y=100)],
+          rooms=[Room(id=0, poly=box(0, 0, 40000, 30000), name="店舗", use="shop")])
+assert _en._ice_machines(_ip) == 1 and [f_.kind for f_ in _ip.rooms[0].fixtures] == ["ice"] and _en._ice_machines(_ip) == 0       # 建物の外と詳細図の案内は拾わない。2回足さない
+_lp = Ns_(outline=box(0, 0, 40000, 30000))
+assert od_.low_ground_exits(_lp, [{"name": "左の外周", "box": [-2000, 0, 100, 30000], "gl": -0.9}], [(0, 5000), (40000, 5000)]) == [((0, 5000), 0.9 + ru16_.PIT_START_DEPTH, "左の外周")]
+assert od_.low_ground_exits(_lp, None, [(0, 5000)]) == []
+def _rs(site_, **kw_):
+    r_ = Ns_(routes={}, sources={}, warnings=[])
+    od_.rain(r_, Ns_(outline=box(0, 0, 40000, 30000), rooms=[], site={"rain": (20000, -9000)}, site_boundary=site_, snow_drop_roof=False), downspouts=[(0, 15000), (40000, 15000)], roof_area=800, main_note="x", **kw_)
+    return [k_ for k_, v_ in r_.sources.items() if any(n_.startswith("雨水桝") for n_ in v_)], r_
+_near = [[-9000, -20000], [41300, -20000], [41300, 40000], [-9000, 40000]]
+assert sorted(p_[0] for p_ in _rs([])[0]) == [-1800, 41800] and sorted(p_[0] for p_ in _rs(_near)[0]) == [-1800, 41100]        # 境界が近い右だけ寄せる
+_dr = _rs(_near, direct_boxes=[[-500, 0, 500, 30000]])[1]
+assert sum(len(rt_.segments) == 1 for rt_ in _dr.routes["RD"]) >= 1 and any("直結しました" in w_ for w_ in _dr.warnings)
+for bad_ in ({"low_grounds": [{"box": [0, 0, 1, 1], "gl": 0.9}]}, {"rain_ditch_boxes": [[0, 0, 1]]}):
+    try:
+        dataclasses.replace(_cb, **bad_); raise SystemExit("建物条件の間違いを見逃した")
+    except ValueError:
+        pass
+print("OK 敷戸の答え合わせ")

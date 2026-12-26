@@ -86,6 +86,23 @@ AC_SEIKA_COLD = 12.5
 COLD_DRAIN_DEPTH = 0.5
 
 
+# 倉庫の給気口が3か所になる店（意匠図が2019年10月まで・倉庫500m2未満、store_inlet_n）は、天井内の換気扇が2台で、風量は作業室まわりの広さで決まる:
+#   嬉野 2,180×2・箕面森町 2,390×2・敷戸 1,460×2 は、作業室・冷蔵庫・通路・生ごみ庫の面積の合計に対して 7.9〜9.2m3/h・m2（平均 8.4）。間々田 2,000×3 だけ合わない
+WORK_CEILING_FEW = (2, 8.4)          # (台数, 作業室まわりの面積あたりの合計の風量 [m3/h・m2])
+WORK_BACK_ROOMS = "作業室|冷蔵|冷凍|通路|段ボール|テナント|生ごみ|生ゴミ"
+
+
+def work_ceiling(rooms, date="", warm=False) -> tuple:
+    """作業室の天井内の有圧換気扇の (台数, 1台の風量 [m3/h])。小型店は使わない。"""
+    st = max((r.area_m2 for r in rooms or [] if r.use == "storage"), default=0)
+    if warm and st >= 100 and store_inlet_n(st, date, 0):
+        n, k = WORK_CEILING_FEW
+        back = sum(r.area_m2 for r in rooms if re.search(WORK_BACK_ROOMS, r.name or ""))
+        if back:
+            return n, math.ceil(back * k / n / 10) * 10
+    return WORK_CEILING_N, work_ceiling_ea(warm)
+
+
 def work_ceiling_ea(warm: bool) -> int:
     """作業室の天井内の有圧換気扇1台の風量 [m3/h]。"""
     return WORK_CEILING_EA_WARM if warm else WORK_CEILING_EA
@@ -369,6 +386,7 @@ AC_GARBAGE_WARM = ((14.0, 2.8), (17.0, 4.0))      # (この面積未満 [m2], �
 # 寿司作業室のルームエアコン: 16.2m2 の嬉野・月寒は 3.6kW、17.0m2 の10店は 4.0kW（橿原豊田だけ 5.6kW）→ 面積で分ける
 AC_SUSHI = (16.6, 3.6)           # (この面積未満 [m2], 能力 [kW])。これより広ければ AC_KW_FIX の 4.0kW
 AC_OFFICE_WARM = 7.1
+AC_OFFICE_WARM_TINY = (20.0, 4.0)         # (この面積未満 [m2], 能力 [kW]): 敷戸 16.4m2 は 4.0kW（1店だけの根拠）。7.1kW の店の事務室は 24.7m2 以上
 AC_OFFICE_ICE = 14.0             # 氷蓄熱マルチの店の事務室（富田林・天理嘉幡・御所・橿原豊田。桜井粟殿は氷蓄熱で 12.5kW）
 # 近畿の大きい店（大阪・奈良の5店）は、事務室が全部氷蓄熱マルチで、惣菜作業室も他の地域（14kW）と違う。
 #   富田林・天理嘉幡・御所・橿原豊田の4店が 事務14・惣菜12.5、桜井粟殿だけ 事務12.5・惣菜14。ほかの地域で氷蓄熱なのは下関長府（7.1kW）だけ
@@ -486,6 +504,8 @@ def ac_kw(name: str, area_m2: float, small: int = 0, warm: bool = False, cold: b
     if cold and not small and "青果作業" in n:
         return AC_SEIKA_COLD
     warm = warm and not small
+    if warm and "事務" in n and "テナント" not in n and 0 < area_m2 < AC_OFFICE_WARM_TINY[0]:
+        return AC_OFFICE_WARM_TINY[1]
     lo = AC_OFFICE_WARM if warm and "事務" in n and "テナント" not in n else next((v for k, v in AC_MIN if k in n), 0)
     for k, w in (AC_KW_M2_SMALL2 if small == 2 else AC_KW_M2_SMALL if small else AC_KW_M2_WARM if warm else ()) + AC_KW_M2:
         if k in n:

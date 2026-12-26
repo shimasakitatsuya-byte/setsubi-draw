@@ -19,7 +19,7 @@ from shapely.geometry import LineString, Point, Polygon
 from . import laws, modes, owner_std, selfcheck, store_air
 from . import io_input, analyze, design, router, sizing, rules, requirements, outdoor
 from .conditions import BuildingConditions, FloorInfo
-from .model import Plan, Route, Terminal
+from .model import FixtureInsert, Plan, Route, Terminal
 
 # 名前のない大きな室に当てはめる主用途（消防法施行令別表第一の項 → 室名・室用途）
 MAIN_USE = {"4": ("店舗", "shop"), "3ロ": ("客席", "shop"), "15": ("事務室", "office"),
@@ -161,12 +161,16 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
                 r.fixtures_given = True
     plan.ps_hints = list(getattr(cond, "_ps_hints", []))
     finish_notes = []
+    if owner_std.is_trial(cond):
+        n_ice = _ice_machines(plan)
+        if n_ice:
+            finish_notes.append(f"平面図の「製氷機」の文字 {n_ice} か所に、給水 {rules.FIXTURES['ice'][3]}A と排水 {rules.FIXTURES['ice'][4]}A を描きました"
+                                "（苫小牧錦岡・桜井粟殿・御所・滝沢・敷戸の設備図は、どれも製氷機の給水と、外壁の外のトラップ付き桝への排水がある）。排水は排水口空間をとった間接排水にし、接続口の位置は機種の図で確かめてください。")
     if getattr(cond, "_finish", None) is not None:
         from . import finish_table
         finish_notes = finish_table.apply(plan, cond._finish, floor.level)
     if getattr(cond, "_fixtures", None) is not None:
         from . import fixture_table
-        from .model import FixtureInsert
         hit, miss = [], []
         for r in plan.rooms:
             c = cond._fixtures.lookup(r.name or "")
@@ -327,7 +331,7 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
         store_air.fill_shop_exhaust(plan, designs, terms, opt, R.warnings, sum(p[2] for p in store_in))
     if mode == modes.PRACTICE and owner_std.is_trial(cond):
         store_air.trim_shop_exhaust(plan, designs, R.warnings, opt.small, opt.cold_region, sum(p[2] for p in store_in), opt.cold_six,
-                                    bool(getattr(cond, "design_date", "")))
+                                    bool(getattr(cond, "design_date", "")), date=getattr(cond, "design_date", ""))
     R.warnings += hood_note
     R.warnings += finish_notes
     for ksh in cond.kitchen_sheets:
@@ -805,6 +809,11 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
                 if part_:
                     deep_ = deep_ + [(a, d) for d, _, a in part_]
                     R.warnings.append(f"外壁の一部だけ梁下通しとしたので、その {len(part_)} 系統は管底 GL-{max(d for d, *_ in part_):.2f}m 以深で外へ出し、ほかの出口は浅い起点のままとしました。")
+                low_ = outdoor.low_ground_exits(plan, getattr(cond, "low_grounds", None), [a for a, *_ in outs], _frost_drain(cond))
+                if low_:
+                    deep_ = deep_ + [(a, d) for a, d, _ in low_]
+                    R.warnings.append(f"設計GLより低い地盤（{'・'.join(sorted({n for *_, n in low_}))}）へ出る汚水管 {len(low_)} 系統は、その地盤から起点の深さをとり、管底を GL-{max(d for _, d, _ in low_):.2f}m としました"
+                                      "（敷戸の設備図の桝1と同じ考え方）。外壁を抜ける高さは基礎梁の孔のままで、外の桝の手前で落とします。")
                 if terms.get("DR") and _ac_drain_to(cond, plan) == "sewer":       # 空調ドレンは外壁の外を下ろすので、基礎梁の孔は使わない
                     outs += [(p, rules.AC_DRAIN_DFU * len(g), False) for p, g in _ac_drain_outlets(cond, plan, terms["DR"])]
                 if getattr(cond, "sewer_pits", None) and not gt_out:
@@ -830,7 +839,8 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
                     outdoor.rain(R, plan, downspouts=_downspouts(cond, plan), septic=getattr(cond, "septic", False),
                                  how="建物条件で指定した竪樋・樋桝の位置" if getattr(cond, "downspouts", None) else getattr(plan, "downspout_how", None),
                                  ditch=owner_std.rain_direct(cond) if owner_std.is_trial(cond) else cond.fire_use == "4",
-                                 main_note=owner_std.RAIN_MAIN_NOTE if owner_std.is_trial(cond) else "", cold=getattr(cond, "cold_region", False))
+                                 main_note=owner_std.RAIN_MAIN_NOTE if owner_std.is_trial(cond) else "", cold=getattr(cond, "cold_region", False),
+                                 direct_boxes=getattr(cond, "rain_ditch_boxes", None))
                 _ground_notes(R, cond, plan, fire_tank, tpp)
                 continue
             groups = [(_outfall_clear(plan, g), g, True) for g in _cluster(ts, rules.OUTFALL_CLUSTER * 1000)]
@@ -1825,6 +1835,24 @@ def _outdoor_tank(plan):
                 return (t.x, t.y)
     t = (getattr(plan, "site", None) or {}).get("tank")
     return tuple(t) if t else None
+
+
+ICE_NEAR = 4000        # 製氷機の文字からこの距離 [mm] 以内に器具があれば、もう拾ってあるとみなす
+
+
+def _ice_machines(plan) -> int:
+    """平面図の「製氷機」の文字の位置に、器具 ice を足す（まだ拾っていないものだけ）。足した数を返す。"""
+    n = 0
+    for t in plan.texts:
+        p = Point(t.x, t.y)
+        if "製氷機" not in t.text or "詳細" in t.text:
+            continue
+        r = next((r for r in plan.rooms if r.poly.contains(p)), None)
+        if r is None or any(f.kind == "ice" and math.dist((t.x, t.y), (f.x, f.y)) < ICE_NEAR for q in plan.rooms for f in q.fixtures):
+            continue
+        r.fixtures.append(FixtureInsert("ice", t.x, t.y, "製氷機（平面図の文字）"))
+        n += 1
+    return n
 
 
 def _site_extra(cond):
