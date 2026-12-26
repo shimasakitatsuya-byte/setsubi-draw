@@ -86,6 +86,13 @@ def case_rise(cond):
     return (cond.drain_start_depth or 0.45) + (getattr(cond, "fl_height", 0) or CASE_FL) - cond.slab_t - CASE_PIPE
 
 
+def cap_hits(routes, caps):
+    """排水管（芯の線）が円の中を通る柱の基礎・杭頭 [(x, y)]。"""
+    from shapely.geometry import LineString, Point
+    segs = [LineString([a, b]) for rt in routes for a, b, _ in rt.segments if math.dist(a, b) > 1]
+    return [(x, y) for x, y, r in caps if any(s.distance(Point(x, y)) < r for s in segs)]
+
+
 def _low_yard_sewers(R, yards):
     """設計GLより低い荷受場の床下を通る、屋外の汚水管の深さ。[(名前, いちばん浅い管底 m, 必要な管底 m, その点から最終桝までの延長 m)]"""
     prof = getattr(R, "sewer_profile", None)
@@ -283,6 +290,12 @@ def run(R, cond):
                 + ("この系統は孔を使わず梁の下を通した（管底 " + "・".join(f"GL-{d:.2f}m" for _, d, _ in cu) + "）。"
                    + (f"梁の下端から決まる深さ GL-{max(v for *_, v in cu):.2f}m 以深にしてある" if cond.drain_under_beam else "基礎梁の下端の深さを構造図で確かめ、これより浅ければ管を下げる") if cu else ""),
                 ASK if soft else OK if not over or cu and cond.drain_under_beam else ASK)
+    # ---- 柱の基礎・杭頭（構造図）に当たる床下の排水管
+    caps = getattr(cond, "pile_caps", None) or []
+    if caps:
+        hit = cap_hits(R.routes.get("D", []), caps)
+        add("自然法則", "床下の排水管が柱の基礎・杭頭に当たる所",
+            "なし" if not hit else f"{len(hit)} か所（" + "・".join(f"({x:.0f}, {y:.0f})" for x, y in hit[:6]) + "）。管の道か、系統の分け方を変える", ASK if hit else OK)
     # ---- 設計GLより低い荷受場の床下を通る汚水管（下関長府: 荷受場 GL-0.85m に対し、管底が約 GL-1.0m で床のすぐ下になった）
     for nm, v, need, rest in _low_yard_sewers(R, getattr(cond, "low_yards", None)):
         ok = v >= need - 0.005

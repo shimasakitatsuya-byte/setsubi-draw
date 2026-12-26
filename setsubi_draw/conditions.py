@@ -195,6 +195,9 @@ class BuildingConditions:
     #   屋外の汚水管がその床下を通るとき、管底の深さが足りるかを点検する（下関長府 A-09 GL-850）。
     #   box は床が実際に低い所だけにする。建物の外壁沿いの通路・荷受ステージ（FL-50 など）を含めると、そこを通る管を誤って浅いと数える（桂川土居）
     low_yards: list = field(default_factory=list)
+    # 柱の基礎・杭頭 [[x, y, 半径 mm], ...]（平面図座標 mm。杭伏図・基礎伏図）: 床下の排水管と外壁の出口を、この円から離して引く。
+    #   1柱1杭で杭頭に鋼管を巻く店は、柱の真下に管が通せない（雲南加茂 S-11・S-13: 半径325〜350、GL-0.35〜-1.32m）。残った当たりは点検に出す
+    pile_caps: list = field(default_factory=list)
     site_assumed: str = ""             # site_points の位置が仮定のときの根拠（図には「仮」と書く）
     # 図面の指定のグリース阻集器の容量 [L]（関連工事区分表・特記。今宿 A-02 は 50L）。0=TRIALの実績の表
     gt_liter: float = 0.0
@@ -298,6 +301,8 @@ class BuildingConditions:
     spec_pages: list = field(default_factory=list)
 
     def __post_init__(self):
+        if any(len(p) != 3 or p[2] <= 0 for p in self.pile_caps):
+            raise ValueError("pile_caps は [[x, y, 半径 mm], ...] の形で入れてください")
         for y in self.low_yards:
             if len(y.get("box") or []) != 4 or not -5 < y.get("gl", 0) < 0:
                 raise ValueError('low_yards は {"name": "荷受場", "box": [x0, y0, x1, y1], "gl": -0.85} の形で、gl は設計GLからの高さをメートル（下が負）で入れてください')

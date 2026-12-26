@@ -250,6 +250,7 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
     plan.single_relay = owner_std.is_trial(cond)
     plan.sewer_crossings = list(getattr(cond, "sewer_crossings", None) or [])
     plan.low_yards = getattr(cond, "low_yards", None) or []
+    plan.pile_caps = [tuple(p) for p in getattr(cond, "pile_caps", None) or []]
     plan.gentle_sewer = owner_std.is_trial(cond) and getattr(cond, "drawing_mode", "") == modes.PRACTICE
     if plan.gentle_sewer and plan.low_yards and getattr(cond, "sewer_pits", None):
         cond.sewer_pits, cond.beam_sleeves, no_ = outdoor.skip_yard_pits(cond.sewer_pits, plan.low_yards, getattr(cond, "beam_sleeves", None) or [])
@@ -512,10 +513,11 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
         R.sources.setdefault(src, []).append(src_name or ("屋外桝" if outside else sysk))
         # 給水・給湯・排水は冷凍庫・冷蔵庫（プレファブ）の中・床下を通さない（凍結・結露・点検できない）
         keep = grid.cold_pen
+        grid.cap_pen = 60.0 if sysk == "D" and buried else 0.0
         if sysk in ("CW", "HW", "D"):
             grid.cold_pen = max(keep, 60.0)
         parent, cells = tree(sysk, src, ts, root_is_outside=outside)
-        grid.cold_pen = keep
+        grid.cold_pen, grid.cap_pen = keep, 0.0
         route = _label_route(sysk, src, ts, parent, cells)
         if sysk == "D":
             drain_len += list(zip(ts, router.path_lengths(grid, parent, cells)))
@@ -1920,7 +1922,9 @@ def _outfall_clear(plan, ts, sleeves=None):
                 return (p.x, p.y)
         if sl:
             return (sl[0].x, sl[0].y)
-    cands = sorted((p for p in (ext.interpolate(i / n, normalized=True) for i in range(n)) if not outdoor.on_party_wall(plan, p)),
+    caps = getattr(plan, "pile_caps", None) or []
+    cands = sorted((p for p in (ext.interpolate(i / n, normalized=True) for i in range(n)) if not outdoor.on_party_wall(plan, p)
+                    and not outdoor.on_cap(caps, (p.x, p.y), rules.CAP_EXIT_GAP)),
                    key=lambda p: math.hypot(p.x - cx, p.y - cy))
     for p in cands[:60]:
         ln = LineString([(cx, cy), (p.x, p.y)])
