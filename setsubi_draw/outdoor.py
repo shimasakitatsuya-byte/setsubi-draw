@@ -411,7 +411,9 @@ def drain(R, plan, outlets, grease=None, label="汚水・雑排水", sewer_depth
         if ask or (known and not slope and getattr(plan, "gentle_sewer", False)):
             dirs_ = _trunk_dirs(rg, sD, pos, obst) if trunk else [(s, w, *rg.fwd(s, sD)) for s, w in pos]
             room = (lmax - max(d_ + lost.get(s, 0.0) for s, _, _, d_ in dirs_)) / 1000 * S
-            if ask or room < rules.RELAY_MARGIN:
+            guess = getattr(plan, "sewer_depth_assumed", False)
+            line = rules.RELAY_MARGIN_ASSUMED if guess else rules.RELAY_MARGIN
+            if ask or room < line:
                 thin, sD = None if ask else max(room, 0.0), near_pit      # 圧送管は勾配が要らないので、最終桝を移さず、公共桝に近い所へ送る
                 relay = _relay_point(rg, pos, sD, trunk, obst)
     spare = _spare_holes(rg, holes or [], [s for s, _ in pos] + [sD])
@@ -470,8 +472,10 @@ def drain(R, plan, outlets, grease=None, label="汚水・雑排水", sewer_depth
                      + ("" if site.get("sewer_relay") else "槽の位置は、" + ("公共桝に近い外周の端" if abs(d - sD) <= 1 else "最後に流れ込む桝のすぐ下流")
                         + "に仮に置きました（建物条件 site_points.sewer_relay で指定できます）。"))
         if thin is not None:
-            notes.append(f"1/100 の自然流下でも計算では公共桝に届きますが、余裕が約{thin:.2f}m と {rules.RELAY_MARGIN:g}m より小さいので、中継ポンプ槽にしました"
-                         "（橿原豊田の設備図と同じ選び方。0.3m以上の今宿・上熊本・花巻は自然流下）。公共桝の管底を実測して十分深ければ、自然流下にできます（法令順守版は自然流下で描く。要確認）。")
+            notes.append(f"1/100 の自然流下でも計算では公共桝に届きますが、余裕が約{thin:.2f}m と {line:g}m より小さいので、中継ポンプ槽にしました"
+                         + (f"（公共桝の深さ GL-{known:.2f}m は仮定。同じように仮定した山鹿と間々田の設備図は、余裕 0.4〜0.7m の計算でも中継ポンプ槽で、間々田の公共桝は仮定より0.65m浅い GL-1.95m だった）。"
+                            if guess else "（橿原豊田の設備図と同じ選び方。0.3m以上の今宿・上熊本・花巻は自然流下）。")
+                         + "公共桝の管底を実測して十分深ければ、自然流下にできます（法令順守版は自然流下で描く。要確認）。")
     elif drawn:
         dps = [rg.proj(q) for q in drawn]
         dest = {}

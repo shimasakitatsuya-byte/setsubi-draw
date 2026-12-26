@@ -478,11 +478,12 @@ def _has_desiccant(plan, cond, marked):
 
 
 def _store_spots(plan, cond, avoid=()):
-    """倉庫の外壁の給気口4か所の仮の位置。売場と同じ面の壁を優先し、発電機と排気口（avoid）から離す。"""
+    """倉庫の外壁の給気口（ふつう4か所、店の時期と倉庫の広さで3か所）の仮の位置。売場と同じ面の壁を優先し、発電機と排気口（avoid）から離す。"""
     st = max((r for r in plan.rooms if r.use == "storage"), key=lambda r: r.area_m2, default=None)
     if st is None or st.area_m2 < 100:
         return []
-    ext, need = plan.outline.exterior, STORE_INLET_START * 2 + STORE_INLET_PITCH * (modes.STORE_INLET_N - 1)
+    n = owner_std.store_inlet_n(st.area_m2, getattr(cond, "design_date", ""), modes.STORE_INLET_N)
+    ext, need = plan.outline.exterior, STORE_INLET_START * 2 + STORE_INLET_PITCH * (n - 1)
     shops = [r for r in plan.rooms if r.use == "shop"]
     W = _walls(plan)
     shop_w = [g for g in W if any(g.buffer(600).intersection(r.poly).area > 3e6 for r in shops)]
@@ -508,21 +509,22 @@ def _store_spots(plan, cond, avoid=()):
             if "受水槽" in t.text and not plan.outline.contains(Point(t.x, t.y))]
     open_ = lambda r: all(g.distance(Point(p)) >= STORE_INLET_SIDE for g in big for p in r)
     at = lambda s: (a[0] + (b[0] - a[0]) * s / ln.length, a[1] + (b[1] - a[1]) * s / ln.length)
-    rows = [[at(s + i * STORE_INLET_PITCH) for i in range(modes.STORE_INLET_N)] for s in range(int(STORE_INLET_START), int(ln.length - need + STORE_INLET_START) + 1, 500)]
+    rows = [[at(s + i * STORE_INLET_PITCH) for i in range(n)] for s in range(int(STORE_INLET_START), int(ln.length - need + STORE_INLET_START) + 1, 500)]
     clear = lambda r: all(g.distance(Point(p)) >= rules.AIR_INTAKE_CLEAR for g in gen for p in r)
     away = lambda r: clear(r) and all(math.dist(p, a) >= rules.AIR_INTAKE_CLEAR for a in avoid for p in r)
     return next((r for r in rows if away(r) and open_(r)), next((r for r in rows if away(r)), next((r for r in rows if clear(r)), rows[0])))
 
 
 def store_inlet_list(plan, designs, cond):
-    """倉庫の給気口 [[x, y, 風量], ...]。自動のときの風量は、売場側（排気扇・客用トイレ・便房）を除く排気と天井内の換気扇の合計を4か所で割った値
+    """倉庫の給気口 [[x, y, 風量], ...]。自動のときの風量は、売場側（排気扇・客用トイレ・便房）を除く排気と天井内の換気扇の合計を給気口の数で割った値
     （富田林 機械-13「OA（FE-5〜17,FEK-4用）」・天理嘉幡で機器表と合う）。"""
     if not getattr(plan, "store_auto", False):
         return list(cond.store_inlets or [])
     q = sum(d.exhaust_m3h for d in designs if d.room.use != "shop" and not re.search("客用|便房|福祉", d.room.name or ""))
     q += owner_std.WORK_CEILING_EA_WARM * owner_std.WORK_CEILING_N
-    unit = math.ceil(q / modes.STORE_INLET_N / 10) * 10
-    return [[x, y, unit] for x, y in _store_spots(plan, cond)]
+    spots = _store_spots(plan, cond)
+    unit = math.ceil(q / max(len(spots), 1) / 10) * 10
+    return [[x, y, unit] for x, y in spots]
 
 
 def trim_shop_exhaust(plan, designs, warnings, small=False, cold=False, store_in=0.0, early=False, dated=False):
@@ -607,7 +609,7 @@ def _store_inlets(R, plan, designs, pts):
         t = Terminal("OA", near.x, near.y, r.id, q, "倉庫の給気口")
         R.routes.setdefault("OA", []).append(Route("OA", (p.x, p.y), [t], [((p.x, p.y), (near.x, near.y), f"OA {a}x{a}")]))
     Q, need = sum(p[2] for p in pts), sum(getattr(d, "pass_m3h", 0) for d in designs)
-    R.warnings.append(f"倉庫の外壁に給気口 {len(pts)} か所（計 {Q:,.0f} m3/h）を設け、通路を通して作業室へ外気を入れました（富田林 4,120×4・天理嘉幡 4,070×4・下関長府 3,500×4 と同じ考え方）。"
+    R.warnings.append(f"倉庫の外壁に給気口 {len(pts)} か所（計 {Q:,.0f} m3/h）を設け、通路を通して作業室へ外気を入れました（富田林 4,120×4・天理嘉幡 4,070×4・下関長府 3,500×4、間々田 5,790×3 と同じ考え方）。"
                       f"売場から倉庫への送風機は置きません。惣菜のフードの給気ファン（排気と同量・連動）は店で分かれます（富田林・天理嘉幡・関片倉・日向日知屋・御所はなし、下関長府・桂川土居・須恵旅石・桜井粟殿・滝沢はあり）。この図には描いていないので、換気の機器表の FS の有無を確かめてください。作業室のパスで受ける量は {need:,.0f} m3/h です。"
                       + ("給気口の量が足りません。" if Q < need else "")
                       + "倉庫と通路の扉・シャッターを閉めても空気が通る開口を確かめてください。発電機の排気や車の排気を吸わない位置かどうかも確認します。")

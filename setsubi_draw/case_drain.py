@@ -252,6 +252,22 @@ def _near_hole(g, holes):
     return min(((p, h) for p in g for h in holes), key=lambda t: abs(t[0][0] - t[1][0]) + abs(t[0][1] - t[1][1]))
 
 
+def _by_hole(groups, slv):
+    """床下で1本にまとめる系統ごとの排水点 {出口の孔: [排水点, ...]}。"""
+    by = {}
+    for g in _join_small(groups):
+        by.setdefault(_near_hole(g, slv)[1], []).extend(g)
+    return by
+
+
+def wanted_holes(plan, pts, holes):
+    """空いている基礎梁の孔 holes のうち、冷ケースの横主管が出口に使う孔。室の排水を後から分けるときに、先に取らないための物。"""
+    slv = back_holes(plan, [tuple(p) for p in holes]) if holes and pts else []
+    if not slv:
+        return []
+    return sorted({_near_hole(k, slv)[1] for g in _by_hole(_cluster(pts, rules.CASE_CLUSTER * 1000), slv).values() for k in split_long(g, slv)})
+
+
 def route(R, plan, pts, sleeves=None, riser_fl=None, main_min=None, proposed=False, used=()):
     """排水点を近いものどうし床下横主管にまとめ、最寄りの外壁から屋外へ出す。戻り値 [(外壁の出口, 負荷)]。
     sleeves（構造図の基礎梁貫通孔）があれば、外壁の出口はその孔に限る（ドリームホープ館: 冷ケースの横主管は
@@ -265,9 +281,7 @@ def route(R, plan, pts, sleeves=None, riser_fl=None, main_min=None, proposed=Fal
     n_back = 0                                 # 作業室・倉庫側の外壁へ出した系統の数
     groups = _cluster(pts, rules.CASE_CLUSTER * 1000)
     if slv and main_min:                       # 同じ孔から出る系統は、床下で1本にまとめる（嬉野の設備図は北側と南側の2系統）
-        by = {}
-        for g in _join_small(groups):
-            by.setdefault(_near_hole(g, slv)[1], []).extend(g)
+        by = _by_hole(groups, slv)
         used = [h for h in back_holes(plan, slv + [tuple(p) for p in used]) if h not in slv] if used else []
         groups = []
         for g in by.values():
