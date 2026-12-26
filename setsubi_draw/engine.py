@@ -278,7 +278,7 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
     opt = design.Options.from_conditions(cond, judg)
     ac_diff, shop_ac, grid_note, roof_n = [], "", "", 0
     if owner_std.is_trial(cond) and opt.ac_units:
-        opt.ac_units, ac_diff = owner_std.standard_ac(opt.ac_units, {r.name: r.area_m2 for r in plan.rooms}, opt.small, opt.warm, opt.cold_large, opt.kinki)
+        opt.ac_units, ac_diff = owner_std.standard_ac(opt.ac_units, {r.name: r.area_m2 for r in plan.rooms}, opt.small, opt.warm, opt.cold_large, opt.kinki, opt.design_date)
         opt.ac_units, shop_ac = owner_std.shop_ac_count(opt.ac_units, [r for r in plan.rooms if r.use == "shop"],
                                                         (opt.warm or opt.cold_early) and getattr(cond, "drawing_mode", "") == modes.PRACTICE, opt.warm or opt.cold_early,
                                                         bool(getattr(cond, "desiccant", None)) or any("デシカント" in t.text for t in list(plan.texts) + list(getattr(plan, "other_texts", None) or [])))
@@ -332,7 +332,7 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
         store_air.fill_shop_exhaust(plan, designs, terms, opt, R.warnings, sum(p[2] for p in store_in))
     if mode == modes.PRACTICE and owner_std.is_trial(cond):
         store_air.trim_shop_exhaust(plan, designs, R.warnings, opt.small, opt.cold_region, sum(p[2] for p in store_in), opt.cold_six,
-                                    bool(getattr(cond, "design_date", "")), date=getattr(cond, "design_date", ""))
+                                    bool(getattr(cond, "design_date", "")), cond=cond)
     R.warnings += hood_note
     R.warnings += finish_notes
     for ksh in cond.kitchen_sheets:
@@ -2479,14 +2479,23 @@ def _compartments(plan):
         far = _LS([p, (p[0] + u[0] * 6000, p[1] + u[1] * 6000)])
         return far.intersection(edge).distance(Point(p)) + 10 if far.intersects(edge) else 1200
 
-    ext = []
+    ext, corner = [], []
     for ls in fire:
         p0, p1 = ls.coords[0], ls.coords[-1]
         d = math.hypot(p1[0] - p0[0], p1[1] - p0[1]) or 1.0
         u = ((p1[0] - p0[0]) / d, (p1[1] - p0[1]) / d)
         a, b = reach(p0, (-u[0], -u[1]), ls), reach(p1, u, ls)
-        ext.append(_LS([(p0[0] - u[0] * a, p0[1] - u[1] * a), (p1[0] + u[0] * b, p1[1] + u[1] * b)]))
-    polys = [g.intersection(plan.outline) for g in polygonize(_uu([plan.outline.exterior] + ext))
+        ls_ = _LS([(p0[0] - u[0] * a, p0[1] - u[1] * a), (p1[0] + u[0] * b, p1[1] + u[1] * b)])
+        ext.append(ls_)
+        # 外形の入隅の角で終わる線は、延ばしても壁の厚さの分だけ外形の内側を平行に通り過ぎる（千代田: 0.2m。
+        # 店舗(2)と倉庫が1つの区画になり、流水検知装置が3個でなく2個になっていた）。端から近い外形へ短い線でつなぐ
+        for p in (p0, p1):
+            q = edge.interpolate(edge.project(Point(p)))
+            g = q.distance(Point(p))
+            tip = _LS([p, ls_.coords[0 if p is p0 else -1]])
+            if 1 < g < 600 and not tip.intersects(edge) and not any(o is not ls and tip.intersects(o) for o in fire):
+                corner.append(_LS([p, (p[0] + (q.x - p[0]) * (g + 10) / g, p[1] + (q.y - p[1]) * (g + 10) / g)]))
+    polys = [g.intersection(plan.outline) for g in polygonize(_uu([plan.outline.exterior] + ext + corner))
              if plan.outline.contains(g.representative_point())]
     polys = [g for g in polys if g.area > 1e6]
     # 区画線の先の短い「ひげ」や二重線の間でできた小片は隣の大きい面に足す（面積 50m2 未満）

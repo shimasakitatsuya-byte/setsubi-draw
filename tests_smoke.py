@@ -1170,7 +1170,7 @@ _got = _ax(True, _back)
 assert _got[:3] == [tuple(p_) for p_ in _back] and len(_got) > 3 and len(_ax(False, _back)) == 3, _got
 assert all(r_.poly.difference(uu_([Point(p_).buffer(15000, 64) for p_ in _got])).area < 1e6 for r_ in (_n[5], _n[6]))
 assert len(_ax(True, _back + [[43000, 9000]])) == 4                    # 正面側も描かれていれば足さない
-assert [_os.air_movers(a_, True) for a_ in (1487, 3808, 4209, 4922)] == [3, _os.air_movers(3808), 5, _os.air_movers(4922)] and _os.air_movers(4209) == _os.air_movers(4209, False) != 5
+assert [_os.air_movers(a_, True) for a_ in (1487, 3808, 4209, 4922)] == [3, 3, 5, _os.air_movers(4922)] and _os.air_movers(4209) == _os.air_movers(4209, False) != 5
 _big, _far = [(i_ * 2000, 0) for i_ in range(6)], [(60000, 0), (62000, 0)]
 assert sorted(map(len, _cd._join_small([_big, [(18000, 0)], _far]))) == [2, 7] and _cd._join_small([[(0, 0)]]) == [[(0, 0)]]
 print("OK 日南平野")
@@ -1242,8 +1242,8 @@ except ValueError:
 print("OK 大町の答え合わせ")
 
 # 間々田店の答え合わせ: 意匠図の時期で分ける喫煙室と倉庫の給気口、深さを仮定した公共桝のポンプの線、通路の床排水の分け方
-assert [os_.smoking_warm(gb_(w_), d_) for w_, d_ in ((4500, "2019-03-18"), (4500, "2019-10-31"), (4500, "2019-11-19"), (4500, ""), (3000, "2019-10-29"), (3000, "2019-12-25"), (3000, "2020-03-30"))] == [1000, 1000, 800, 800, 1100, 1100, 800]
-assert [os_.store_inlet_n(a_, d_, 4) for a_, d_ in ((422, "2019-03-18"), (627, "2019-05-06"), (422, "2020-01-09"), (422, ""))] == [3, 4, 4, 4]
+assert [os_.smoking_warm(gb_(w_), d_) for w_, d_ in ((4500, "2019-03-18"), (4500, "2019-10-31"), (4500, "2019-11-19"), (4500, ""), (3000, "2019-10-29"), (3000, "2019-12-25"), (3000, "2020-03-30"))] == [1000, 1000, 800, 800, 1000, 1100, 800]
+assert [os_.store_inlet_n(a_, d_, 4) for a_, d_ in ((5454.66, "2019-03-18"), (5735.79, "2019-05-06"), (5454.66, "2020-01-09"), (5454.66, ""), (0, "2019-03-18"))] == [3, 4, 4, 4, 4]
 assert [_en._depth_assumed(Ns_(sewer_depth=s_, site_assumed=t_, sewer_depth_assumed=g_)) for s_, t_, g_ in
         ((2.6, "公共汚水桝を仮定した。管底 GL-2.60m も仮定。", None), (2.6, "公共汚水桝の位置は仮定。", None), (0, "管底は仮定", None), (2.6, "管底 GL-2.60m も仮定", False), (2.6, "", True))] == [True, False, False, False, True]
 def _yg(depth_):
@@ -1265,10 +1265,11 @@ assert _en._cut_aisle(_mp, (34000, 29000), _mt((14000, 25000)), [], used=[(34000
 print("OK 間々田の答え合わせ")
 
 # 敷戸店の答え合わせ: 天井内の換気扇2台、狭い事務室の空調、製氷機、低い地盤へ出る汚水管、敷地境界に合わせた雨水の主管と壁ごとの直結
-_wr = lambda st_, back_: [Ns_(use="storage", area_m2=st_, name="倉庫"), Ns_(use="workroom", area_m2=back_, name="惣菜作業室"), Ns_(use="shop", area_m2=2448, name="店舗(1)")]
-assert os_.work_ceiling(_wr(307, 348), "2019-03-11", True) == (2, 1470)                # 敷戸の答え 1,460×2
-assert os_.work_ceiling(_wr(627, 348), "2019-03-11", True) == os_.work_ceiling(_wr(307, 348), "2020-01-09", True) == (3, os_.WORK_CEILING_EA_WARM)
-assert os_.work_ceiling(_wr(307, 348), "2019-03-11", False) == (3, os_.WORK_CEILING_EA)
+_wr = [Ns_(use="storage", area_m2=307, name="倉庫"), Ns_(use="workroom", area_m2=371, name="惣菜作業室"), Ns_(use="shop", area_m2=2448, name="店舗(1)")]
+_wc = BuildingConditions(fire_use="4", total_area=3422.01, floors_above=1, owner_standard="trial", design_date="2019-03-11", prefecture="大分県")
+assert os_.work_ceiling(_wc, _wr, True) == (2, 1540)                                    # 敷戸の答え 1,460×2
+assert os_.work_ceiling(dataclasses.replace(_wc, design_date="2020-01-09"), _wr, True) == os_.work_ceiling(None, _wr, True) == (3, os_.WORK_CEILING_EA_WARM)
+assert os_.work_ceiling(dataclasses.replace(_wc, work_ceiling_fans=[[0, 0]] * 4), _wr, True) == (4, os_.WORK_CEILING_EA_WARM)       # 図面に印がある店は、その数
 assert [os_.ac_kw("事務室", a_, warm=True) for a_ in (16.4, 24.7, 35.0)] == [4.0, 7.1, 7.1]
 _ip = Ns_(texts=[Ns_(text="製氷機", x=5000, y=100), Ns_(text="製氷機", x=5000, y=-9000), Ns_(text="製氷機詳細図参照", x=30000, y=100)],
           rooms=[Room(id=0, poly=box(0, 0, 40000, 30000), name="店舗", use="shop")])
@@ -1316,3 +1317,17 @@ assert od_.rain_way(_uring, _us0, _ut0, []) == _uring.fwd(_us0, _ut0)
 assert od_.rain_way(_uring, _us0, _ut0, _uy)[0] != _uring.fwd(_us0, _ut0)[0]              # 近い向きは荷受場を横切るので、反対へ回す
 assert od_.rain_way(_uring, _us0, _ut0, _uy + [{"name": "左", "box": [-9000, 5000, -500, 15000], "gl": -0.85}]) == _uring.fwd(_us0, _ut0)     # どちらも横切るなら近い方
 print("OK 雲南加茂の作図")
+
+# 千代田店の答え合わせ: 九州の店の喫煙室、延べ面積で分ける倉庫の給気口と天井内の換気扇、時期で分ける精肉の空調、室内機まで描かれた店の組数
+assert [os_.smoking_warm(gb_(w_), d_, True) for w_, d_ in ((3000, "2019-04-08"), (4500, "2019-06-03"), (4500, "2019-11-19"), (4500, ""))] == [1200, 1200, 800, 800]
+_cy = BuildingConditions(fire_use="4", total_area=5355.5, floors_above=1, owner_standard="trial", design_date="2019-04-08", prefecture="佐賀県")
+assert [os_.work_ceiling_n(dataclasses.replace(_cy, **k_)) for k_ in ({}, dict(total_area=5735.79), dict(design_date="2019-12-25"), dict(design_date=""), dict(cold_region=True))] == [2, 3, 3, 3, 3]
+assert os_.is_kyushu(_cy) and not os_.is_kyushu(dataclasses.replace(_cy, prefecture="奈良県")) and os_.is_kinki(dataclasses.replace(_cy, prefecture="奈良県"))
+assert [os_.ac_kw("精肉作業室", 50.9, warm=w_, date=d_) for w_, d_ in ((True, "2019-04-08"), (True, "2020-01-09"), (True, ""))] == [10.0, 12.5, 12.5]
+_in34 = [dict(a_, at=[[0, 0], [1, 1]]) for a_ in un15_(17)]
+assert len(os_.shop_ac_count(_in34, sh15_(3832.8), True, True)[0]) == 17 and len(os_.shop_ac_count(un15_(17), sh15_(3832.8), True, True)[0]) == 16      # 室内機まで描かれた店は減らさない
+# 防火区画の線が外形の入隅の角で終わり、壁の厚さ（0.2m）だけ届かない図でも、区画を分ける。角から遠い線は分けない
+_cn = Ns_(outline=__import__("shapely.geometry", fromlist=["Polygon"]).Polygon([(0, 0), (74000, 0), (74000, 71200), (41400, 71200), (41400, 78700), (0, 78700)]))
+_cp = lambda y_, x_=41200: len(_en._compartments(Ns_(outline=_cn.outline, fire_lines=[LineString([(x_, 0), (x_, y_)])])))
+assert _cp(71000) == 2 and _cp(71000, 40000) == 1 and _cp(50000) == 1
+print("OK 千代田の答え合わせ")
