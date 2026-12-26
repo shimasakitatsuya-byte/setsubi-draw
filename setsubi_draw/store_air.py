@@ -615,6 +615,27 @@ def _store_inlets(R, plan, designs, pts):
                       + "倉庫と通路の扉・シャッターを閉めても空気が通る開口を確かめてください。発電機の排気や車の排気を吸わない位置かどうかも確認します。")
 
 
+def _two_ceiling_fans(aisles, others, front, clear):
+    """天井内の換気扇が2台の店の置き場所: 作業室側の側面の外壁で、正面側の端の通路に1台、そこから約15m 奥（惣菜・鮮魚のあたり）に1台。
+    7店の答えは、2台の間が 13〜18m（箕面森町 16.8・嬉野 15.9・山鹿 15.0・千代田 12.9・三田 12.9・雲南加茂 17.8・敷戸 約15）。置けなければ空の一覧。
+    aisles = 通路の外壁の点、others = 作業室・段ボール置場・生ごみ庫の外壁の点、front(点) = 正面の外壁か、clear(点, 先に置いた点) = 給排気口との離れ。"""
+    fr = [p for p in aisles + others if front(p)]
+    side = [p for p in aisles + others if not front(p)]
+    if not side or not fr:
+        return []
+    to_front = lambda p: min(math.dist((p.x, p.y), (q.x, q.y)) for q in fr)
+    lo = min(map(to_front, side))
+    near = lambda ps: [p for p in ps if not front(p) and to_front(p) <= lo + owner_std.WORK_CEILING_FRONT * 1000]
+    a = min(near(aisles) or near(others), key=lambda p: (clear(p, []) < 1000, to_front(p)))
+    d1, d2, best = (v * 1000 for v in owner_std.WORK_CEILING_SPAN)
+    dist = lambda p: math.dist((p.x, p.y), (a.x, a.y))
+    far = [p for p in side if d1 <= dist(p) <= d2 and to_front(p) > to_front(a)]
+    if not far:
+        return []
+    b = min(far, key=lambda p: (clear(p, [(a.x, a.y)]) < 1000, abs(dist(p) - best)))
+    return [(a.x, a.y), (b.x, b.y)]
+
+
 def place(R, plan, designs, supply_fans=None, small=False, practice=False, inlet_avoid=None, store_inlets=None, warm=False, cond=None, early=False):
     """パス・売場の給気口・天井内換気・エアー搬送ファンを R に加える。"""
     c_n, c_ea = owner_std.work_ceiling(cond, plan.rooms, warm)
@@ -717,6 +738,11 @@ def place(R, plan, designs, supply_fans=None, small=False, practice=False, inlet
     given = [] if small or desic else [ext.interpolate(ext.project(Point(p[0], p[1]))) for p in getattr(cond, "work_ceiling_fans", None) or []]
     hot += [(p.x, p.y) for p in given]          # 図面に印がある位置（関片倉 A-10）
     front = front_test(plan) if works else None
+    if works and not small and not given and c_n == owner_std.WORK_CEILING_FEW:
+        near_w = lambda r: [p for p in wall_points(r) if min(w.poly.distance(p) for w in works) < 4000]
+        aisles = [p for d in designs if d.room.use == "corridor" and "風除" not in (d.room.name or "") for p in near_w(d.room)]
+        rest_ = [p for d in designs if d.room in works or re.search("段ボール|生ごみ|生ゴミ", d.room.name or "") for p in near_w(d.room)]
+        hot += _two_ceiling_fans(aisles, rest_, front, lambda c, h: gap(c, busy + h))
     only_front = []               # 正面にしか面しない作業室の壁。ほかに置く所がないときだけ使う（敷戸の2台は、通路(2)と生ごみ庫の側面の外壁）
     for r in [] if small or given else works:
         cand = wall_points(r)
