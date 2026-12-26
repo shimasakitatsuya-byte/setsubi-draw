@@ -229,7 +229,7 @@ class BuildingConditions:
     kubun: list = field(default_factory=list)
     ac_units_note: str = ""            # ac_units の位置と能力が図面の記載でないときの根拠
     renovation: bool = False           # 既存建物の改修（伊勢崎 2026-12-17: 屋外排水を新設しにくいので GT は作業室ごとの室内型。機器表 GT-1〜3 室内）
-    design_date: str = ""              # 意匠図のいちばん新しい日付 "YYYY-MM-DD"。TRIAL の寒冷地の大きい店は、時期で売場の換気が違う（owner_std.is_cold_early・is_cold_six_fans）
+    design_date: str = ""              # 意匠図のいちばん新しい日付 "YYYY-MM-DD"。TRIAL の大きい店は、時期で換気が違う（寒冷地は売場の排気扇、温暖地は喫煙室と倉庫の給気口。owner_std.is_cold_early・is_cold_six_fans・is_warm_early）
     cold_region: bool = False          # 寒冷地（給水の地下型水抜栓・凍結深度・SP不凍液の注記）
     water_depth: float = 0.0           # 図面に描かれた給水の埋設の深さ [m]（GLから管まで）。寒冷地の TRIAL は標準の 1.2m と深い方（花巻 A-09 は FL-750、機械-03 は1.2m）
     water_depth_note: str = ""         # その根拠
@@ -254,6 +254,8 @@ class BuildingConditions:
     sewer_candidates: list = field(default_factory=list)
     # 放流先までの屋外の汚水管を通さない範囲 [[x0, y0, x1, y1], ...]（平面図座標 mm）: 冷凍機置場の基礎、キュービクル、車路の勾配部分など、掘り返せない所
     sewer_avoid: list = field(default_factory=list)
+    # sewer_depth が図の値ではなく仮定なら True。落としどころ版で、中継ポンプ槽にする余裕の線が変わる（rules.RELAY_MARGIN_ASSUMED）。None = site_assumed の文から判断
+    sewer_depth_assumed: bool | None = None
     sewer_pump: bool = False           # True = 公共桝に自然流下で届く計算でも、汚水を中継ポンプ槽に集めて圧送する（槽の位置はソフトが決める）
     # 量水器から建物までの給水引込み管 [A]（配置図・給水計画に口径があればその値。0=標準の50A）。量水器の口径とは別の値
     water_entry: int = 0

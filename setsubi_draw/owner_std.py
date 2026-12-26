@@ -171,10 +171,33 @@ def work_m3h(name: str, area_m2: float, h: float, warm: bool):
     return q, f"{VENT_ACH_WORK}回/h × {area_m2:.1f}m2 × {h}m = {q} m3/h（おいらせ 機械-12・花巻 機械-13）"
 
 
-def smoking_warm(rooms) -> int:
-    """温暖地の大きい店の喫煙室の排気 [m3/h]。"""
+#   意匠図のいちばん新しい日付で分けると、割れていた店がほぼ説明できる（間々田の答え合わせ）
+#     2019年10月まで: 間々田・大町・箕面森町・橿原豊田 1,000、日南平野 1,100、山鹿・嬉野 1,200（7店とも 1,000 以上）
+#     2019年11月から12月: 都農・関片倉・桜井粟殿 800、御所 1,200。2020年から: 天理嘉幡・桂川土居・須恵旅石・日向日知屋・富田林 800（5店とも）
+WARM_EARLY_UNTIL = "2019-11-01"
+SMOKING_WARM_EARLY = 1000
+
+
+def is_warm_early(date) -> bool:
+    """温暖地の大きい店で、意匠図のいちばん新しい日付 date が2019年10月までか。日付がなければ False（店の数の多い新しい方の値を使う）。"""
+    return "" < str(date or "") < WARM_EARLY_UNTIL
+
+
+def smoking_warm(rooms, date="") -> int:
+    """温暖地の大きい店の喫煙室の排気 [m3/h]。date は建物条件 design_date。"""
     a = [r.area_m2 for r in rooms or [] if re.search("生(ごみ|ゴミ)", r.name or "")]
-    return SMOKING_WARM_COMPACT if a and max(a) < COMPACT_GARBAGE_M2 else SMOKING_WARM
+    if a and max(a) < COMPACT_GARBAGE_M2 and not str(date or "") >= "2020":
+        return SMOKING_WARM_COMPACT
+    return SMOKING_WARM_EARLY if is_warm_early(date) else SMOKING_WARM
+
+
+# 倉庫の外壁の給気口の数（温暖地の大きい店）: 意匠図が2019年10月までで倉庫が500m2未満の3店（間々田422m2・嬉野463m2・箕面森町496m2）は3か所。
+#   ほかは4か所が多い（大町627m2・日南平野662m2・橿原豊田674m2、2019年11月からの各店）。山鹿628m2 と御所（2019年12月）は3か所で、この分け方では当たらない
+STORE_INLET_FEW = (500.0, 3)
+
+
+def store_inlet_n(store_m2: float, date, usual: int) -> int:
+    return STORE_INLET_FEW[1] if is_warm_early(date) and store_m2 < STORE_INLET_FEW[0] else usual
 
 
 BARRIER_FREE_MIN_WARM = 160      # 便房の下限 [m3/h]（天理嘉幡・関片倉とも 6.24m2 で 160。回数だけだと 130 になる）
