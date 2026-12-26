@@ -278,7 +278,7 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
     opt = design.Options.from_conditions(cond, judg)
     ac_diff, shop_ac, grid_note, roof_n = [], "", "", 0
     if owner_std.is_trial(cond) and opt.ac_units:
-        opt.ac_units, ac_diff = owner_std.standard_ac(opt.ac_units, {r.name: r.area_m2 for r in plan.rooms}, opt.small, opt.warm, opt.cold_large, opt.kinki, opt.design_date)
+        opt.ac_units, ac_diff = owner_std.standard_ac(opt.ac_units, {r.name: r.area_m2 for r in plan.rooms}, opt.small, opt.warm, opt.cold_large, opt.kinki, opt.design_date, opt.chugoku)
         opt.ac_units, shop_ac = owner_std.shop_ac_count(opt.ac_units, [r for r in plan.rooms if r.use == "shop"],
                                                         (opt.warm or opt.cold_early) and getattr(cond, "drawing_mode", "") == modes.PRACTICE, opt.warm or opt.cold_early,
                                                         bool(getattr(cond, "desiccant", None)) or any("デシカント" in t.text for t in list(plan.texts) + list(getattr(plan, "other_texts", None) or [])))
@@ -1687,9 +1687,13 @@ def _case_under_beam(R, cond):
 def _depth_assumed(cond):
     """公共桝の深さ（sewer_depth）が図の値ではなく仮定か。建物条件 sewer_depth_assumed がなければ、仮定の説明 site_assumed の文から読む。"""
     given = getattr(cond, "sewer_depth_assumed", None)
+    text = str(getattr(cond, "site_assumed", "") or "")
+    says = any(re.search("(管底|深さ).*仮定", s) for s in re.split("[。\n]", text))
+    if given is False and cond.sewer_depth and says and not re.search("測量|ふた|蓋|地盤", text):
+        return True          # 深さが仮定なのに、浅いと言える根拠（人孔のふたの高さ・道路の地盤）が書かれていない（雲南加茂: 開発図の「場内管VUφ150」だけで自然流下と決め、答えはポンプだった）
     if given is not None:
         return bool(given)
-    return bool(cond.sewer_depth) and any(re.search("(管底|深さ).*仮定", s) for s in re.split("[。\n]", str((getattr(cond, "site_assumed", "") or ""))))
+    return bool(cond.sewer_depth) and says
 
 
 def _given_holes(cond):
@@ -1794,12 +1798,12 @@ def _detail_hoods(cond, plan, opt):
             v["hood"][i] = list(left[0])
             out.append(f"[{nm}] 建物条件のフード {z[0]:.0f}×{z[1]:.0f} は平面詳細図にないので、詳細図の {left[0][0]:.0f}×{left[0][1]:.0f} に直して計算しました。")
         elif ours and not diff and len(left) == 1:
-            # 詳細図にフードがあるのに換気扇の印が1つ足りない店は、ファンを足す。器具洗浄機のフードのファンは、機器表を見た過去の16店中15店にある（ないのは日南だけ。山鹿の A-09 は印がなく、機器表は FEK-4 1,350m3/h）
+            # 詳細図にフードがあるのに換気扇の印が1つ足りない店は、ファンを足す。器具洗浄機のフードのファンは、機器表を見た過去の17店中15店にある（ないのは日南平野と雲南加茂。生ごみ庫が狭い型の店だが、同じ型の千代田・嬉野・敷戸・箕面森町・御所にはあり、図面からは見分けられない。山鹿の A-09 は印がなく、機器表は FEK-4 1,350m3/h）
             new = store_air.hood_fan(used, left[0], hs, getattr(getattr(plan, "outline", None), "exterior", None),
                                      next((r.poly for r in plan.rooms if r.name == nm), None))
             opt.vent_units.append(new)
             out.append(f"[{nm}] 平面詳細図のフード {left[0][0]:.0f}×{left[0][1]:.0f} に換気扇の印がないので、排気ファンを1台（{store_air.hood_m3h(*left[0]):,} m3/h）足しました。"
-                       "過去の店は、ほとんどがフードごとに1台です（日南平野だけ、器具洗浄機のフードにファンがない）。フードと吐出口の位置は、詳細図の文字の位置からの仮定です（要確認）。")
+                       "過去の店は、ほとんどがフードごとに1台です（日南平野と雲南加茂は、器具洗浄機のフードにファンがなく3台）。フードと吐出口の位置は、詳細図の文字の位置からの仮定です（要確認）。")
         elif ours and (diff or left):
             out.append(f"[{nm}] 建物条件のフードの寸法が平面詳細図（{txt}）と合いません。建物条件 vent_units の hood を確かめてください。")
         for r in plan.rooms:

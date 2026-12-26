@@ -166,11 +166,15 @@ def _trunk_dirs(rg, sink, outlets, obstacles=None):
 
 def _relay_point(rg, pos, sink, trunk, obst):
     """中継ポンプ槽の位置。出口がどれも同じ向きに流れるときは、最後に流れ込む桝のすぐ下流に置き、残りは圧送する（山鹿・須恵旅石・嬉野の設備図）。
-    両側から流れ込むときと、最後の桝から公共桝側の端までが近いときは、これまでどおり端に置く（関片倉）。"""
+    両側から流れ込むときは近くの建物の角、最後の桝から公共桝側の端までが近いときは、これまでどおり端に置く（関片倉）。"""
     dirs = _trunk_dirs(rg, sink, pos, obst) if trunk else [(s, w, *rg.fwd(s, sink)) for s, w in pos]
     s, _, fwd, d = min(dirs, key=lambda q: q[3], default=(sink, 0, True, 0.0))
     step = rules.RELAY_AFTER * 1000
-    if d < 3 * step or len({q[2] for q in dirs}) > 1:
+    if len({q[2] for q in dirs}) > 1:           # 両側から流れ込む: 建物の角が近ければ、2つの壁の管が出会う角に置く（雲南加茂: 桝1〜10 と 11〜22 が右前の角の桝23で出会い、すぐ下流にポンプ槽）
+        c = min(rg.verts, key=lambda v: rg.fwd(sink, v)[1], default=None)
+        ok = c is not None and rg.fwd(sink, c)[1] <= rules.RELAY_CORNER * 1000 and not any(math.dist(rg.pt(c), o) < step for o in obst or [])
+        return rg.pt(c if ok else sink)
+    if d < 3 * step:
         return rg.pt(sink)
     p = rg.pt(s + step if fwd else s - step)
     return rg.pt(sink) if any(math.dist(p, o) < step for o in obst or []) else p
@@ -480,7 +484,9 @@ def drain(R, plan, outlets, grease=None, label="汚水・雑排水", sewer_depth
             segs += [(p, q, f"D {size}A {slope_text(S)}") for p, q in zip(pts[:-1], pts[1:])]
             pits += pts[:-1]
         else:
-            pts = rg.arc_pts(d, sD, rg.fwd(d, sD)[0]) if abs(d - sD) > 1 else []
+            at_corner = len({q[2] for q in _trunk_dirs(rg, d, pos, obst)} if trunk else {rg.fwd(s, d)[0] for s, _ in pos}) > 1      # 両側の管が出会う角の槽: 圧送管は外周の自然流下の管と重ねず、槽から直に公共桝へ向ける
+            relay_away = at_corner and any(rg.fwd(d, v)[1] < 1 for v in rg.verts) and rg.fwd(d, sD)[1] > 1
+            pts = rg.arc_pts(d, sD, rg.fwd(d, sD)[0]) if abs(d - sD) > 1 and not relay_away else []
             segs += [(p, q, f"D 圧送 {pump_a}A") for p, q in zip(pts[:-1], pts[1:])]
         near = far = []
         need = start + S * (max(mlen_p, mdeep) + lead)
@@ -490,7 +496,7 @@ def drain(R, plan, outlets, grease=None, label="汚水・雑排水", sewer_depth
                         + "に仮に置きました（建物条件 site_points.sewer_relay で指定できます）。"))
         if thin is not None:
             notes.append(f"1/100 の自然流下でも計算では公共桝に届きますが、余裕が約{thin:.2f}m と {line:g}m より小さいので、中継ポンプ槽にしました"
-                         + (f"（公共桝の深さ GL-{known:.2f}m は仮定。同じように仮定した山鹿と間々田の設備図は、余裕 0.4〜0.7m の計算でも中継ポンプ槽で、間々田の公共桝は仮定より0.65m浅い GL-1.95m だった）。"
+                         + (f"（公共桝の深さ GL-{known:.2f}m は仮定。同じように仮定した山鹿・間々田・雲南加茂の設備図は、余裕 0.4〜0.7m の計算でも中継ポンプ槽で、間々田の公共桝は仮定より0.65m浅い GL-1.95m だった）。"
                             if guess else "（橿原豊田の設備図と同じ選び方。0.3m以上の今宿・上熊本・花巻は自然流下）。")
                          + "公共桝の管底を実測して十分深ければ、自然流下にできます（法令順守版は自然流下で描く。要確認）。")
     elif drawn:
@@ -582,7 +588,18 @@ def drain(R, plan, outlets, grease=None, label="汚水・雑排水", sewer_depth
             n_c = max(1, math.ceil(math.dist(q0, q1) / gap_c))
             n_c = 1 if relay else n_c
             mids += [(q0[0] + (q1[0] - q0[0]) * i / n_c, q0[1] + (q1[1] - q0[1]) * i / n_c) for i in range(1, n_c + 1)]
-        segs += [(a, b, f"D 圧送 {pump_a}A" if relay else f"D {size}A 接続" + (f" {slope_text(S)}" if slope else "")) for a, b in zip(mids[:-1], mids[1:])]
+        recv = None
+        if relay and not septic and len(mids) > 1 and math.dist(mids[-2], mids[-1]) > 2 * rules.RELAY_RECEIVE * 1000:
+            # 圧送管は公共桝へ直接入れず、手前の桝で受けて、そこから自然流下で入れる（山鹿・御所・間々田・雲南加茂の設備図）
+            (ax_, ay_), (bx_, by_) = mids[-2], mids[-1]
+            t_ = 1 - rules.RELAY_RECEIVE * 1000 / math.dist(mids[-2], mids[-1])
+            recv = (ax_ + (bx_ - ax_) * t_, ay_ + (by_ - ay_) * t_)
+            mids.insert(len(mids) - 1, recv)
+            R.sources.setdefault((round(recv[0]), round(recv[1])), []).append("屋外桝（圧送を受ける桝）")
+            pits.append(recv)
+            notes.append("圧送管は、公共桝の手前の桝で受け、そこから公共桝までは自然流下としました（山鹿・御所・間々田・雲南加茂の設備図と同じ形）。"
+                         "受ける桝の管底は公共桝の管底より高くし、水はねと臭いを防ぐ桝（密閉ぶた）を選んでください。")
+        segs += [(a, b, f"D 圧送 {pump_a}A" if relay and a != recv else f"D {size}A 接続" + (f" {slope_text(S)}" if slope else "")) for a, b in zip(mids[:-1], mids[1:])]
         for p in [] if relay else mids[1:-1]:
             R.sources.setdefault((round(p[0]), round(p[1])), []).append("屋外桝")
             pits.append(p)

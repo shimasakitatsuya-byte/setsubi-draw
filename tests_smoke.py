@@ -715,7 +715,7 @@ sg17_ = [s_ for v_ in r17_.routes["D"] for s_ in v_.segments]
 pu17_ = [k_ for k_, v_ in r17_.sources.items() if any("中継ポンプ槽" in n_ for n_ in v_)]
 assert pu17_ == [(115000, 30000)], pu17_
 assert any(b_ == (115000, 30000) and "圧送" not in l_ for _, b_, l_ in sg17_)                  # 槽へは自然流下
-assert [(a_, b_) for a_, b_, l_ in sg17_ if "圧送" in l_] == [((115000, 30000), (115000, 65000)), ((115000, 65000), (-5000, 65000))], sg17_
+assert [(a_, b_) for a_, b_, l_ in sg17_ if "圧送" in l_] == [((115000, 30000), (115000, 65000)), ((115000, 65000), (-1000, 65000))], sg17_      # 公共桝の4m手前の桝で受ける
 # 東水巻: 隣の区画との界壁には、排水の出口も竪樋も置かない。図面の竪樋は少なくても位置を残す
 from shapely.geometry import LineString as LS14_
 from setsubi_draw import outdoor as od14_
@@ -769,7 +769,7 @@ for dep_, rel_, trial_, want_ in ((0.9, None, True, 1), (0.9, None, False, 0), (
     assert len(pu15_) == want_, (dep_, rel_, trial_, pu15_)
     if want_:
         sg15_ = [s_ for rt_ in R15_.routes["D"] for s_ in rt_.segments]
-        assert any("圧送" in s_[2] and math.dist(s_[1], (45000, -12000)) < 1 for s_ in sg15_) and not any("接続" in s_[2] for s_ in sg15_) and not hasattr(R15_, "sewer_arrival")
+        assert any("圧送" in s_[2] and math.dist(s_[1], (45000, -12000)) < 4001 for s_ in sg15_) and sum("接続" in s_[2] for s_ in sg15_) == 1 and not hasattr(R15_, "sewer_arrival")
 # 東水巻の答え合わせ: 阻集器は冷蔵庫・冷凍庫の境目の壁の前、フードは1台に1本のダクト、界壁のある区画は横の外壁へ排気し売場の屋外機は屋上、空調機の番号の欠番、通り芯と柱のずれ
 from setsubi_draw import sizing as sz15_, store_air as sa15_, io_input as io15_
 rm15_ = lambda i_, n_, u_, *b_: Room(id=i_, poly=box(*b_), name=n_, use=u_)
@@ -1242,10 +1242,10 @@ except ValueError:
 print("OK 大町の答え合わせ")
 
 # 間々田店の答え合わせ: 意匠図の時期で分ける喫煙室と倉庫の給気口、深さを仮定した公共桝のポンプの線、通路の床排水の分け方
-assert [os_.smoking_warm(gb_(w_), d_) for w_, d_ in ((4500, "2019-03-18"), (4500, "2019-10-31"), (4500, "2019-11-19"), (4500, ""), (3000, "2019-10-29"), (3000, "2019-12-25"), (3000, "2020-03-30"))] == [1000, 1000, 800, 800, 1000, 1100, 800]
+assert [os_.smoking_warm(gb_(w_), d_) for w_, d_ in ((4500, "2019-03-18"), (4500, "2019-10-31"), (4500, "2019-11-19"), (4500, ""), (3000, "2019-10-29"), (3000, "2019-12-25"), (3000, "2020-03-30"))] == [1000, 1000, 800, 800, 1100, 1100, 800]
 assert [os_.store_inlet_n(a_, d_, 4) for a_, d_ in ((5454.66, "2019-03-18"), (5735.79, "2019-05-06"), (5454.66, "2020-01-09"), (5454.66, ""), (0, "2019-03-18"))] == [3, 4, 4, 4, 4]
 assert [_en._depth_assumed(Ns_(sewer_depth=s_, site_assumed=t_, sewer_depth_assumed=g_)) for s_, t_, g_ in
-        ((2.6, "公共汚水桝を仮定した。管底 GL-2.60m も仮定。", None), (2.6, "公共汚水桝の位置は仮定。", None), (0, "管底は仮定", None), (2.6, "管底 GL-2.60m も仮定", False), (2.6, "", True))] == [True, False, False, False, True]
+        ((2.6, "公共汚水桝を仮定した。管底 GL-2.60m も仮定。", None), (2.6, "公共汚水桝の位置は仮定。", None), (0, "管底は仮定", None), (2.6, "人孔のふたの測量値から、管底 GL-2.60m と仮定", False), (2.6, "管底 GL-2.60m も仮定", False), (2.6, "", True))] == [True, False, False, False, True, True]
 def _yg(depth_):
     r_ = Ns_(routes={}, sources={}, warnings=[])
     od_.drain(r_, Ns_(outline=box(0, 0, 100000, 60000), texts=[], other_texts=[], site={"sewer": [104000, 30000]}, single_relay=True, gentle_sewer=True, sewer_depth_assumed=True), _one, sewer_depth=depth_, perim_min=150, trunk=True)
@@ -1331,3 +1331,25 @@ _cn = Ns_(outline=__import__("shapely.geometry", fromlist=["Polygon"]).Polygon([
 _cp = lambda y_, x_=41200: len(_en._compartments(Ns_(outline=_cn.outline, fire_lines=[LineString([(x_, 0), (x_, y_)])])))
 assert _cp(71000) == 2 and _cp(71000, 40000) == 1 and _cp(50000) == 1
 print("OK 千代田の答え合わせ")
+
+# 雲南加茂店の答え合わせ: 中国地方の事務室の空調、両側から流れ込むポンプ槽を角へ寄せる、圧送を受ける桝
+_ck = dataclasses.replace(_cy, prefecture="島根県")
+assert os_.is_chugoku(_ck) and not os_.is_chugoku(_cy) and not os_.is_chugoku(dataclasses.replace(_ck, cold_region=True))
+assert [os_.ac_kw(n_, a_, warm=True, chugoku=True) for n_, a_ in (("事務室", 35.6), ("事務室", 28.0), ("テナント事務室", 35.6))] == [12.5, 7.1, os_.ac_kw("テナント事務室", 35.6, warm=True)]
+_ko = lambda sew_, tr_=True: (lambda r_: (od_.drain(r_, Ns_(outline=box(0, 0, 80000, 60000), texts=[], other_texts=[], site={"sewer": sew_}, single_relay=True, gentle_sewer=True, sewer_pump=True),
+                                          [((20000, 0), 10), ((60000, 0), 10), ((80000, 20000), 10), ((80000, 45000), 10)], sewer_depth=2.6, perim_min=150, trunk=tr_), r_)[1])(Ns_(routes={}, sources={}, warnings=[]))
+_kp = lambda r_, w_: [p_ for p_, v_ in r_.sources.items() if any(w_ in n_ for n_ in v_)]
+_k1, _k2 = _ko([70000, -50000]), _ko([40000, -50000])
+assert math.dist(_kp(_k1, "中継ポンプ槽")[0], (80000, 0)) < 4000 and math.dist(_kp(_k2, "中継ポンプ槽")[0], (80000, 0)) > 30000, (_kp(_k1, "中継ポンプ槽"), _kp(_k2, "中継ポンプ槽"))     # 角が遠ければ動かさない
+assert math.dist(_kp(_k1, "圧送を受ける桝")[0], (70000, -50000)) <= ru16_.RELAY_RECEIVE * 1000 + 2
+for _kr in (_k1, _ko([70000, -50000], False)):
+    _kl = [q_ for q_ in _kr.routes["D"][-1].segments if "圧送" in q_[2]]
+    assert len(_kl) == 1 and math.dist(_kl[0][0], (80000, 0)) < 4000 and math.dist(_kl[0][1], (70000, -50000)) < 4100, _kl                  # 圧送管は外周の管と重ねず、槽から直に
+from setsubi_draw import store_air as sa_un_
+_Pt = __import__("shapely.geometry", fromlist=["Point"]).Point
+_ka, _kr2 = [_Pt(80000, y_) for y_ in range(6000, 40001, 1000)], [_Pt(80000, y_) for y_ in range(1000, 6000, 1000)] + [_Pt(x_, 0) for x_ in range(60000, 80000, 1000)]
+_kf, _kc = (lambda p_: p_.y == 0), (lambda out_: lambda p_, h_: min([math.dist((p_.x, p_.y), q_) for q_ in out_ + h_] or [1e9]))
+assert sa_un_._two_ceiling_fans(_ka, _kr2, _kf, _kc([])) == [(80000, 6000), (80000, 21000)]                      # 正面側の端の通路と、その15m奥
+assert sa_un_._two_ceiling_fans(_ka, _kr2, _kf, _kc([(80000, 21000)]))[1] in [(80000, 20000), (80000, 22000)]     # 排気口の真上は避ける
+assert sa_un_._two_ceiling_fans(_ka[:5], _kr2, _kf, _kc([])) == []                                               # 壁が短ければ、これまでの置き方
+print("OK 雲南加茂の答え合わせ")
