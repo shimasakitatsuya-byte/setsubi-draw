@@ -1212,3 +1212,54 @@ _sk = _rt.Grid(NS_(outline=box(0, 0, 8000, 6000), rooms=[NS_(id=0, use="workroom
 _sr = _sk.outside_cells_near(_sk.cell(-330, 3000))
 assert all(_sk.cost[c_[0] + 1, c_[1]] != _sk.cost[c_] for c_ in _sr) and not _rt.build_tree(_sk, _sr, [NS_(x=4000, y=3000)])[2], _sr
 print("OK 敷戸の作図で見つけた直し")
+# 大町店の答え合わせ: 九州の3区画の店の流水検知装置、孔の指定がない店の冷ケースの系統、雨水の外周の主管
+_z3 = Ns_(rooms=[Ns_(id=i_, area_m2=a_, poly=box(i_ * 10000, 0, i_ * 10000 + 10000, 10000)) for i_, a_ in enumerate((2646, 1674, 1243, 110))])
+_g3 = lambda n_: [[Ns_(room_id=i_)] for i_ in range(n_)]
+assert len(engine._pack_zones(_z3, _g3(3))) == 2 and len(engine._pack_zones(_z3, _g3(3), own=os_.SP_OWN_ZONE)) == 3
+assert len(engine._pack_zones(_z3, _g3(4), own=os_.SP_OWN_ZONE)) == 3                 # 小さい区画は隣とまとめる
+_cb = BuildingConditions(fire_use="4", total_area=5735.79, floors_above=1, owner_standard="trial")
+assert [os_.sp_own_zone(dataclasses.replace(_cb, prefecture=p_)) for p_ in ("佐賀県", "奈良県", "")] == [1000.0, 0.0, 0.0]
+from setsubi_draw import case_drain as cd_
+_main = [(x_, 8000 * k_) for k_ in range(3) for x_ in (0, 7000, 14000)]
+_far = [(14000, 16000 + 9800)]
+assert len(cd_._join_small([_main, _far], cd_.CASE_SPLIT_RUN)) == 1                    # 離れた1か所は近くの系統へ
+assert len(cd_._join_small([_main, [(14000, 16000 + 13000)]], cd_.CASE_SPLIT_RUN)) == 2     # 12m より遠ければ別の系統
+assert len(cd_._join_small([[(8000 * i_, 0) for i_ in range(8)], [(56000 + 9800, 0)]], 30000)) == 2   # つなぐと長すぎるときも別の系統
+def _rr2(site_, **k_):
+    r_ = Ns_(warnings=[], sources={}, routes={})
+    od_.rain(r_, Ns_(outline=box(0, 0, 60000, 40000), rooms=[], texts=[], site=site_), downspouts=[(x_, 40000) for x_ in (5000, 20000, 35000, 50000)], roof_area=1600, **k_)
+    return r_, [s_ for t_ in r_.routes["RD"] for s_ in t_.segments]
+_m, _ms = _rr2({"rain": (-20000, 40000), "sewer": (90000, 0)}, main_note="*")
+assert any(b_ == (-20000, 40000) and l_.startswith(f"RD {od_.rain_size(1600)}A") for _, b_, l_ in _ms) and len(_m.routes["RD"]) == 1, _ms
+_m, _ms = _rr2({"sewer": (90000, 0)}, main_note="*")                                 # 放流先が分からない店は、公共汚水桝へつながず知らせる
+assert not any(b_ == (90000, 0) for _, b_, _ in _ms) and any("位置が分からない" in w_ for w_ in _m.warnings)
+assert len(_rr2({}, ditch=True)[0].routes["RD"]) == 4                                  # rain_route="ditch" は竪樋ごとに直結
+assert not os_.rain_direct(_cb) and os_.rain_direct(dataclasses.replace(_cb, rain_route="ditch"))
+try:
+    dataclasses.replace(_cb, rain_route="side"); raise SystemExit("rain_route の間違いを見逃した")
+except ValueError:
+    pass
+print("OK 大町の答え合わせ")
+
+# 間々田店の答え合わせ: 意匠図の時期で分ける喫煙室と倉庫の給気口、深さを仮定した公共桝のポンプの線、通路の床排水の分け方
+assert [os_.smoking_warm(gb_(w_), d_) for w_, d_ in ((4500, "2019-03-18"), (4500, "2019-10-31"), (4500, "2019-11-19"), (4500, ""), (3000, "2019-10-29"), (3000, "2019-12-25"), (3000, "2020-03-30"))] == [1000, 1000, 800, 800, 1100, 1100, 800]
+assert [os_.store_inlet_n(a_, d_, 4) for a_, d_ in ((422, "2019-03-18"), (627, "2019-05-06"), (422, "2020-01-09"), (422, ""))] == [3, 4, 4, 4]
+assert [_en._depth_assumed(Ns_(sewer_depth=s_, site_assumed=t_, sewer_depth_assumed=g_)) for s_, t_, g_ in
+        ((2.6, "公共汚水桝を仮定した。管底 GL-2.60m も仮定。", None), (2.6, "公共汚水桝の位置は仮定。", None), (0, "管底は仮定", None), (2.6, "管底 GL-2.60m も仮定", False), (2.6, "", True))] == [True, False, False, False, True]
+def _yg(depth_):
+    r_ = Ns_(routes={}, sources={}, warnings=[])
+    od_.drain(r_, Ns_(outline=box(0, 0, 100000, 60000), texts=[], other_texts=[], site={"sewer": [104000, 30000]}, single_relay=True, gentle_sewer=True, sewer_depth_assumed=True), _one, sewer_depth=depth_, perim_min=150, trunk=True)
+    return any("中継ポンプ槽" in n_ for v_ in r_.sources.values() for n_ in v_), r_.warnings
+assert _yg(_d0 + 0.45)[0] and any("は仮定" in w_ and "間々田" in w_ for w_ in _yg(_d0 + 0.45)[1]) and not _yg(_d0 + 0.85)[0]
+_mr = [Room(id=0, poly=box(20000, 0, 24000, 30000), name="通路", use="corridor"), Room(id=1, poly=box(24000, 0, 34000, 30000), name="惣菜作業室", use="workroom")]
+_mp = Ns_(rooms=_mr, outline=box(0, 0, 34000, 30000), fire_lines=[])
+_mt = lambda ys_, lab_=ru16_.FIXTURES["floor_drain"][0]: [Ns_(x=22000, y=y_, room_id=0, label=lab_, load=2) for y_ in ys_]
+_mc = _en._cut_aisle(_mp, (34000, 29000), _mt((2000, 6000, 20000, 25000)), [(34000, 3000)])
+assert [t_.y for t_ in _mc[0]] == [20000, 25000] and _mc[1][0] == (34000, 3000) and [t_.y for t_ in _mc[1][1]] == [2000, 6000], _mc
+assert _en._cut_aisle(_mp, (34000, 29000), _mt((20000, 25000)), [(34000, 3000)]) is None                       # 短くならなければ分けない
+assert _en._cut_aisle(_mp, (34000, 29000), _mt((2000, 25000), "大便器"), [(34000, 3000)]) is None               # 床排水だけの群に限る
+assert _en._cut_aisle(_mp, (34000, 29000), _mt((2000, 25000)), []) is None
+assert _en._cut_aisle(_mp, (34000, 29000), _mt((2000, 25000)), [(34000, 3000)], lambda free_: [(34000, 3000)]) is None       # 冷ケースの横主管が使う孔は取らない
+assert _en._cut_aisle(_mp, (34000, 29000), _mt((2000, 25000)), [], used=[(34000, 3000)])[1][0] == (34000, 3000)            # 空いた孔がなければ、近い室の排水が使う孔へまとめる
+assert _en._cut_aisle(_mp, (34000, 29000), _mt((14000, 25000)), [], used=[(34000, 9000)]) is None                          # 短くなる分が小さければ、まとめない
+print("OK 間々田の答え合わせ")

@@ -171,10 +171,33 @@ def work_m3h(name: str, area_m2: float, h: float, warm: bool):
     return q, f"{VENT_ACH_WORK}回/h × {area_m2:.1f}m2 × {h}m = {q} m3/h（おいらせ 機械-12・花巻 機械-13）"
 
 
-def smoking_warm(rooms) -> int:
-    """温暖地の大きい店の喫煙室の排気 [m3/h]。"""
+#   意匠図のいちばん新しい日付で分けると、割れていた店がほぼ説明できる（間々田の答え合わせ）
+#     2019年10月まで: 間々田・大町・箕面森町・橿原豊田 1,000、日南平野 1,100、山鹿・嬉野 1,200（7店とも 1,000 以上）
+#     2019年11月から12月: 都農・関片倉・桜井粟殿 800、御所 1,200。2020年から: 天理嘉幡・桂川土居・須恵旅石・日向日知屋・富田林 800（5店とも）
+WARM_EARLY_UNTIL = "2019-11-01"
+SMOKING_WARM_EARLY = 1000
+
+
+def is_warm_early(date) -> bool:
+    """温暖地の大きい店で、意匠図のいちばん新しい日付 date が2019年10月までか。日付がなければ False（店の数の多い新しい方の値を使う）。"""
+    return "" < str(date or "") < WARM_EARLY_UNTIL
+
+
+def smoking_warm(rooms, date="") -> int:
+    """温暖地の大きい店の喫煙室の排気 [m3/h]。date は建物条件 design_date。"""
     a = [r.area_m2 for r in rooms or [] if re.search("生(ごみ|ゴミ)", r.name or "")]
-    return SMOKING_WARM_COMPACT if a and max(a) < COMPACT_GARBAGE_M2 else SMOKING_WARM
+    if a and max(a) < COMPACT_GARBAGE_M2 and not str(date or "") >= "2020":
+        return SMOKING_WARM_COMPACT
+    return SMOKING_WARM_EARLY if is_warm_early(date) else SMOKING_WARM
+
+
+# 倉庫の外壁の給気口の数（温暖地の大きい店）: 意匠図が2019年10月までで倉庫が500m2未満の3店（間々田422m2・嬉野463m2・箕面森町496m2）は3か所。
+#   ほかは4か所が多い（日南平野662m2・橿原豊田674m2、2019年11月からの各店）。山鹿628m2 と御所（2019年12月）は3か所、大町627m2 は6か所で、この分け方では当たらない
+STORE_INLET_FEW = (500.0, 3)
+
+
+def store_inlet_n(store_m2: float, date, usual: int) -> int:
+    return STORE_INLET_FEW[1] if is_warm_early(date) and store_m2 < STORE_INLET_FEW[0] else usual
 
 
 BARRIER_FREE_MIN_WARM = 160      # 便房の下限 [m3/h]（天理嘉幡・関片倉とも 6.24m2 で 160。回数だけだと 130 になる）
@@ -369,6 +392,18 @@ def is_kinki(cond) -> bool:
     return is_warm_large(cond) and str(getattr(cond, "prefecture", "") or "").startswith(KINKI)
 
 
+# 流水検知装置: 防火区画が3つある店のうち、九州の4店（日南平野・山鹿・大町・須恵旅石）は区画ごとに1個で3個。
+#   ほかの地方は、隣り合う区画を3,000m2前後までまとめて2個（富田林・橿原豊田・十和田東・花巻・苫小牧錦岡。おいらせだけ3個）。
+#   九州でも区画が2つの店は2個（桂川土居・日向日知屋・都農）。嬉野は2区画で3個（この決まりでは当たらない）。3,000m2 は消防本部の審査基準の目安で、地方で違うとみられる（推定）
+KYUSHU = ("福岡", "佐賀", "長崎", "熊本", "大分", "宮崎", "鹿児島")
+SP_OWN_ZONE = 1000.0             # この面積以上の防火区画は、ほかとまとめない [m2]（九州の答えで最も小さい区画は須恵旅石の 1,252m2）
+
+
+def sp_own_zone(cond) -> float:
+    """区画ごとに流水検知装置を置く店の、まとめない区画の面積 [m2]。対象外の店は 0。"""
+    return SP_OWN_ZONE if is_warm_large(cond) and str(getattr(cond, "prefecture", "") or "").startswith(KYUSHU) else 0.0
+
+
 def standard_ac(units, area_of, small: int = 0, warm: bool = False, cold: bool = False, kinki: bool = False):
     """意匠図の型番から読んだ能力（ac_units の design_model）を、過去の機器表の値に直す。戻り値 (直した一覧, [(室名, 型番のkW, 直したkW)])。
     苫小牧錦岡 A-10 は精肉・鮮魚・青果・事務・休憩とも 14kW の型番だったが、設備図の機器表は 7.1〜12.5kW で、過去の店の「能力÷面積」と合った。
@@ -498,6 +533,17 @@ PIT_GAP_M = 13.0
 
 # ---- 雨水: 竪樋ごとに最寄りの側溝・集水桝へ短く接続（郡山八山田 機械-03「側溝へ接続」21か所）
 RAIN_STUB_M = 1.5
+# 屋根の雨水: 雨水桝を外周の主管（150〜350A、1/200以上）でつないで、側溝・調整池・地下貯留へ流す店が多い
+#   （大町・山鹿・日南平野・三田・嬉野・箕面森町・橿原豊田・桂川土居・桜井粟殿・下関長府・須恵旅石・御所・日向日知屋・天理嘉幡・十和田東・上熊本・宮田の配置図に、200A以上の雨水管がある）。
+#   竪樋ごとに側溝へ直結するのは、側溝が建物のすぐそばにある店（郡山八山田・富田林・間々田・滝沢の西側）
+RAIN_MAIN_NOTE = ("過去の店の配置図は、雨水桝を外周の主管でつなぐ形が多数です（大町・山鹿・日南平野・桂川土居ほか）。側溝が建物のすぐそばにあって竪樋ごとにつなげる店は、"
+                  '建物条件 rain_route を "ditch" にすると直結で描きます（郡山八山田・富田林・間々田）。')
+
+
+def rain_direct(cond) -> bool:
+    """雨水を外周の主管でまとめず、竪樋ごとに近くの側溝へつなぐ店か（建物条件 rain_route）。"""
+    return getattr(cond, "rain_route", "") == "ditch"
+
 
 # ---- カゴ付SUS排水桝 DT-1: 鮮魚・寿司・生ごみ庫（伊勢崎、郡山八山田 DT-1×3、宮田 3か所）
 DT_ROOMS = ("鮮魚作業室", "寿司作業室", "生ごみ", "生ゴミ")
@@ -538,6 +584,7 @@ COLD_HEATER_ROOMS = ("トイレ", "便所", "便房", "ポンプ室")
 
 # ---- 浄化槽の処理対象人員: 物販の 0.075人/m2 に作業室（厨房）の分が加わる。宮田 450人、おいらせ 490人（5,267m2、機械-15・設置届出書）
 SEPTIC_N_HIGH = 0.1041   # 桂川土居 機械-15 565人（5,431m2）。おいらせ・宮田は 0.093。苫小牧錦岡は 435人（5,745m2 = 0.076人/m2。物販の 0.075 どおり）だったので、この値は上限として注記だけに使う
+SEPTIC_PUMP_OUT = "65〜75A（おいらせ65A、大町は435人槽で75A）"
 SEPTIC_PUMP_A = 50        # 放流ポンプの吐出管（おいらせ 機械-15・18: 50A 0.12m3/分 0.4kW×2）
 
 # ---- 過去の店の数量 [m2 に1つ]（延べ面積 ÷ 数）。作図のたびに比べ、範囲を外れたら「要確認」にする（selfcheck）。最後の列は苫小牧錦岡 5,745m2

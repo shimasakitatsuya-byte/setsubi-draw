@@ -258,6 +258,7 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
                                 "荷受場より下流の桝へ出しました（嬉野の設備図と同じ収まり。1店だけの根拠）。床下の管が長くなるので、掃除口の位置を確かめてください（要確認）。")
     plan.sewer_avoid = getattr(cond, "sewer_avoid", None) or []
     plan.sewer_pump = bool(getattr(cond, "sewer_pump", False))
+    plan.sewer_depth_assumed = _depth_assumed(cond)
     plan.indoor_pits = outdoor.indoor_pits(plan, getattr(cond, "sewer_pits", None)) if getattr(cond, "beam_sleeves", None) else []
     floor_area = sum(r.area_m2 for r in plan.rooms)
     if not cond.total_area:
@@ -658,7 +659,8 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
     tank_room = next((r for r in plan.rooms if "受水槽" in (r.name or "")), None)
     fire_tank = any("消火水槽" in t.text for t in plan.texts + getattr(plan, "other_texts", []))
     pump_room = next((r for r in plan.rooms if "消火ポンプ" in (r.name or "")
-                      or ("ポンプ室" in (r.name or "") and fire_tank)), None)
+                      # TRIAL の「ポンプ室」は消火ポンプの室（加圧給水ポンプは受水槽のそば）。平面図に「消火水槽」の文字がない店も起点にする（大町・都農）
+                      or ("ポンプ室" in (r.name or "") and (fire_tank or owner_std.is_trial(cond)))), None)
     for sysk in PIPE_SYSTEMS:
         ts = terms.get(sysk) or []
         if not ts:
@@ -678,7 +680,7 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
                     cl = _by_room(plan, ts, rules.PERIM_CLUSTER * 1000)
                 else:
                     cl = _cluster(ts, rules.PERIM_CLUSTER * 1000)
-                groups = _drain_outlets(plan, cl, getattr(cond, "beam_sleeves", None))
+                groups = _drain_outlets(plan, cl, getattr(cond, "beam_sleeves", None), keep=_case_keep(plan, floor, cond))
                 if plan.indoor_pits:
                     R.warnings.append(f"図面の汚水桝のうち {len(plan.indoor_pits)} か所は建物の床下（床の上に蓋）にあるため、近い器具の排水は外壁へ出さず、床下でじかにつなぎました。"
                                       "蓋の位置が棚・機器の下にならないか、床下の管が柱の基礎や内側の基礎梁に当たらないかを、構造図で確かめてください（要確認）。")
@@ -721,7 +723,7 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
                                        f"浄化槽の処理対象人員は、物販の {kn:g}人/m2 で見込みました。作業室の分を足した店もあるので、最大 約{hi} 人まで見てください"
                                        "（答えの図は 苫小牧錦岡 435人＝0.076人/m2、おいらせ 490人・宮田 450人＝0.093人/m2、桂川土居 565人＝0.104人/m2。都農だけ 260人＝0.045人/m2 と少なく、算定の方法が違う）。"
                                        + ("501人をまたぐので、水質汚濁防止法の届出が要るかは人員の決め方で変わります（要確認）。" if hi >= 501 > kn * A_s else ""))
-                                      + f"処理水は放流ポンプ（吐出 {owner_std.SEPTIC_PUMP_A}A・2台交互、屋外の圧送管は65A）で放流先へ圧送します。"
+                                      + f"処理水は放流ポンプ（吐出 {owner_std.SEPTIC_PUMP_A}A・2台交互、屋外の圧送管は{owner_std.SEPTIC_PUMP_OUT}）で放流先へ圧送します。"
                                       "人員の算定根拠は浄化槽の届出書で確認してください。")
                 if cond.septic and getattr(cond, "renovation", False):
                     n = math.ceil(kn * (cond.total_area or plan.outline.area / 1e6) / 10) * 10
@@ -827,7 +829,8 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
                 if not any(g.get("sys") == "RD" for g in getattr(cond, "given_pipes", None) or []):
                     outdoor.rain(R, plan, downspouts=_downspouts(cond, plan), septic=getattr(cond, "septic", False),
                                  how="建物条件で指定した竪樋・樋桝の位置" if getattr(cond, "downspouts", None) else getattr(plan, "downspout_how", None),
-                                 ditch=owner_std.is_trial(cond) or cond.fire_use == "4", cold=getattr(cond, "cold_region", False))
+                                 ditch=owner_std.rain_direct(cond) if owner_std.is_trial(cond) else cond.fire_use == "4",
+                                 main_note=owner_std.RAIN_MAIN_NOTE if owner_std.is_trial(cond) else "", cold=getattr(cond, "cold_region", False))
                 _ground_notes(R, cond, plan, fire_tank, tpp)
                 continue
             groups = [(_outfall_clear(plan, g), g, True) for g in _cluster(ts, rules.OUTFALL_CLUSTER * 1000)]
@@ -954,8 +957,12 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
             sp_a = sum(plan.rooms[i].area_m2 for i in {t.room_id for t in ts} if i >= 0)
             lim, parts = rules.SP_ZONE_MAX, [ts]
             if sysk == "SP" and sp_a > lim:
-                parts = _pack_zones(plan, _by_compartment(plan, ts), lim)
-                if getattr(cond, "drawing_mode", "") == modes.PRACTICE and owner_std.is_trial(cond):
+                own = owner_std.sp_own_zone(cond)
+                parts = _pack_zones(plan, _by_compartment(plan, ts), lim, own)
+                if own and len(parts) > len(_pack_zones(plan, _by_compartment(plan, ts), lim)):
+                    R.warnings.append(f"流水検知装置は、{own:,.0f}m2 以上の防火区画ごとに1個としました（九州の3区画の店は、日南平野・山鹿・大町・須恵旅石の4店とも3個）。"
+                                      "隣の区画とまとめて減らせるかは、所轄消防と決めてください。")
+                if not own and getattr(cond, "drawing_mode", "") == modes.PRACTICE and owner_std.is_trial(cond):
                     lims, want = modes.sp_zone_limits(sp_a, lim)
                     tries = ((l_, _pack_zones(plan, _by_compartment(plan, ts), l_)) for l_ in lims)
                     lim, parts = next(((l_, g_) for l_, g_ in tries if len(g_) <= want), (lim, parts))
@@ -1665,6 +1672,14 @@ def _case_under_beam(R, cond):
     return [(a, d) for a, d, _ in cu]
 
 
+def _depth_assumed(cond):
+    """公共桝の深さ（sewer_depth）が図の値ではなく仮定か。建物条件 sewer_depth_assumed がなければ、仮定の説明 site_assumed の文から読む。"""
+    given = getattr(cond, "sewer_depth_assumed", None)
+    if given is not None:
+        return bool(given)
+    return bool(cond.sewer_depth) and any(re.search("(管底|深さ).*仮定", s) for s in re.split("[。\n]", str((getattr(cond, "site_assumed", "") or ""))))
+
+
 def _given_holes(cond):
     """屋外の桝を置く目安にする基礎梁の孔: 構造図で決まっている孔だけ。設備側で提案した孔は、出口に使わなければあけない。"""
     return [] if getattr(cond, "beam_sleeves_proposed", False) else [tuple(s[:2]) for s in getattr(cond, "beam_sleeves", None) or []]
@@ -1821,7 +1836,19 @@ def _site_extra(cond):
     return out
 
 
-def _drain_outlets(plan, groups, sleeves=None):
+def _case_keep(plan, floor, cond):
+    """空いている孔 free から、冷ケースの横主管が使う孔を返す関数。"""
+    def keep(free):
+        spec = getattr(floor, "case_drain", None)
+        if not spec or spec.get("exits") or not owner_std.is_trial(cond):
+            return []
+        from . import case_drain
+        cold = [f[:2] for f in getattr(floor, "fixture_points", None) or [] if f[2] == "cold_drain"]
+        return case_drain.wanted_holes(plan, [p for p in case_drain.read(spec, plan) if all(math.dist(p, c) > 500 for c in cold)], free)
+    return keep
+
+
+def _drain_outlets(plan, groups, sleeves=None, keep=None):
     """器具群ごとの出口 [(点, 器具, True)]。基礎梁の孔は1つに1本とし、先に使った孔は次の群の候補から外す（おいらせ 機械-04: 孔ごとに桝）。
     残りの孔が遠い（最寄りより 8m 以上）群は、最寄りの孔を使う群とまとめる。"""
     if not sleeves:
@@ -1839,7 +1866,37 @@ def _drain_outlets(plan, groups, sleeves=None):
             p = p0
         out.setdefault(p, []).extend(g)
         free = [s for s in free if s in inner or math.dist(at(s), p) > 1]
+    for p, g in list(out.items()):
+        cut = _cut_aisle(plan, p, g, free, keep, used=[s for s in sleeves if s not in free and math.dist(at(s), p) > 1])
+        if cut:
+            out[p], (q, rest) = cut
+            out.setdefault(q, []).extend(rest)
+            free = [s for s in free if s in inner or math.dist(at(s), q) > 1]
     return [(p, g, p not in inner) for p, g in out.items()]
+
+
+def _cut_aisle(plan, p, g, free, keep=None, used=()):
+    """通路の床排水だけの群が遠い孔 p まで回るとき、並びの途中で分け、片方を空いている孔 free へ出す。いちばん遠い器具までの道のりが
+    AISLE_CUT 以上短くなるときだけ分ける。戻り値 (p に残す器具, (孔, 移す器具)) か None。
+    冷ケースの横主管が使う孔（keep）は取らない。ほかの室の排水が使う孔 used へまとめるのは、空いた孔よりさらに 8m 以上短くなるとき（_drain_outlets と同じ線）。
+    間々田: 作業室前の通路の4つの床排水が倉庫の先の孔へ40m以上回り、近い孔が空いていた。"""
+    if len(g) < 2 or any(getattr(t, "label", "") != rules.FIXTURES["floor_drain"][0] or not 0 <= t.room_id < len(plan.rooms)
+                         or plan.rooms[t.room_id].use != "corridor" for t in g):
+        return None
+    kept = keep(free) if keep else []
+    free = [s for s in free if all(math.dist(s[:2], w) > 700 for w in kept)]
+    reach = lambda q, ts: max(abs(t.x - q[0]) + abs(t.y - q[1]) for t in ts)
+    k = max("xy", key=lambda a: max(getattr(t, a) for t in g) - min(getattr(t, a) for t in g))
+    v, best = sorted(g, key=lambda t: getattr(t, k)), None
+    for i in range(1, len(v)):
+        for stay, move in ((v[:i], v[i:]), (v[i:], v[:i])):
+            for holes, more in ((free, 0), (used, 8000)):
+                if holes:
+                    q = _outfall_clear(plan, move, sleeves=holes)
+                    far = max(reach(p, stay), reach(q, move) + more)
+                    if best is None or far < best[0]:
+                        best = (far, stay, (q, move))
+    return best[1:] if best and best[0] <= reach(p, g) - rules.AISLE_CUT * 1000 else None
 
 
 def _outfall_clear(plan, ts, sleeves=None):
@@ -2442,15 +2499,17 @@ def _area_compartment_note(R, cond, plan):
                           " の区画が 1,500m2 を超えています。区画を追加するか、スプリンクラー等の自動消火設備（面積の1/2を除ける）が要ります。")
 
 
-def _pack_zones(plan, groups, limit=rules.SP_ZONE_MAX):
+def _pack_zones(plan, groups, limit=rules.SP_ZONE_MAX, own=0.0):
     """防火区画ごとの組を、1個の流水検知装置の警戒区域（3,000m2）に収まる範囲でまとめ、装置の数を最も少なくする。
     花巻 機械-08 は 3区画を2系統（店舗(1)・風除室と、店舗(2)・倉庫・通路）、おいらせは 3系統。
-    大きい区画から順に、隣り合っていて面積が入る組へ足す（離れた区画をまとめると、別の区画を管が横切る。上熊本は 4系統のまま）。"""
+    大きい区画から順に、隣り合っていて面積が入る組へ足す（離れた区画をまとめると、別の区画を管が横切る。上熊本は 4系統のまま）。
+    own [m2] 以上の区画はほかとまとめず、区画ごとに1個とする（九州の店。owner_std.sp_own_zone）。"""
     area = lambda g: sum(plan.rooms[i].area_m2 for i in {t.room_id for t in g} if i >= 0)
     poly = lambda g: unary_union([plan.rooms[i].poly for i in {t.room_id for t in g} if i >= 0])
     bins = []
     for g in sorted(groups, key=lambda q: -area(q)):
-        fit = [b for b in bins if area(b) + area(g) <= limit and poly(b).distance(poly(g)) < 600]
+        alone = own and area(g) >= own
+        fit = [] if alone else [b for b in bins if area(b) + area(g) <= limit and poly(b).distance(poly(g)) < 600]
         if fit:
             max(fit, key=area).extend(g)
         else:

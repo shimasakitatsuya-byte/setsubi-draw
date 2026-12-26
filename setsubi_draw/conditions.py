@@ -188,6 +188,9 @@ class BuildingConditions:
     # 外壁から屋外の汚水管・雨水桝までの離れ [m]。0=標準（rules.PERIM_OFFSET・RAIN_OFFSET）。敷地境界が近い店で狭める（今宿 1通側は約1.0〜1.9m）
     sewer_offset: float = 0.0
     rain_offset: float = 0.0
+    # TRIALの店の雨水: "main"=外周の主管で桝をつないで放流先へ、"ditch"=竪樋ごとに桝を経て近くの側溝へ直結、""=標準（main。owner_std.rain_direct）
+    #   放流先は site_points["rain"]（複数なら [[x, y], [x, y]]）。
+    rain_route: str = ""
     # 設計GLより低い荷受場・トラックヤード [{"name": "荷受場", "box": [x0, y0, x1, y1], "gl": -0.85}]（平面図座標 mm、gl は床の高さ m）。
     #   屋外の汚水管がその床下を通るとき、管底の深さが足りるかを点検する（下関長府 A-09 GL-850）。
     #   box は床が実際に低い所だけにする。建物の外壁沿いの通路・荷受ステージ（FL-50 など）を含めると、そこを通る管を誤って浅いと数える（桂川土居）
@@ -229,7 +232,7 @@ class BuildingConditions:
     kubun: list = field(default_factory=list)
     ac_units_note: str = ""            # ac_units の位置と能力が図面の記載でないときの根拠
     renovation: bool = False           # 既存建物の改修（伊勢崎 2026-12-17: 屋外排水を新設しにくいので GT は作業室ごとの室内型。機器表 GT-1〜3 室内）
-    design_date: str = ""              # 意匠図のいちばん新しい日付 "YYYY-MM-DD"。TRIAL の寒冷地の大きい店は、時期で売場の換気が違う（owner_std.is_cold_early・is_cold_six_fans）
+    design_date: str = ""              # 意匠図のいちばん新しい日付 "YYYY-MM-DD"。TRIAL の大きい店は、時期で換気が違う（寒冷地は売場の排気扇、温暖地は喫煙室と倉庫の給気口。owner_std.is_cold_early・is_cold_six_fans・is_warm_early）
     cold_region: bool = False          # 寒冷地（給水の地下型水抜栓・凍結深度・SP不凍液の注記）
     water_depth: float = 0.0           # 図面に描かれた給水の埋設の深さ [m]（GLから管まで）。寒冷地の TRIAL は標準の 1.2m と深い方（花巻 A-09 は FL-750、機械-03 は1.2m）
     water_depth_note: str = ""         # その根拠
@@ -254,6 +257,8 @@ class BuildingConditions:
     sewer_candidates: list = field(default_factory=list)
     # 放流先までの屋外の汚水管を通さない範囲 [[x0, y0, x1, y1], ...]（平面図座標 mm）: 冷凍機置場の基礎、キュービクル、車路の勾配部分など、掘り返せない所
     sewer_avoid: list = field(default_factory=list)
+    # sewer_depth が図の値ではなく仮定なら True。落としどころ版で、中継ポンプ槽にする余裕の線が変わる（rules.RELAY_MARGIN_ASSUMED）。None = site_assumed の文から判断
+    sewer_depth_assumed: bool | None = None
     sewer_pump: bool = False           # True = 公共桝に自然流下で届く計算でも、汚水を中継ポンプ槽に集めて圧送する（槽の位置はソフトが決める）
     # 量水器から建物までの給水引込み管 [A]（配置図・給水計画に口径があればその値。0=標準の50A）。量水器の口径とは別の値
     water_entry: int = 0
@@ -299,6 +304,8 @@ class BuildingConditions:
         for x in self.sewer_avoid:
             if len(x) != 4 or not (x[0] < x[2] and x[1] < x[3]):
                 raise ValueError("sewer_avoid は [[x0, y0, x1, y1], ...] の形で、左下・右上の順に入れてください")
+        if self.rain_route not in ("", "main", "ditch"):
+            raise ValueError('rain_route は "main"（外周の主管でまとめる）か "ditch"（竪樋ごとに側溝へ直結）です')
         if ("trackyard_pit" in self.site_points) != ("trackyard_ditch" in self.site_points):
             raise ValueError("site_points の trackyard_pit（排水ピット）と trackyard_ditch（側溝）は、両方を入れてください")
         if "trackyard_pump" in self.site_points and "trackyard_ditch" in self.site_points:
