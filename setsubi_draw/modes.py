@@ -71,10 +71,10 @@ def warm_shop_air(area_m2):
     return shop_fan_m3h(area_m2)
 
 
-def shop_fan_m3h(area_m2):
-    """1人毎時20m3 の量を6台で割った、売場の有圧換気扇1台の風量 [m3/h]。"""
+def shop_fan_m3h(area_m2, wc_m3h=0.0, n=WARM_FANS):
+    """1人毎時20m3 の量（と、足す店では客用トイレ・便房の排気 wc_m3h）を n 台で割った、売場の有圧換気扇1台の風量 [m3/h]。"""
     import math
-    return math.ceil(SHOP_OA_PER_PERSON * area_m2 / SHOP_PEOPLE_M2 / WARM_FANS / 10) * 10
+    return math.ceil((SHOP_OA_PER_PERSON * area_m2 / SHOP_PEOPLE_M2 + wc_m3h) / n / 10) * 10
 
 
 def sp_zone_limits(area_m2, law_limit):

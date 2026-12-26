@@ -309,7 +309,7 @@ assert chk8_(r8_) == ["○"] and chk8_(engine.run_building(BuildingConditions(**
 nm8_ = [n for v in r8_.sources.values() for n in v]
 col8_ = [t for rt in r8_.routes["D"] for t in rt.terminals if "冷蔵庫" in (t.label or "")]
 assert len(col8_) == 2 and any({"GT出口", "冷蔵庫の排水立上り"} <= {t.label for t in rt.terminals} for rt in r8_.routes["D"]), [(rt.source, [t.label for t in rt.terminals]) for rt in r8_.routes["D"]]
-assert any("GT" in n and "80L" in n for n in nm8_) and any("公設汚水桝" in n and "仮" in n for n in nm8_) and "量水器（位置は仮）" in nm8_ and r8_.ac_package_main
+assert any("GT" in n and "80型・実容量75L" in n for n in nm8_) and any("公設汚水桝" in n and "仮" in n for n in nm8_) and "量水器（位置は仮）" in nm8_ and r8_.ac_package_main
 # GT の置き方: TRIAL は指定がなければ室内（2026-12-23 決定）、TRIAL 以外は屋外1台、図面の指定（gt_outdoor・gt_indoor）が標準より優先
 def _gt_o(**kw):
     return engine._gt_outdoor(BuildingConditions(**kw), NS(texts=[], other_texts=[], rooms=[]), {0}, NS(warnings=[]))
@@ -1410,3 +1410,23 @@ _cr = lambda site_: cd_sk_.route(Ns_(routes={}, sources={}, warnings=[]), _cp(si
 assert _cr({"sewer": (20000, 65000)})[1] == 60000 and _cr({"sewer": (20000, 65000), "sewer_relay": (72000, 40000)})[0] == 70000      # 槽のある側の外壁へ出す
 assert [os_sk_.ac_kw("寿司作業室", a_, warm=True) for a_ in (20.5, 17.0, 16.2)] == [5.6, 4.0, 3.6]
 print("OK 新唐津の答え合わせ")
+
+# 玉津店（豊後高田）の答え合わせ: 仕上表の外に残った文字、売場の排気扇に入れる客用トイレの分、阻集器の型番と実容量、中継ポンプ槽の位置
+from setsubi_draw import finish_table as ft_tm_, modes as md_tm_, store_air as sa_tm_
+_tt = ft_tm_.parse_texts(T + [(90000, -40000, "消し忘れ")])                # 遠くの1文字で図の幅が大きく見えても、縮尺のかかった図と取り違えない
+assert [(r_.name, r_.ceiling_h) for r_ in _tt.rows] == [(r_.name, r_.ceiling_h) for r_ in ft.rows] and _tt.lookup("冷蔵庫1", 1).ceiling_h == 3.0
+assert ft_tm_._drop_stray(T) == T                                        # 表の中の文字は除かない
+assert md_tm_.shop_fan_m3h(4261.2, 960) == 3010 and md_tm_.shop_fan_m3h(3905.9, 950, 5) == 3320 and md_tm_.shop_fan_m3h(4261.2) == 2850      # 玉津 3,010×6、新唐津 3,320×5
+_tc = BuildingConditions(fire_use="4", total_area=5627, floors_above=1, owner_standard="trial", design_date="2018-10-09", prefecture="大分県")
+assert [os_.shop_fans_take_wc(dataclasses.replace(_tc, design_date=d_)) for d_ in ("2018-10-09", "2019-01-10", "2019-01-16", "2019-01-29", "")] == [True, True, False, False, False]
+assert not os_.shop_fans_take_wc(dataclasses.replace(_tc, cold_region=True))
+assert sa_tm_._shop_wc([Ns_(exhaust_m3h=q_, room=Ns_(use=u_, name=n_)) for q_, u_, n_ in ((410, "toilet", "客用トイレ(男)"), (160, "toilet", "福祉型便房"), (300, "toilet", "従業員トイレ(女)"), (999, "shop", "客用"))]) == 570
+assert [os_.gt_label(n_) for n_ in ("精肉作業室", "惣菜作業室")] == ["65型・実容量50L", "100型・実容量100L"]
+assert os_.gt_label("精肉作業室", 0, {"精肉": 80}) == "80L"                    # 図面に室ごとの容量があれば、その値だけ
+def _yt(deep_, avoid_=((60000, -30000, 70000, -20000),)):
+    r_ = Ns_(routes={}, sources={}, warnings=[])
+    od_.drain(r_, Ns_(outline=box(0, 0, 100000, 60000), texts=[], other_texts=[], site={"sewer": [20000, -40000]}, single_relay=True, gentle_sewer=False, sewer_pump=True, sewer_avoid=[list(b_) for b_ in avoid_]),
+              [((0, 55000), 20), ((30000, 0), 20), ((100000, 30000), 20)], sewer_depth=1.0, perim_min=150, deep=deep_)
+    return [k_ for k_, v_ in r_.sources.items() if any("中継ポンプ槽" in n_ for n_ in v_)]
+assert _yt([]) == _yt([((100000, 30000), 2.4)]) and len(_yt([])) == 1, (_yt([]), _yt([((100000, 30000), 2.4)]))      # 低い地盤へ深く出る出口があっても、ポンプ槽は公共桝に近い角のまま
+print("OK 玉津の答え合わせ")

@@ -646,14 +646,17 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
                 room = plan.rooms[rid]
             dist = min(math.hypot(gx - t.x, gy - t.y) for t in rt) if _gp or cold_ else math.hypot(gx - last.x, gy - last.y)
             gname = "＋".join(dict.fromkeys(plan.rooms[x].name for x in grp))
-            lit = (owner_std.gt_liter(gname, cond.gt_liter, cond.gt_liters) if owner_std.is_trial(cond) else
-                   next((v for k, v in cond.gt_liters.items() if k in gname), None) or (f"{cond.gt_liter:g}" if cond.gt_liter else None))
-            name = f"GT グリース阻集器{f' {lit}L' if lit else ''}（{gname}）"
+            if owner_std.is_trial(cond):
+                lit = owner_std.gt_label(gname, cond.gt_liter, cond.gt_liters)
+            else:
+                v_ = next((v for k, v in cond.gt_liters.items() if k in gname), None) or cond.gt_liter
+                lit = f"{v_:g}L" if v_ else ""
+            name = f"GT グリース阻集器{f' {lit}' if lit else ''}（{gname}）"
             _route_pipe("D", (gx, gy), rt, False, name)
             out.append(Terminal("D", gx, gy, rid, sum(t.load for t in rt), "GT出口", max([t.min_size for t in rt] + (
                 # 阻集器へ入る横主管より出口の管を細くしない（排水は流れの方向に縮めない。今宿: 100A→75A になっていた）
                 [owner_std.DRAIN_MAIN_MIN] if len(rt) >= 2 and owner_std.is_trial(cond) and cond.floors_above == 1 else []))))
-            notes.append(f"{gname}（{f'{lit}L・' if lit else ''}最終器具から{dist / 1000:.1f}m）")
+            notes.append(f"{gname}（{f'{lit}・' if lit else ''}最終器具から{dist / 1000:.1f}m）")
             if dist > rules.GT_MAX_DIST * 1000:
                 R.warnings.append(f"[{room.name}] グリース阻集器が最終の排水器具から{dist / 1000:.1f}mで、"
                                   f"{rules.GT_MAX_DIST:.0f}mを超えています。位置を確認してください。")

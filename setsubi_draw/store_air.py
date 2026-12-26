@@ -527,6 +527,11 @@ def store_inlet_list(plan, designs, cond):
     return [[x, y, unit] for x, y in spots]
 
 
+def _shop_wc(designs):
+    """売場の側から排気する客用トイレ・便房の排気の合計 [m3/h]。"""
+    return sum(d.exhaust_m3h for d in designs if d.room.use == "toilet" and re.search("客用|便房|福祉", d.room.name or ""))
+
+
 def trim_shop_exhaust(plan, designs, warnings, small=False, cold=False, store_in=0.0, early=False, dated=False, cond=None):
     """落としどころ版: 意匠図の売場の有圧換気扇の印が3か所以上あっても、寒冷地と小型店の設備図では2台になる（おいらせ・苫小牧錦岡とも 6か所→2台）。
     温暖地の大きい店は減らない（名古屋秋葉 6台。印が5台の富田林・日向日知屋は6台。足すのは warm_layout）。store_in は倉庫の給気口の合計 [m3/h]。
@@ -560,7 +565,10 @@ def trim_shop_exhaust(plan, designs, warnings, small=False, cold=False, store_in
     q = min(modes.SHOP_FAN_MAX, max(old[0]["m3h"], math.ceil((n * unit - rest) / len(keep) / 10) * 10))
     more = sum(1 for v in old if v.get("added"))          # 印に足りない分として足した換気扇（warm_layout）
     q_w = None if (cold and not early) or small else modes.warm_shop_air(sum(d.room.area_m2 for d in shops))
-    if q_w:
+    wc = _shop_wc(designs) if q_w and owner_std.shop_fans_take_wc(cond) else 0
+    if wc:
+        q = modes.shop_fan_m3h(sum(d.room.area_m2 for d in shops), wc, len(keep))
+    elif q_w:
         q = math.ceil(q_w * modes.WARM_FANS / len(keep) / 10) * 10
     for d in shops:
         vu = getattr(d, "vent_units", None) or []
@@ -580,7 +588,8 @@ def trim_shop_exhaust(plan, designs, warnings, small=False, cold=False, store_in
                 d.exhaust_basis = f"落としどころ版: 意匠図に印がないため、過去の温暖地の大きい店（富田林・名古屋秋葉）と同じ {len(d.vent_units)} 台と仮定"
     if not merge:
         warnings.append(f"落としどころ版: 売場の有圧換気扇は、{'意匠図に印がないため、過去の店の台数から仮定した' if guess else f'意匠図の印に {more} 台足した' if more else '意匠図の印のとおり'} {len(keep)} 台（各 {q:.0f} m3/h）としました。"
-                        + ("風量は、売場の1人毎時20m3 の量を台数で割った値です（6台のとき、富田林・天理嘉幡の機器表と合う）。" if q_w else "風量は給気口の合計と釣り合う量です。")
+                        + (f"風量は、売場の1人毎時20m3 の量に客用トイレ・便房の排気 {wc:.0f} m3/h を足し、台数で割った値です（意匠図が2019年1月15日までの玉津 3,010×6・新唐津 3,320×5 の機器表と合う。その翌日からの伊勢・雲南加茂ほかの店は足さない）。" if wc else
+                           "風量は、売場の1人毎時20m3 の量を台数で割った値です（6台のとき、富田林・天理嘉幡の機器表と合う）。" if q_w else "風量は給気口の合計と釣り合う量です。")
                         + ("寒冷地でも、意匠図が2019年9月までの滝沢は台数が減りませんでした（1店だけの根拠）。2019年11月からの意匠図の4店（十和田東・苫小牧錦岡・花巻・おいらせ）は2台です。換気の機器表で確かめてください。" if early else
                            "温暖地の大きい店は台数が減りません（名古屋秋葉6台、富田林・日向日知屋は意匠図5台に対し設備図6台）。換気の機器表で確かめてください。"))
         return
@@ -804,8 +813,10 @@ def place(R, plan, designs, supply_fans=None, small=False, practice=False, inlet
             as_warm = warm or early          # 意匠図が2019年10月までの寒冷地の店も、売場の給気口は温暖地の大きい店と同じ（滝沢: 端の壁に5か所）
             if as_warm and modes.warm_shop_air(A_) and len(fans) >= modes.WARM_FANS - 1:      # 売場が3,000m2前後でも5か所（下関長府）。排気扇の少ない店（須恵旅石の竣工）は除く
                 n = modes.SHOP_INLET_N
-            wc = sum(d.exhaust_m3h for d in designs if d.room.use == "toilet" and re.search("客用|便房|福祉", d.room.name or ""))
+            wc = _shop_wc(designs)
             by_fan = n == modes.SHOP_INLET_N and as_warm and modes.warm_shop_air(A_)
+            if by_fan and owner_std.shop_fans_take_wc(cond):      # 排気扇の風量に客用トイレ・便房の分が入っている店は、給気口で2度数えない（玉津 3,610×5・新唐津 2,770×6 は、どちらも排気扇だけの合計と同じ）
+                wc = 0
             if by_fan:                         # 給気口は売場側の排気（FE-1〜4: 排気扇＋客用トイレ・便房）と釣り合う
                 unit = round((sum(f[2] for f in fans) + wc) / n / 10) * 10
             side = sum(f[2] for f in fans) + wc
@@ -829,7 +840,8 @@ def place(R, plan, designs, supply_fans=None, small=False, practice=False, inlet
             Q = n * unit
             if not whole and not guided and not desic:
                 R.warnings.append(f"落としどころ版: 売場の給気口は、排気の合計ではなく1人毎時20m3（{modes.SHOP_OA_PER_PERSON * A_ / modes.SHOP_PEOPLE_M2:.0f} m3/h）から決め、{unit:.0f} m3/h × {n} か所としました"
-                              + (f"（数は秋葉・上熊本・おいらせ・花巻・今宿・苫小牧錦岡と同じ決め方。1か所の風量は、売場の排気扇と客用トイレ・便房 {wc:.0f} m3/h の合計÷{n}。富田林 3,580・天理嘉幡 3,620・桂川土居 3,480・下関長府 2,540 と合う）。" if by_fan else
+                              + (f"（数は秋葉・上熊本・おいらせ・花巻・今宿・苫小牧錦岡と同じ決め方。1か所の風量は、売場の排気扇{f'と客用トイレ・便房 {wc:.0f} m3/h ' if wc else ''}の合計÷{n}。"
+                                 + ("富田林 3,580・天理嘉幡 3,620・桂川土居 3,480・下関長府 2,540 と合う）。" if wc else "玉津 3,610 と合う）。") if by_fan else
                                  "（秋葉・上熊本・おいらせ・花巻・今宿・苫小牧錦岡の6店の数と同じ決め方）。")
                               + (f"いつもの排気 {base:.0f} m3/h との差は、扉やすき間から入ります。" if base > Q else ""))
         avoid = [rt.source for k in ("EA", "V") for rt in R.routes.get(k, [])] + [f[:2] for f in fans] + hot
@@ -919,8 +931,9 @@ def place(R, plan, designs, supply_fans=None, small=False, practice=False, inlet
             if desic and base > Q:
                 R.desiccant_need = base - Q
                 R.warnings.append(f"建物の排気と釣り合わせるには、デシカント空調から外気が {base - Q:.0f} m3/h 以上入る必要があります。風量は図面に見当たらないため、デシカント空調の機器表で確かめてください（要確認）。")
+            side_of = "排気扇。客用トイレ・便房の分は、排気扇の風量に入っています" if owner_std.shop_fans_take_wc(cond) else "排気扇＋客用トイレ・便房"
             R.warnings.append(f"売場の排気扇から3m以上離れた外壁に、給気口 {len(sel)} か所（各 {Q / n:.0f} m3/h、{a}×{a}・フィルター付き・外部はウェザーカバー、{owner_std.shop_oa_height(getattr(plan, 'shop_ceiling_h', 0))}）を並べました。"
-                              + (f"量は、売場側の排気（排気扇＋客用トイレ・便房）{base:.0f} m3/h です。作業室の排気と天井内の換気扇の分は、倉庫の給気口から入ります" if practice and store_inlets else
+                              + (f"量は、売場側の排気（{side_of}）{base:.0f} m3/h です。作業室の排気と天井内の換気扇の分は、倉庫の給気口から入ります" if practice and store_inlets else
                                  f"量は、建物全体の排気 {q_out:.0f}−給気ファン {q_in:.0f} ＝ {base:.0f} m3/h、作業室の天井内の換気扇 {q_hot:.0f} m3/h が動く暑い時は {base + q_hot - n_stop * (extra[0]['m3h'] if extra else 0):.0f} m3/h です")
                               + (f"（その間は、仮定で足した売場の排気扇を {n_stop} 台止める連動とします）" if n_stop else "")
                               + "（給気ファンは使わず、排気で吸い込む。名古屋秋葉 2,810×6、上熊本 3,010×8、おいらせ・花巻 3,200×5）。")
