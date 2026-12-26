@@ -170,6 +170,7 @@ class BuildingConditions:
     #   落としどころ版はその室にヘッドを置かず、補助散水栓で包む。法令順守版は規則13条3項に書かれていない室なのでヘッドを置く
     sp_exclude: list = field(default_factory=list)
     sp_exclude_basis: str = ""
+    sp_systems: int = 0                              # スプリンクラーの系統（流水検知装置）の数。0 なら、平面図の「末端試験弁（４系統）」の文字、なければ面積と防火区画から決める
     aux_points: list = field(default_factory=list)   # 図面の補助散水栓の位置 [[x, y]]。先に置き、足りない範囲だけ追加する
     # 床のピット（冷媒ピット・冷ケースピット）[{"name": "冷媒ピット", "depth": 0.35, "lines": [[[x, y], ...], ...]}]（depth は FL から底まで m、平面図座標 mm）。
     #   床下の排水管がピットの底のスラブの下を通れるかを点検する（月寒 A-33 FL-350）

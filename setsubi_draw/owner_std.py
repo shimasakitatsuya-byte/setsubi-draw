@@ -412,6 +412,7 @@ AC_KW_M2_WARM = (("精肉", 0.225), ("青果", 0.22), ("鮮魚", 0.23))
 AC_GARBAGE_WARM = ((14.0, 2.8), (17.0, 4.0))      # (この面積未満 [m2], 能力 [kW])。これより広ければ AC_KW_FIX の 5.6kW
 # 寿司作業室のルームエアコン: 16.2m2 の嬉野・月寒は 3.6kW、17.0m2 の10店は 4.0kW（橿原豊田だけ 5.6kW）→ 面積で分ける
 AC_SUSHI = (16.6, 3.6)           # (この面積未満 [m2], 能力 [kW])。これより広ければ AC_KW_FIX の 4.0kW
+AC_SUSHI_WIDE = (20.0, 5.6)      # (この面積以上 [m2], 能力 [kW]): 新唐津 20.5m2 は 5.6kW。17m2 の 4.0kW と同じ m2 あたりなら 4.8kW で、機種の並びの1つ上（温暖地の1店だけの根拠。寒冷地の苫小牧錦岡は 23.6m2 でも 4.0kW）
 AC_OFFICE_WARM = 7.1
 AC_OFFICE_WARM_TINY = (20.0, 4.0)         # (この面積未満 [m2], 能力 [kW]): 敷戸 16.4m2 は 4.0kW（1店だけの根拠）。7.1kW の店の事務室は 24.7m2 以上
 AC_OFFICE_ICE = 14.0             # 氷蓄熱マルチの店の事務室（富田林・天理嘉幡・御所・橿原豊田。桜井粟殿は氷蓄熱で 12.5kW）
@@ -538,6 +539,8 @@ def ac_kw(name: str, area_m2: float, small: int = 0, warm: bool = False, cold: b
             return kw
     if not small and "寿司" in n and 0 < area_m2 < AC_SUSHI[0]:
         return AC_SUSHI[1]
+    if warm and not small and "寿司" in n and area_m2 >= AC_SUSHI_WIDE[0]:
+        return AC_SUSHI_WIDE[1]
     for k, kw in (AC_KW_FIX_SMALL2 if small == 2 else AC_KW_FIX_SMALL if small else ()) + AC_KW_FIX:
         if k in n:
             return kw
