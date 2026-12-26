@@ -1078,6 +1078,24 @@ _en._trap_pits(_R, Ns_(outline=box(-100, 0, 9000, 9000)), [((0, 0), [_dry], None
 assert _R.sources == {(0, -500): ["屋外桝（トラップ付き・間接排水の出口）"]} and len(_R.warnings) == 1
 print("OK 月寒の答え合わせ")
 
+# 札幌屯田店の答え合わせ: 延べ約3,000m2 の小型店は、月寒と札幌屯田の2店の機器表に合わせる
+assert [_os.ac_kw(n_, a_, 2) for n_, a_ in (("精肉作業室", 33.1), ("事務室", 21.3), ("休憩室", 32.0), ("寿司作業室", 17.3), ("青果作業室", 38.2), ("鮮魚作業室", 39.8), ("生ゴミ庫", 12.2))] == [7.1, 7.1, 7.1, 4.0, 10, 10, 2.5]
+assert _os.small_shop_fans(1906.27) == _os.small_shop_fans(2031.82) == (3, 2710)
+assert [_os.small2_vent(n_) for n_ in ("客用トイレ（男）", "客用トイレ(女)", "福祉型便房", "生ゴミ庫", "トイレ前通路", "テナント事務室", "倉庫", "惣菜冷蔵庫", "鮮魚冷凍庫")] == [370, 420, 160, 330, None, None, None, None, None]
+assert [_os.rate_m3h(n_, a_, 2)[0] for n_, a_ in (("休憩室", 32.0), ("休憩室", 52.0), ("事務室", 21.3), ("事務室", 38.2))] == [130, 160, 120, 120]
+assert _os.work_m3h("精肉作業室", 33.1, 2.7, False, 2)[0] == 270 and _os.work_m3h("精肉作業室", 60, 2.7, False, 2)[0] == 360 and _os.work_m3h("精肉作業室", 33.1, 2.7, False)[0] == 280
+#   客用便所の排気: 作業室側への道に惣菜作業室があれば正面、なければ作業室側
+def _wc_out(sozai_y):
+    rs_ = [Room(id=i_, poly=box(*b_), name=n_, use=u_) for i_, (n_, u_, b_) in enumerate((("売場", "shop", (0, 10000, 40000, 40000)), ("風除室", "corridor", (0, 0, 10000, 10000)), ("客用トイレ(男)", "toilet", (10000, 0, 16000, 10000)),
+           ("惣菜作業室", "workroom", (40000, sozai_y, 50000, sozai_y + 10000)), ("精肉作業室", "workroom", (40000, 10000 - sozai_y, 50000, 20000 - sozai_y)), ("通路", "corridor", (16000, 0, 40000, 10000))))]
+    pl_ = Ns_(rooms=rs_, outline=box(0, 0, 50000, 40000), warm_inlets=[], small_inlets=[])
+    o_ = Ns_(small=2, ventilation=True, store_transfer=None, vent_units=[dict(room="客用トイレ(男)", x=13000, y=0, m3h=None, label="天井換気扇", at=[13000, 5000], assumed=True)])
+    _sa.small_layout(pl_, Ns_(supply_fans=None, store_transfer=None), o_, "law")
+    return [(v_["x"], v_["y"]) for v_ in o_.vent_units if v_["room"].startswith("客用")][0]
+from setsubi_draw import store_air as _sa
+assert _wc_out(0) == (13000, 0) and _wc_out(10000)[0] == 50000, (_wc_out(0), _wc_out(10000))
+print("OK 札幌屯田の答え合わせ")
+
 # 箕面森町店: 売場の有圧換気扇の風量は、0 と未記入（None・項目なし）を同じに扱う。法令順守版が 0 で割って止まらない
 from setsubi_draw import store_air as _sa, modes as _mo
 _fan = lambda **k_: dict({"room": "売場", "x": 0.0, "y": 5000.0, "label": "有圧換気扇", "wall": True, "design_model": True}, **k_)
