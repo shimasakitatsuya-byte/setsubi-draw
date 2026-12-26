@@ -30,7 +30,12 @@ def _off(plan, key, default):
 def ring_of(plan, offset_m):
     """外壁から offset_m 外側の外周線（1m未満の凹凸はならす）。"""
     from shapely.validation import make_valid
-    poly = make_valid(plan.outline).buffer(offset_m * 1000, join_style=2).simplify(400)
+    wall = make_valid(plan.outline)
+    # 外へ突き出た薄い塀（トラックヤードの目隠し壁など。厚さ 1m 未満）は外周に数えない。管は塀の先を回らず付け根を通す（草津矢橋 機械-04 の桝21の先）
+    core = wall.buffer(-500, join_style=2).buffer(500, join_style=2)
+    if core.geom_type == "Polygon" and not core.is_empty and core.area > 0.97 * wall.area:
+        wall = core
+    poly = wall.buffer(offset_m * 1000, join_style=2).simplify(400)
     if poly.geom_type == "MultiPolygon":
         poly = max(poly.geoms, key=lambda g: g.area)
     # 幅 10m 以下の切欠き（トラックヤード・荷捌の凹み等）は埋めて、その下（屋外の舗装下）を通す。
@@ -118,6 +123,12 @@ def rain_way(rg, s, t, yards):
         hit = lambda w: any(LineString(q).intersects(box(*y["box"])) for y in yards for q in [rg.arc_pts(s, t, w[0])] if len(q) > 1)
         ways = [w for w in ways if not hit(w)] or ways
     return min(ways, key=lambda w: w[1])
+
+
+def along_wall(plan, p, qs):
+    """点 p から、点 qs のうちいちばん近いものまでの、外周の管に沿った長さ [mm]。"""
+    rg = Ring(ring_of(plan, _off(plan, "sewer_offset", rules.PERIM_OFFSET)))
+    return min(rg.fwd(rg.proj(p), rg.proj(q))[1] for q in qs)
 
 
 def _pits_on(rg, a, b, fwd, size, gap_m=0.0):
@@ -434,7 +445,13 @@ def drain(R, plan, outlets, grease=None, label="汚水・雑排水", sewer_depth
             room = (lmax - max(d_ + lost.get(s, 0.0) for s, _, _, d_ in dirs_)) / 1000 * S
             guess = getattr(plan, "sewer_depth_assumed", False)
             line = rules.RELAY_MARGIN_ASSUMED if guess else rules.RELAY_MARGIN
-            if ask or room < line:
+            # 公共桝の深さが図にある店は、余裕が小さいだけでは自然流下をやめない。途中で側溝などの下をくぐり、すき間が足りないときだけ圧送にする
+            # （橿原豊田 0.13m は側溝の下で約0.28m しか離れず中継ポンプ槽。岩出市西野 0〜0.07m・敷戸 0.18m は交わる物がなく自然流下）
+            end = depth - room
+            tight = guess or any(g is not None and g < rules.SEWER_CROSS_GAP for g in
+                                 (_crossing_gap([rg.pt(sD)] + [q for _, q in way(rg.pt(sD))], c, end, S, max(perim_min or 0, rules.PERIM_MIN_STORE))
+                                  for c in getattr(plan, "sewer_crossings", None) or []))
+            if ask or (room < line and tight):
                 thin, sD = None if ask else max(room, 0.0), near_pit      # 圧送管は勾配が要らないので、最終桝を移さず、公共桝に近い所へ送る
                 relay = _relay_point(rg, pos, sD, trunk, obst)
     spare = _spare_holes(rg, holes or [], [s for s, _ in pos] + [sD])
@@ -497,7 +514,7 @@ def drain(R, plan, outlets, grease=None, label="汚水・雑排水", sewer_depth
         if thin is not None:
             notes.append(f"1/100 の自然流下でも計算では公共桝に届きますが、余裕が約{thin:.2f}m と {line:g}m より小さいので、中継ポンプ槽にしました"
                          + (f"（公共桝の深さ GL-{known:.2f}m は仮定。同じように仮定した山鹿・間々田・雲南加茂の設備図は、余裕 0.4〜0.7m の計算でも中継ポンプ槽で、間々田の公共桝は仮定より0.65m浅い GL-1.95m だった）。"
-                            if guess else "（橿原豊田の設備図と同じ選び方。0.3m以上の今宿・上熊本・花巻は自然流下）。")
+                            if guess else "（途中で側溝などの下をくぐり、管とのすき間も足りないため。橿原豊田の設備図と同じ選び方）。")
                          + "公共桝の管底を実測して十分深ければ、自然流下にできます（法令順守版は自然流下で描く。要確認）。")
     elif drawn:
         dps = [rg.proj(q) for q in drawn]
@@ -660,7 +677,7 @@ def drain(R, plan, outlets, grease=None, label="汚水・雑排水", sewer_depth
                              f"公共桝までの余裕 約{max(spare_m, 0):.2f}m の範囲で手前の桝を深くするか、中継ポンプ槽にするかを決めてください（要確認。橿原豊田の設備図は中継ポンプ槽）。")
         if spare_m < rules.SEWER_MARGIN:
             notes.append(f"公共桝へ自然流下で届きますが、余裕は約{max(spare_m, 0):.2f}m しかありません（最終桝から公共桝まで約{conn:.0f}m）。過去の店は、同じくらいの条件でも分かれました: "
-                         "橿原豊田（0.13m）と山鹿（0.66m、公共桝の深さは仮定）は中継ポンプ槽と圧送100A、今宿・上熊本（約0.3m）・花巻（0.59m）・桜井粟殿は自然流下。公共桝の管底の実測と、途中で交わる側溝・雨水管の深さを確かめて決めてください（要確認）。"
+                         "橿原豊田（0.13m、側溝の下をくぐる）と山鹿（0.66m、公共桝の深さは仮定）は中継ポンプ槽と圧送100A、岩出市西野（0〜0.07m）・敷戸（0.18m）・今宿・上熊本（約0.3m）・花巻（0.59m）・桜井粟殿は自然流下。公共桝の管底の実測と、途中で交わる側溝・雨水管の深さを確かめて決めてください（要確認）。"
                          "ポンプにするときは、建物条件 sewer_pump を true にすると描き直せます（槽の位置は site_points.sewer_relay でも指定できます）。")
     R.warnings.append(msg)
     R.warnings += notes

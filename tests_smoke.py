@@ -1190,15 +1190,17 @@ assert _v[2]["x"] == 0 and all(abs(_v[2]["y"] - y_) >= os_.HOOD_OUTLET_PITCH - 5
 assert _yf(box(0, 0, 5000, 9000))[0][2]["at"] == [[4475, 5000]]           # 文字が引出し線の先にあって室の外に出たら、室の中へ戻す
 assert len(_yf(box(0, 0, 9000, 9000), [{"room": "惣菜作業室", "x": 0, "y": 4200, "m3h": 0, "label": "器具洗浄機", "hood": [1050, 1190], "at": [6000, 5000]}])[0]) == 3   # 印が全部ある店はそのまま
 assert [os_.ac_kw("鮮魚作業室", a_, warm=True) for a_ in (54.5, 53.6, 51.0, 48.2)] == [12.5, 12.5, 12.5, 10.0]
-def _yr(depth_, outs_, gentle_=True, pump_=False, **k_):
+def _yr(depth_, outs_, gentle_=True, pump_=False, cross_=None, **k_):
     r_ = Ns_(routes={}, sources={}, warnings=[])
-    od_.drain(r_, Ns_(outline=box(0, 0, 100000, 60000), texts=[], other_texts=[], site={"sewer": [104000, 30000]}, single_relay=True, gentle_sewer=gentle_, sewer_pump=pump_), outs_, sewer_depth=depth_, perim_min=150, trunk=True, **k_)
+    od_.drain(r_, Ns_(outline=box(0, 0, 100000, 60000), texts=[], other_texts=[], site={"sewer": [104000, 30000]}, single_relay=True, gentle_sewer=gentle_, sewer_pump=pump_, sewer_crossings=cross_ or []), outs_, sewer_depth=depth_, perim_min=150, trunk=True, **k_)
     return [k2_ for k2_, v_ in r_.sources.items() if any("中継ポンプ槽" in n_ for n_ in v_)], r_
 _one = [((20000, 0), 20), ((60000, 0), 20)]             # どちらも正面を通って右へ流れる。右の端まで 110m
 _d0 = ru16_.PIT_START_DEPTH + 1.12 + 0.03            # 最長 112m と、公共桝までの約3m がちょうど届く深さ
-_pt, _rr = _yr(_d0 + 0.15, _one)
+_yx = [{"name": "側溝", "line": [[102500, 0], [102500, 60000]], "bottom": 1.3}]       # 最終桝と公共桝の間の側溝。管の上端とのすき間は約0.1m
+_pt, _rr = _yr(_d0 + 0.15, _one, cross_=_yx)
 assert len(_pt) == 1 and math.dist(_pt[0], (60000 + ru16_.RELAY_AFTER * 1000, 0)) < 2000 and any("余裕が約" in w_ for w_ in _rr.warnings), (_pt, _rr.warnings)
-assert _yr(_d0 + 0.15, _one, False)[0] == []                                        # 法令順守版は自然流下のまま
+assert _yr(_d0 + 0.15, _one)[0] == []                                               # 途中で交わる物がなければ、余裕が小さくても自然流下（岩出市西野・敷戸）
+assert _yr(_d0 + 0.15, _one, False, cross_=_yx)[0] == []                                        # 法令順守版は自然流下のまま
 _nr = _yr(_d0 + 0.32, _one)                                                           # 余裕が今宿・上熊本くらいあれば自然流下のまま、注意だけ出す
 assert _nr[0] == [] and any("余裕は約0.3" in w_ for w_ in _nr[1].warnings), _nr[1].warnings
 assert not any("余裕は約" in w_ for w_ in _yr(_d0 + 1.5, _one)[1].warnings)
@@ -1366,3 +1368,25 @@ _sp = [(x_ * 3640, y_ * 3640) for x_ in range(8) for y_ in range(8)]
 assert ds_sk_._wide_pitch(_sg, 2600) == 3000 and ds_sk_._wide_pitch(_sg, 2600, ds_sk_._drawn_pitch(_sp)) is None
 assert ds_sk_._drawn_pitch(_sp[:20]) == 0 and ds_sk_._wide_pitch(_sg, 2600, 2700) == 3000
 print("OK 新唐津の作図")
+
+# 以前の店の描き直し（33店）: 汚水の出口の壁、桝の間隔、塀の回り込み、遠い受水槽の水抜き、公共桝までの余裕が小さい店の流し方
+from shapely.geometry import Polygon as Pg_ij_
+_ib = box(0, 0, 60000, 60000)                                                    # 正面 = 下の壁、裏 = 上の壁、右奥が倉庫
+_ir = [Ns_(id=0, name="客用トイレ", use="toilet", poly=box(10000, 0, 14000, 4000)), Ns_(id=1, name="従業員トイレ", use="toilet", poly=box(45000, 52000, 48000, 55000))]
+_ip = lambda back_: Ns_(rooms=_ir, outline=_ib, fire_lines=[], no_back_exit=back_)
+_iw = [Ns_(x=46000, y=54000)]
+assert _en._outfall_clear(_ip(False), _iw)[1] > 59000                             # これまで: いちばん近い裏の壁
+assert _en._outfall_clear(_ip(True), _iw) == (60000, 54000)                       # TRIAL: 側面の壁へまっすぐ
+assert _en._outfall_clear(_ip(True), [Ns_(x=12000, y=2000)])[1] < 100             # 正面の客用便所は正面のまま
+assert _en._outfall_clear(_ip(True), [Ns_(x=25000, y=57000)])[1] < 60001 and _en._off_back_wall(_ip(True), (30000, 60000), (30500, 59000), lambda p_: False) is None
+_if = Pg_ij_([(0, 0), (60000, 0), (60000, 60000), (40000, 60000), (40000, 75000), (39800, 75000), (39800, 60000), (0, 60000)])      # 厚さ200mmの塀が15m突き出す
+assert max(q_[1] for q_ in od_.ring_of(Ns_(outline=_if), 1.0).coords) < 62000
+assert max(q_[1] for q_ in od_.ring_of(Ns_(outline=Pg_ij_([(0, 0), (60000, 0), (60000, 60000), (40000, 60000), (40000, 75000), (25000, 75000), (25000, 60000), (0, 60000)])), 1.0).coords) > 75000       # 室のある出っ張りは残る
+assert abs(od_.along_wall(Ns_(outline=_ib), (0, 60000), [(60000, 0), (0, 40000)]) - 21000) < 1100
+_ir2 = lambda cross_: (lambda r_: (od_.drain(r_, Ns_(outline=box(0, 0, 80000, 60000), texts=[], other_texts=[], site={"sewer": (40000, -20000)}, single_relay=True, gentle_sewer=True, sewer_crossings=cross_),
+                                             [((20000, 0), 10), ((60000, 0), 10)], sewer_depth=0.95, perim_min=150, trunk=False), r_)[1])(Ns_(routes={}, sources={}, warnings=[]))
+_isw = lambda b_: [{"name": "側溝", "line": [[0, -10000], [80000, -10000]], "bottom": b_}]
+_ipu = lambda r_: any("中継ポンプ槽" in n_ for v_ in r_.sources.values() for n_ in v_)
+assert not _ipu(_ir2([])) and any("余裕は約" in w_ for w_ in _ir2([]).warnings)      # 余裕0.1m前後でも、交わる物がなければ自然流下（岩出市西野・敷戸）
+assert _ipu(_ir2(_isw(0.5))) and not _ipu(_ir2(_isw(0.2)))                         # 側溝の下のすき間が 0.3m に足りなければ中継ポンプ槽（橿原豊田）
+print("OK 以前の店の描き直し")
