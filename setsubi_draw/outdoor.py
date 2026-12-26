@@ -56,6 +56,7 @@ class Ring:
     def __init__(self, ring):
         self.r = ring
         self.L = ring.length
+        self.units = []                   # 外壁の前の地面に並ぶ空調の屋外機 [(x, y)]。中継ポンプ槽のある店だけ入れる（_by_units）
         cs = list(ring.coords[:-1])
         self.verts = []
         for i, c in enumerate(cs):        # 屈曲点（30°以上向きが変わる頂点）
@@ -148,6 +149,8 @@ def _pits_on(rg, a, b, fwd, size, gap_m=0.0):
 def _gap_score(rg, a, glen, obstacles):
     """空き区間の評価: 長さ。隣地境界線・冷凍機置場などの文字が区間の近く（10m以内）にあれば、そこは管を敷きにくい
     （境界との離れが取れない・機器基礎がある）ので2倍に評価して空き区間に選ばれやすくする（ドリームホープ館の東側）。"""
+    if rg.units and sum((rg.proj(u) - a) % rg.L <= glen for u in rg.units) >= UNIT_ROW:
+        return glen * UNIT_WEIGHT
     if obstacles and glen > 0:
         n = max(4, int(glen / 2000))
         for i in range(n + 1):
@@ -155,6 +158,17 @@ def _gap_score(rg, a, glen, obstacles):
             if any(math.dist(p, q) <= 10000 for q in obstacles):
                 return glen * 2
     return glen
+
+
+UNIT_ROW = 6             # 空き区間に屋外機がこの台数以上並ぶときは、管を敷きにくい所とみる
+UNIT_WEIGHT = 3          # そのときの空き区間の評価の倍率。1か所をよければ済むキュービクルなどの文字（2倍）より重く見る（伊勢は、キュービクルのある裏の左の角へ集めていた）
+UNIT_NEAR = 3000         # 外周の管から屋外機までがこの距離以内なら、管の上に並んでいるとみる [mm]
+
+
+def _by_units(rg, plan):
+    """中継ポンプ槽のある店: 外壁の前に屋外機が並ぶ面には、圧送管も自然流下の管も通さない向きを選ぶ（掘り返せなくなるため）。
+    伊勢の設備図は、屋外機13台が並ぶ右の壁を避け、公共桝（裏の右の角）と反対の裏の左の角に槽を置き、裏の壁に沿って圧送していた。右の壁を回る方が約25m短い（1店だけの根拠）。"""
+    rg.units = [u for u in getattr(plan, "ground_units", None) or [] if rg.r.distance(Point(u)) <= UNIT_NEAR]
 
 
 def _trunk_dirs(rg, sink, outlets, obstacles=None):
@@ -437,6 +451,7 @@ def drain(R, plan, outlets, grease=None, label="汚水・雑排水", sewer_depth
     lmax = (depth - start) / S * 1000      # 自然流下で届く延長 [mm]
     if not relay and known and site.get("sewer") and not septic and not drawn and getattr(plan, "single_relay", False) \
             and any(rg.fwd(s, sD)[1] + lost.get(s, 0.0) > lmax for s, _ in pos):
+        _by_units(rg, plan)
         relay, thin = _relay_point(rg, pos, sD, trunk, obst), None
     elif not relay and pos and site.get("sewer") and not septic and not drawn and getattr(plan, "single_relay", False):
         ask = getattr(plan, "sewer_pump", False)
@@ -453,6 +468,7 @@ def drain(R, plan, outlets, grease=None, label="汚水・雑排水", sewer_depth
                                   for c in getattr(plan, "sewer_crossings", None) or []))
             if ask or (room < line and tight):
                 thin, sD = None if ask else max(room, 0.0), near_pit      # 圧送管は勾配が要らないので、最終桝を移さず、公共桝に近い所へ送る
+                _by_units(rg, plan)
                 relay = _relay_point(rg, pos, sD, trunk, obst)
     spare = _spare_holes(rg, holes or [], [s for s, _ in pos] + [sD])
 

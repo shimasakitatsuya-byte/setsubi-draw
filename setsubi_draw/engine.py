@@ -279,7 +279,7 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
     opt = design.Options.from_conditions(cond, judg)
     ac_diff, shop_ac, grid_note, roof_n = [], "", "", 0
     if owner_std.is_trial(cond) and opt.ac_units:
-        opt.ac_units, ac_diff = owner_std.standard_ac(opt.ac_units, {r.name: r.area_m2 for r in plan.rooms}, opt.small, opt.warm, opt.cold_large, opt.kinki, opt.design_date, opt.chugoku)
+        opt.ac_units, ac_diff = owner_std.standard_ac(opt.ac_units, {r.name: r.area_m2 for r in plan.rooms}, opt.small, opt.warm, opt.cold_large, opt.kinki, opt.design_date, opt.chugoku, opt.tokai)
         opt.ac_units, shop_ac = owner_std.shop_ac_count(opt.ac_units, [r for r in plan.rooms if r.use == "shop"],
                                                         (opt.warm or opt.cold_early) and getattr(cond, "drawing_mode", "") == modes.PRACTICE, opt.warm or opt.cold_early,
                                                         bool(getattr(cond, "desiccant", None)) or any("デシカント" in t.text for t in list(plan.texts) + list(getattr(plan, "other_texts", None) or [])))
@@ -299,6 +299,7 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
     plan.party_walls = [LineString(p) for p in getattr(cond, "party_walls", None) or []]
     if owner_std.is_trial(cond):
         roof_n = _roof_units(plan, opt)
+    plan.ground_units = [(a["x"], a["y"]) for a in opt.ac_units or [] if a.get("x") is not None and not a.get("roof")]      # 外壁の前の屋外機（中継ポンプ槽からの管を通さない面を選ぶ）
     mode = modes.check(cond)
     air_notes = store_air.warm_layout(plan, cond, opt, mode) + store_air.small_layout(plan, cond, opt, mode) if owner_std.is_trial(cond) else []
     sp_alt = _sp_other_radius(plan, opt) if owner_std.is_trial(cond) else None

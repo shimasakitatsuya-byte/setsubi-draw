@@ -182,15 +182,19 @@ def back_exit(plan, g, ring_d):
 
 
 CASE_SPLIT_RUN = 60000   # 床下の横主管がこれより長い組は、別々の孔へ出す2系統に分ける [mm]（1/100 で 0.6m の落差）
+CASE_SHARE_RUN = 75000   # 室の排水が使った孔を冷ケースと取り合ってまで分けるのは、1系統の床下がこれより長いときだけ [mm]
+                         #   （伊勢: 図の計算は 74mで、答えは分けずに倉庫の床下へまっすぐ抜いていた。91m の箕面森町は、作業室側の孔を冷ケース専用にして2系統）
 
 
 def split_long(g, slv, used=()):
     """孔の指定がある店で、1つにまとまった排水点の組の横主管が長すぎるとき、いちばん間のあいた所で2つに分ける。戻り値 [組, ...]。
     箕面森町の答えは北の孔と作業室側の孔の2系統で、図は1系統91mだった。嬉野・桜井粟殿・桂川土居も2系統、御所は3系統。
     分けた組が別々の孔に当たり、長い方が元より2割以上短くなるときだけ分ける。
-    used は室の排水が先に使った孔。空いた孔だけでは長いままのときに限り、これも出口の候補に入れる（route が割り当ての見直しを知らせる）。"""
+    used は室の排水が先に使った孔。空いた孔だけでは CASE_SHARE_RUN より長いままのときに限り、これも出口の候補に入れる（route が割り当ての見直しを知らせる）。"""
     run = lambda k, hs: (lambda p, h: _longest(tuple(p), [tuple(q) for q in k]) + abs(p[0] - h[0]) + abs(p[1] - h[1]))(*_near_hole(k, hs))
     L = run(g, slv)
+    if used and L <= CASE_SHARE_RUN:
+        return [g]
     slv = list(slv) + list(used)
     if len(slv) < 2 or len(g) < 4 or L <= CASE_SPLIT_RUN:
         return [g]
