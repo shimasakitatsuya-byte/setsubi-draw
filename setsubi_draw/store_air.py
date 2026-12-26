@@ -451,6 +451,19 @@ def small_layout(plan, cond, opt, mode):
     front, works = front_test(plan), [r.poly for r in plan.rooms if r.use == "workroom"]
     side = [g for s in front.side for g in getattr(s, "geoms", [s]) if works and g.distance(unary_union(works)) < 5000]
     move = [v for v in opt.vent_units if v.get("assumed") and not v.get("wall") and front(Point(v["x"], v["y"]))]
+    # 客用便所から作業室側の外壁までの道に、フードのある惣菜作業室があれば、便所は正面のままにする（札幌屯田 機械-13。大きい店12店の客用便所もすべて正面）。
+    #   今宿・月寒の道には惣菜作業室がない。休憩室・事務室・喫煙室は、これまでどおり作業室側へ出す
+    hoods = [r.poly for r in plan.rooms if r.use == "workroom" and "惣菜" in (r.name or "")]
+    if side and move and hoods:
+        def crosses(v):
+            p = Point(v["at"]) if v.get("at") and not isinstance(v["at"][0], (list, tuple)) else Point(v["x"], v["y"])
+            g = min(side, key=lambda k: k.distance(p))
+            return LineString([p, g.interpolate(g.project(p))]).intersects(unary_union(hoods))
+        wc = [v for v in move if any(k in (v["room"] or "") for k in ("トイレ", "便所", "便房"))]
+        if wc and any(crosses(v) for v in wc):          # 並んだ便所は、同じ向きにそろえる
+            move = [v for v in move if v not in wc]
+            out.append("・".join(dict.fromkeys(v["room"] for v in wc)) + " の排気口は正面の外壁としました（作業室側へ出すと、フードのダクトが通る惣菜作業室を横切るため。札幌屯田の設備図と同じ。"
+                       "FL+4,000以上とし、客の出入口・給気口から離してください）。")
     if side and move:
         used = [Point(v["x"], v["y"]) for v in opt.vent_units if v not in move]
         new = {}
@@ -820,12 +833,12 @@ def place(R, plan, designs, supply_fans=None, small=False, practice=False, inlet
                 R.warnings.append(f"落としどころ版: 売場の排気扇が {len(fans)} 台と少なく、作業室の外気は倉庫の給気口から入るため、売場の給気口は売場側の排気"
                                   f"（排気扇＋客用トイレ・便房 {side:.0f} m3/h）と釣り合う {unit} m3/h × {n} か所としました。1人毎時20m3 の量は入りません。"
                                   "外気を取り入れる空調（デシカント空調など）がある店は、その外気の風量を機器表で確かめてください。")
-            # 小型店の寒冷地で意匠図が2019年までの店（月寒）: 給気口は建物の排気の全部を受ける6か所（2,690×6 ＝ 排気の合計 16,160÷6）
+            # 小型店の寒冷地で意匠図が2019年までの店（月寒・札幌屯田）: 給気口は建物の排気の全部を受ける6か所（2,690×6 ＝ 排気の合計 16,160÷6）
             whole = small == 2 and getattr(cond, "cold_region", False) and "" < str(getattr(cond, "design_date", "") or "") < owner_std.COLD_EARLY_UNTIL
             if whole:
                 n = owner_std.SMALL_COLD_INLETS
-                unit = math.ceil((base + q_hot) / n / 10) * 10
-                R.warnings.append(f"落としどころ版: 売場の給気口は {unit} m3/h × {n} か所としました。建物全体の排気（天井内の換気扇の分も入れ、給気ファンの分は引く）を全部受ける量です（月寒 2,690×6 と同じ決め方。1店だけの根拠）。")
+                unit = round((base + q_hot * owner_std.WORK_CEILING_SMALL2_PASS / owner_std.WORK_CEILING_SMALL2[0]) / n / 10) * 10
+                R.warnings.append(f"落としどころ版: 売場の給気口は {unit} m3/h × {n} か所としました。建物全体の排気（給気ファンの分は引く）を受ける量で、天井内の換気扇は1台 {owner_std.WORK_CEILING_SMALL2_PASS:,} m3/h と数えます（月寒・札幌屯田の設備図 2,690×6 と同じ決め方）。天井内の換気扇の能力 {owner_std.WORK_CEILING_SMALL2[0]:,} m3/h との差は、扉やすき間から入ります。")
             Q = n * unit
             if not whole and not guided and not desic:
                 R.warnings.append(f"落としどころ版: 売場の給気口は、排気の合計ではなく1人毎時20m3（{modes.SHOP_OA_PER_PERSON * A_ / modes.SHOP_PEOPLE_M2:.0f} m3/h）から決め、{unit:.0f} m3/h × {n} か所としました"

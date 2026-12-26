@@ -347,7 +347,7 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
     if owner_std.is_trial(cond) and not cond.roof_condensers and any("冷凍機" in t for t in alltx):
         R.warnings.append("図面に「冷凍機」の文字があります。屋根の上に置く店では、そばに掃除用の給水20Aと消火器1本が要ります（今宿の設備図）。位置を建物条件 roof_condensers に入れてください。")
     if opt.small:
-        R.warnings.append(f"小型店（延べ {owner_std.SMALL_STORE_M2:,.0f}m2 未満）の TRIAL の値を使いました（延べ面積の近い{'月寒 2,999.9m2' if opt.small == 2 else '今宿 1,986m2'} の設備図の値。小型店の答えはこの2店だけ）。"
+        R.warnings.append(f"小型店（延べ {owner_std.SMALL_STORE_M2:,.0f}m2 未満）の TRIAL の値を使いました（延べ面積の近い{'月寒 2,999.9m2・札幌屯田 2,990.4m2' if opt.small == 2 else '今宿 1,986m2'} の設備図の値。小型店の答えは今宿・月寒・札幌屯田の3店だけ）。"
                           + ("" if opt.small == 2 else f"天井内の湿気対策として {owner_std.DEHUMID_SMALL} の例があります（空調の設計者に確認）。"))
     grid = router.Grid(plan, res=res)
 
@@ -768,7 +768,8 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
                     cpts = [p for p in case_drain.read(floor.case_drain, plan) if all(math.dist(p, c) > 500 for c in cold)]
                     rfl = floor.case_drain.get("_riser_fl") if isinstance(floor.case_drain, dict) else None
                     if cpts and floor.case_drain.get("points"):
-                        R.warnings.append(f"冷ケースの排水点 {len(cpts)} か所の位置は仮定です（{floor.case_drain.get('note') or '冷ケースピット掘込図がないため、平面図の冷ケースの並びから置いた'}）。"
+                        R.warnings.append(f"冷ケースの排水点 {len(cpts)} か所は、図面に描かれた印から写しました（{floor.case_drain['note']}）。" if "印" in (floor.case_drain.get("note") or "") else
+                                          f"冷ケースの排水点 {len(cpts)} か所の位置は仮定です（{floor.case_drain.get('note') or '冷ケースピット掘込図がないため、平面図の冷ケースの並びから置いた'}）。"
                                           "冷ケースピット掘込図が届いたら、位置と数を合わせてください。")
                     if cpts and owner_std.is_trial(cond):
                         slv = getattr(cond, "beam_sleeves", None)
@@ -1154,7 +1155,7 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
         store_air.place(R, plan, designs, getattr(cond, "supply_fans", None), opt.small, mode == modes.PRACTICE, getattr(cond, "shop_inlet_avoid", None),
                         store_in, opt.warm, cond, opt.cold_six)
     if owner_std.is_trial(cond) and getattr(cond, "cold_region", False):
-        _cold_heaters(R, plan)
+        _cold_heaters(R, plan, opt.small)
     _place_extinguishers(R, plan, cond)
     if owner_std.is_trial(cond):
         _trial_kitchen_extinguishers(R, plan)
@@ -1424,7 +1425,7 @@ def _add_kitchen(R, plan, ksh, terms, opt):
     if ksh.get("points") and not path:
         # 厨房図がまだ届いていない店: 平面図に描かれた給排水の印から拾った接続点だけで描く（天理嘉幡 A-10・A-11,12）
         from types import SimpleNamespace
-        path, ks, k, page = "（未着。平面図の印から）", SimpleNamespace(connections=[]), 1.0, 0
+        path, ks, k, page = "（建物条件の接続点）", SimpleNamespace(connections=[]), 1.0, 0
     elif path.lower().endswith((".jww", ".jwc")) or open(path, "rb").read(8) == b"JwwData.":
         # JWW の厨房図: 文字がそのまま読めるので注記と引出線から接続点を取る（kitchen_jww）
         from . import kitchen_jww
@@ -2116,19 +2117,19 @@ def _vent_mode(cond):
     return mode
 
 
-def _cold_heaters(R, plan):
+def _cold_heaters(R, plan, small=0):
     """TRIAL標準（寒冷地）: 便所・ポンプ室に凍結防止を兼ねた電気ヒーターを置く（おいらせ 機械-10 EH-1〜6）。"""
     out = []
     for r in plan.rooms:
         if r.area_m2 >= 3 and "前" not in (r.name or "") and any(k in (r.name or "") for k in owner_std.COLD_HEATER_ROOMS):
-            kw = next((v for k, v in owner_std.COLD_HEATER_FIX if k in (r.name or "")), None) or max(1.0, round(owner_std.COLD_HEATER_KW_M2 * r.area_m2 * 4) / 4)
+            kw = next((v for k, v in (owner_std.COLD_HEATER_SMALL2 if small == 2 else ()) + owner_std.COLD_HEATER_FIX if k in (r.name or "")), None) or max(1.0, round(owner_std.COLD_HEATER_KW_M2 * r.area_m2 * 4) / 4)
             p = r.poly.buffer(-400).representative_point() if not r.poly.buffer(-400).is_empty else r.poly.representative_point()
             R.sources.setdefault((round(p.x), round(p.y)), []).append(f"電気ヒーター {kw:g}kW（暖房・凍結防止）")
             out.append((r.name, kw))
     R.cold_heaters = out
     if out:
         R.warnings.append("寒冷地: 便所・ポンプ室に電気ヒーターを置きました（" + "・".join(f"{n} {k:g}kW" for n, k in out)
-                          + f"。{owner_std.COLD_HEATER_KW_M2}kW/m2。空調と同じ別途工事。おいらせ 機械-10、花巻 機械-11）。")
+                          + ("。空調と同じ別途工事。札幌屯田・月寒の空調機器表）。" if small == 2 else f"。{owner_std.COLD_HEATER_KW_M2}kW/m2。空調と同じ別途工事。おいらせ 機械-10、花巻 機械-11）。"))
 
 
 def _cold_notes(R, designs, cond):
