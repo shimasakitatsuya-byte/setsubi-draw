@@ -253,6 +253,7 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
     plan.septic = bool(getattr(cond, "septic", False))
     plan.single_relay = owner_std.is_trial(cond)
     plan.sewer_crossings = list(getattr(cond, "sewer_crossings", None) or [])
+    plan.no_back_exit = owner_std.is_trial(cond)
     plan.low_yards = getattr(cond, "low_yards", None) or []
     plan.pile_caps = [tuple(p) for p in getattr(cond, "pile_caps", None) or []]
     plan.gentle_sewer = owner_std.is_trial(cond) and getattr(cond, "drawing_mode", "") == modes.PRACTICE
@@ -792,7 +793,12 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
                         R.warnings.append("冷ケースの排水点を読み取れませんでした（ピット掘込図の層・円の半径を確認）。")
                 tank_ = _outdoor_tank(plan)
                 extra_ = _site_extra(cond)
-                if tank_ and owner_std.is_trial(cond) and not cond.septic:
+                if tank_ and owner_std.is_trial(cond) and not cond.septic and outs and \
+                        outdoor.along_wall(plan, tank_, [a for a, *_ in outs]) > rules.TANK_DRAIN_FAR * 1000:
+                    # 汚水の出口がない側にある受水槽のために、外周を回る汚水管を敷かない（嬉野 機械-03: 槽の近くに汚水桝はなく、雨水桝と側溝だけ）
+                    R.warnings.append(f"屋外の{outdoor.TANK_DRAIN}は、いちばん近い汚水の出口から外周で {rules.TANK_DRAIN_FAR:g}m より遠いため、汚水管へはつないでいません（嬉野の設備図も、槽の近くに汚水桝がない。1店だけの根拠）。"
+                                      "排水口空間をとった間接排水で、そばの雨水桝か側溝へ流してよいかを確認してください（要確認）。")
+                elif tank_ and owner_std.is_trial(cond) and not cond.septic:
                     # 屋外の受水槽の水抜き・オーバーフロー: 間接排水で受けて、そばのトラップ付き桝から外周の汚水管へ（橿原豊田 機械-03・04 の桝1）
                     extra_ = extra_ + [(tank_, rules.TANK_DRAIN_DFU, outdoor.TANK_DRAIN)]
                 sd_, sn_ = getattr(cond, "drain_start_depth", 0.0), getattr(cond, "drain_start_note", "")
@@ -1944,6 +1950,32 @@ def _cut_aisle(plan, p, g, free, keep=None, used=()):
     return best[1:] if best and best[0] <= reach(p, g) - rules.AISLE_CUT * 1000 else None
 
 
+def _off_back_wall(plan, p, c, clear):
+    """TRIAL の平屋: 作業室・従業員便所・冷蔵庫の排水の出口 p が裏の壁（客用便所のある正面の反対側）に当たるとき、倉庫の床下をまっすぐ通して側面の壁へ出す点。なければ None。
+    日向日知屋・関片倉・滝沢・天理嘉幡・おいらせ・苫小牧錦岡・花巻・十和田・桜井粟殿の設備図は、裏の壁のほうが近くても側面へ出し、裏の壁の外には器具の汚水桝がない。"""
+    if not getattr(plan, "no_back_exit", False):
+        return None
+    wc = [r.poly for r in plan.rooms if r.use == "toilet" and "従業員" not in (r.name or "")]
+    if not wc:
+        return None
+    cs = list(plan.outline.exterior.simplify(300).coords)
+    faces = [LineString(k) for k in zip(cs[:-1], cs[1:]) if math.dist(*k) >= 3000]
+    turn = 1 if plan.outline.exterior.is_ccw else -1
+    out = lambda g: ((g.coords[1][1] - g.coords[0][1]) / g.length * turn, (g.coords[0][0] - g.coords[1][0]) / g.length * turn)     # 外向きの向き
+    front = out(min(faces, key=lambda g: min(g.distance(w) for w in wc)))
+    dot = lambda a, b: a[0] * b[0] + a[1] * b[1]
+    if dot(out(min(faces, key=lambda g: g.distance(Point(p)))), front) > -0.9:
+        return None
+    best = None
+    for g in faces:
+        q = g.interpolate(g.project(Point(c)))
+        d = math.dist((q.x, q.y), c)
+        if abs(dot(out(g), front)) < 0.3 and dot(out(g), (q.x - c[0], q.y - c[1])) > 0.9 * d and d <= rules.SIDE_EXIT_MAX * 1000 \
+                and not outdoor.on_party_wall(plan, q) and clear(q) and (best is None or d < best[0]):
+            best = (d, (q.x, q.y))
+    return best and best[1]
+
+
 def _outfall_clear(plan, ts, sleeves=None):
     """器具群から外壁への出口。冷凍庫・冷蔵庫・屋外扱いの室を横切らない最寄りの外壁上の点を選ぶ。
     sleeves（基礎梁の貫通孔の位置）があれば、出口はその孔に限る（ドリームホープ館 S13: 特記以外の梁貫通孔は不可）。"""
@@ -1969,10 +2001,10 @@ def _outfall_clear(plan, ts, sleeves=None):
     cands = sorted((p for p in (ext.interpolate(i / n, normalized=True) for i in range(n)) if not outdoor.on_party_wall(plan, p)
                     and not outdoor.on_cap(caps, (p.x, p.y), rules.CAP_EXIT_GAP)),
                    key=lambda p: math.hypot(p.x - cx, p.y - cy))
+    clear = lambda p: not any(LineString([(cx, cy), (p.x, p.y)]).intersects(a) for a in avoid)
     for p in cands[:60]:
-        ln = LineString([(cx, cy), (p.x, p.y)])
-        if not any(ln.intersects(a) for a in avoid):
-            return (p.x, p.y)
+        if clear(p):
+            return _off_back_wall(plan, (p.x, p.y), (cx, cy), clear) or (p.x, p.y)
     return _outfall(plan, ts)
 
 
