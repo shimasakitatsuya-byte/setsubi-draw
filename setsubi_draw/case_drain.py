@@ -228,9 +228,10 @@ JOIN_FEW = 2             # この数以下の排水点しかない系統は、�
 JOIN_REACH = 12000       # つなぐ相手までの距離の上限 [mm]
 
 
-def _join_small(groups):
+def _join_small(groups, max_run=None):
     """排水点が1〜2か所だけの系統は、単独で作業室の床下を横切らせず、近くの系統へつなぐ
-    （日南平野: 売場の壁際に1か所だけ離れた冷ケースを、8.9m 先の系統へ壁沿いにつなぎ、全体で2系統）。"""
+    （日南平野: 売場の壁際に1か所だけ離れた冷ケースを、8.9m 先の系統へ壁沿いにつなぎ、全体で2系統）。
+    max_run [mm] があれば、つないだ系統の端から端までがそれを超えるときはつながない（床下の落差が取れない）。"""
     groups = [list(g) for g in groups]
     for g in sorted(groups, key=len):
         if len(g) > JOIN_FEW:
@@ -238,6 +239,9 @@ def _join_small(groups):
         near = [(min(math.dist(p, q) for p in g for q in h), i) for i, h in enumerate(groups) if h is not g]
         if near and min(near)[0] <= JOIN_REACH:
             h = groups[min(near)[1]]
+            k = [tuple(p) for p in h + g]
+            if max_run and min(_longest(p, k) for p in k) > max_run:
+                continue
             h.extend(g)
             groups = [k for k in groups if k is not g]
     return groups
@@ -246,6 +250,22 @@ def _join_small(groups):
 def _near_hole(g, holes):
     """排水点の組 g から直角に曲がって届く長さが最も短い (排水点, 孔)。"""
     return min(((p, h) for p in g for h in holes), key=lambda t: abs(t[0][0] - t[1][0]) + abs(t[0][1] - t[1][1]))
+
+
+def _by_hole(groups, slv):
+    """床下で1本にまとめる系統ごとの排水点 {出口の孔: [排水点, ...]}。"""
+    by = {}
+    for g in _join_small(groups):
+        by.setdefault(_near_hole(g, slv)[1], []).extend(g)
+    return by
+
+
+def wanted_holes(plan, pts, holes):
+    """空いている基礎梁の孔 holes のうち、冷ケースの横主管が出口に使う孔。室の排水を後から分けるときに、先に取らないための物。"""
+    slv = back_holes(plan, [tuple(p) for p in holes]) if holes and pts else []
+    if not slv:
+        return []
+    return sorted({_near_hole(k, slv)[1] for g in _by_hole(_cluster(pts, rules.CASE_CLUSTER * 1000), slv).values() for k in split_long(g, slv)})
 
 
 def route(R, plan, pts, sleeves=None, riser_fl=None, main_min=None, proposed=False, used=()):
@@ -261,9 +281,7 @@ def route(R, plan, pts, sleeves=None, riser_fl=None, main_min=None, proposed=Fal
     n_back = 0                                 # 作業室・倉庫側の外壁へ出した系統の数
     groups = _cluster(pts, rules.CASE_CLUSTER * 1000)
     if slv and main_min:                       # 同じ孔から出る系統は、床下で1本にまとめる（嬉野の設備図は北側と南側の2系統）
-        by = {}
-        for g in _join_small(groups):
-            by.setdefault(_near_hole(g, slv)[1], []).extend(g)
+        by = _by_hole(groups, slv)
         used = [h for h in back_holes(plan, slv + [tuple(p) for p in used]) if h not in slv] if used else []
         groups = []
         for g in by.values():
@@ -276,6 +294,8 @@ def route(R, plan, pts, sleeves=None, riser_fl=None, main_min=None, proposed=Fal
             R.warnings.append(f"冷ケースの横主管を1系統にすると床下が {CASE_SPLIT_RUN // 1000}m を超えるので、系統を分けました。出口の孔 {'・'.join(f'({x:.0f}, {y:.0f})' for x, y in both)} は、室の排水にも割り当てた孔です。"
                               "1つの孔に2本は通せないので、室の排水を隣の孔か屋内の合流にまとめて孔を空けるか、孔を足すかを、構造設計者と決めてください（箕面森町の設備図は、作業室側の孔1つを冷ケース専用にしていた）。")
     else:
+        if main_min:                           # 孔の指定がない店も、離れた1〜2か所は近くの系統へつなぐ（大町・都農の設備図は2系統で、図は4系統だった）
+            groups = _join_small(groups, CASE_SPLIT_RUN)
         groups = [(g, slv) for g in groups]
     all_ = slv
     for g, slv in groups:

@@ -411,7 +411,9 @@ def drain(R, plan, outlets, grease=None, label="汚水・雑排水", sewer_depth
         if ask or (known and not slope and getattr(plan, "gentle_sewer", False)):
             dirs_ = _trunk_dirs(rg, sD, pos, obst) if trunk else [(s, w, *rg.fwd(s, sD)) for s, w in pos]
             room = (lmax - max(d_ + lost.get(s, 0.0) for s, _, _, d_ in dirs_)) / 1000 * S
-            if ask or room < rules.RELAY_MARGIN:
+            guess = getattr(plan, "sewer_depth_assumed", False)
+            line = rules.RELAY_MARGIN_ASSUMED if guess else rules.RELAY_MARGIN
+            if ask or room < line:
                 thin, sD = None if ask else max(room, 0.0), near_pit      # 圧送管は勾配が要らないので、最終桝を移さず、公共桝に近い所へ送る
                 relay = _relay_point(rg, pos, sD, trunk, obst)
     spare = _spare_holes(rg, holes or [], [s for s, _ in pos] + [sD])
@@ -470,8 +472,10 @@ def drain(R, plan, outlets, grease=None, label="汚水・雑排水", sewer_depth
                      + ("" if site.get("sewer_relay") else "槽の位置は、" + ("公共桝に近い外周の端" if abs(d - sD) <= 1 else "最後に流れ込む桝のすぐ下流")
                         + "に仮に置きました（建物条件 site_points.sewer_relay で指定できます）。"))
         if thin is not None:
-            notes.append(f"1/100 の自然流下でも計算では公共桝に届きますが、余裕が約{thin:.2f}m と {rules.RELAY_MARGIN:g}m より小さいので、中継ポンプ槽にしました"
-                         "（橿原豊田の設備図と同じ選び方。0.3m以上の今宿・上熊本・花巻は自然流下）。公共桝の管底を実測して十分深ければ、自然流下にできます（法令順守版は自然流下で描く。要確認）。")
+            notes.append(f"1/100 の自然流下でも計算では公共桝に届きますが、余裕が約{thin:.2f}m と {line:g}m より小さいので、中継ポンプ槽にしました"
+                         + (f"（公共桝の深さ GL-{known:.2f}m は仮定。同じように仮定した山鹿と間々田の設備図は、余裕 0.4〜0.7m の計算でも中継ポンプ槽で、間々田の公共桝は仮定より0.65m浅い GL-1.95m だった）。"
+                            if guess else "（橿原豊田の設備図と同じ選び方。0.3m以上の今宿・上熊本・花巻は自然流下）。")
+                         + "公共桝の管底を実測して十分深ければ、自然流下にできます（法令順守版は自然流下で描く。要確認）。")
     elif drawn:
         dps = [rg.proj(q) for q in drawn]
         dest = {}
@@ -971,9 +975,9 @@ def free_wall(plan, line):
     return line if rest.is_empty else rest
 
 
-def rain(R, plan, downspouts=None, roof_area=None, outfall=None, septic=False, how=None, ditch=False, cold=False):
+def rain(R, plan, downspouts=None, roof_area=None, outfall=None, septic=False, how=None, ditch=False, cold=False, main_note=""):
     """雨水: 竪樋（なければ長辺の外壁に間隔 DOWNSPOUT_SPACING で仮定）から外周の雨水管で放流先へ。
-    ditch=True（TRIAL標準）: 外周管でまとめず、竪樋ごとに雨水桝を経て最寄りの側溝へ短く接続する（郡山八山田 機械-03）。"""
+    ditch=True: 外周管でまとめず、竪樋ごとに雨水桝を経て最寄りの側溝へ短く接続する（郡山八山田 機械-03）。"""
     rg = Ring(ring_of(plan, _off(plan, "rain_offset", rules.RAIN_OFFSET)))
     A = roof_area or plan.outline.area / 1e6
     how = how or "屋根伏図の竪樋"
@@ -1045,13 +1049,14 @@ def rain(R, plan, downspouts=None, roof_area=None, outfall=None, septic=False, h
             R.sources.setdefault((round(q[0]), round(q[1])), []).append("雨水桝（泥だめ150以上）→ 側溝へ接続")
             R.routes.setdefault("RD", []).append(Route("RD", q, [], [segs[-1]]))
         R.warnings.append(f"雨水は{how}（{len(downspouts)} 本、1本あたり屋根 {w:.0f}m²）から、竪樋ごとに雨水桝を経て最寄りの側溝へ"
-                          f"{stub}A（勾配1/{round(1 / rules.RAIN_SLOPE)}、降雨強度 {rules.RAIN_INTENSITY:.0f}mm/h の雨水横管の許容屋根面積で選定）で短く接続しました（TRIAL標準。外周の雨水管でまとめない。郡山八山田 機械-03「側溝へ接続」）。"
+                          f"{stub}A（勾配1/{round(1 / rules.RAIN_SLOPE)}、降雨強度 {rules.RAIN_INTENSITY:.0f}mm/h の雨水横管の許容屋根面積で選定）で短く接続しました（外周の雨水管でまとめない。郡山八山田 機械-03「側溝へ接続」）。"
                           "側溝・集水桝の位置は外構図で確認してください。"
                           + ("寒冷地のため樋に電熱ヒーターを設けてください。" if cold else ""))
         return
     if outfall is None:
         # 浄化槽の位置は雨水の放流先にしない（雨水を浄化槽に入れない）
-        outfall = site.get("rain") or (None if septic else site.get("sewer"))
+        # TRIAL（main_note）は側溝・調整池へ流すので、放流先が分からなくても公共汚水桝へはつながない
+        outfall = site.get("rain") or (None if septic or main_note else site.get("sewer"))
     pos_all = [(rg.proj(p), w) for p in downspouts]
     # 放流先が複数（例: 伊達保原 機械-03 の西・東の開発桝と北の集水桝）なら、竪樋を外周に沿って近い放流先へ分ける
     outs = [tuple(o) for o in outfall] if outfall and isinstance(outfall[0], (tuple, list)) else ([tuple(outfall)] if outfall else [None])
@@ -1094,7 +1099,7 @@ def rain(R, plan, downspouts=None, roof_area=None, outfall=None, septic=False, h
         pD = rg.pt(sD)
         R.sources.setdefault((round(pD[0]), round(pD[1])), []).append("最終雨水桝")
         if outfall:
-            segs.append((pD, tuple(outfall), "RD 接続"))
+            segs.append((pD, tuple(outfall), f"RD {max(100, rain_size(sum(ws for _, ws in pos)))}A 1/{round(1 / rules.RAIN_SLOPE)}"))
             R.sources.setdefault(tuple(round(v) for v in outfall), []).append(
                 "雨水放流先（配置図）" if site.get("rain") or len(groups) > 1 else "雨水放流先（公設桝・側溝は配置図で確認）")
         R.routes.setdefault("RD", []).append(Route("RD", pD, [], segs))
@@ -1103,7 +1108,8 @@ def rain(R, plan, downspouts=None, roof_area=None, outfall=None, septic=False, h
     R.warnings.append(f"雨水は{how}（{len(downspouts)} 本、1本あたり屋根 {w:.0f}m²）から外周の雨水管（外壁から"
                       f"{rules.RAIN_OFFSET:.1f}m）・雨水桝で放流先へ流しました。管径は SHASE-S206 の雨水横管"
                       f"（勾配1/{round(1 / getattr(rules, 'RAIN_SLOPE', 0.01))}、降雨強度 {rules.RAIN_INTENSITY:.0f}mm/h）の許容屋根面積で選定。汚水とは分流"
-                      "（放流先・降雨強度は所管の下水道・道路管理者で確認）。")
+                      "（放流先・降雨強度は所管の下水道・道路管理者で確認）。" + main_note
+                      + ("" if outs[0] or not main_note else "放流先（側溝・調整池・地下貯留）の位置が分からないので、最終の桝までを描きました。外構図・開発図で確かめ、site_points の rain に入れてください。"))
 
 
 def water_entry(R, plan, meter_xy, entry_xy, cold=False, frost_depth=0.0, label="量水器（配置図）", via=(), depth=0.0, size=0):

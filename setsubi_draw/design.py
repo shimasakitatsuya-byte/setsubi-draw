@@ -52,6 +52,7 @@ class Options:
     law: bool = False                 # 法令順守版（建物条件 drawing_mode。modes.py）
     warm: bool = False                # TRIAL の温暖地の大きい店（owner_std.is_warm_large）
     cold_six: bool = False            # 上のうち、売場の排気扇を2台にまとめない店（owner_std.is_cold_six_fans）
+    design_date: str = ""             # 意匠図のいちばん新しい日付（建物条件 design_date）
     cold_early: bool = False          # TRIAL の寒冷地の大きい店で、意匠図が2019年まで（owner_std.is_cold_early）
     cold_large: bool = False          # TRIAL の寒冷地の大きい店
     kinki: bool = False               # TRIAL の近畿の大きい店（owner_std.is_kinki）
@@ -76,7 +77,7 @@ class Options:
                    sp_exclude=tuple(getattr(c, "sp_exclude", None) or ()), sp_exclude_basis=getattr(c, "sp_exclude_basis", ""),
                    sp_points=[tuple(p[:2]) for p in getattr(c, "sp_points", None) or []] if getattr(c, "sp_points_fixed", False) else [],
                    law=getattr(c, "drawing_mode", "") == "law",
-                   warm=owner_std.is_warm_large(c), kinki=owner_std.is_kinki(c), cold_early=owner_std.is_cold_early(c), cold_six=owner_std.is_cold_six_fans(c), cold_large=owner_std.is_cold_large(c),
+                   warm=owner_std.is_warm_large(c), kinki=owner_std.is_kinki(c), cold_early=owner_std.is_cold_early(c), design_date=str(getattr(c, "design_date", "") or ""), cold_six=owner_std.is_cold_six_fans(c), cold_large=owner_std.is_cold_large(c),
                    small=owner_std.small_tier(c.total_area) if owner_std.is_trial(c) else 0,
                    store_transfer=c.store_transfer if getattr(c, "store_transfer", None) is not None else
                    not ((getattr(c, "cold_region", False) or (owner_std.is_trial(c) and owner_std.is_small(c.total_area))) and any(v.get("wall") for v in getattr(c, "vent_units", None) or [])),
@@ -449,7 +450,8 @@ def design_rooms(plan: Plan, opt: Options):
             ach = owner_std.ach_m3h(nm_, A, room.ceiling_h, opt.small, opt.warm or opt.cold_early)
             m2 = owner_std.m2_m3h(nm_, A) if opt.warm else None
             if hit and "喫煙" in hit[0] and opt.warm:
-                hit = (hit[0], owner_std.smoking_warm(plan.rooms), hit[2], "FE 消音型の排気ファン（温暖地の大きい店。800〜1,200 と店で分かれる）")
+                hit = (hit[0], owner_std.smoking_warm(plan.rooms, opt.design_date), hit[2],
+                       "FE 消音型の排気ファン（温暖地の大きい店。意匠図が2019年10月までの7店は 1,000〜1,200、2020年からの5店は 800）")
             elif opt.warm and any(k in nm_ for k, _ in owner_std.VENT_FIX_WARM):
                 hit = ("授乳", next(v for k, v in owner_std.VENT_FIX_WARM if k in nm_), 0, "FE 天井換気扇（箕面森町・日向日知屋・都農）")
             elif hit and "喫煙" in hit[0] and opt.cold_early:
