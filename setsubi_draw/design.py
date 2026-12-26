@@ -47,6 +47,7 @@ class Options:
     sp_exclude: tuple = ()             # 図面で「スプリンクラー設置なし」の室
     sp_exclude_basis: str = ""
     sp_points: list = field(default_factory=list)    # 図面のスプリンクラーのヘッド（建物条件 sp_points。sp_points_fixed のときだけ）
+    sp_drawn_pitch: float = 0.0                      # 図面のヘッドのふつうの間隔 [mm]（参考の sp_points から。0=不明）
     store_inlets: bool = False        # 作業室・惣菜の外気を倉庫の給気口から取る（建物条件 store_inlets）
     store_transfer: bool = True       # 倉庫（100m2以上）の換気扇・送風機を置く（TRIAL標準。おいらせの答えにはない）
     law: bool = False                 # 法令順守版（建物条件 drawing_mode。modes.py）
@@ -78,6 +79,7 @@ class Options:
                    aux_points=list(getattr(c, "aux_points", None) or []),
                    sp_exclude=tuple(getattr(c, "sp_exclude", None) or ()), sp_exclude_basis=getattr(c, "sp_exclude_basis", ""),
                    sp_points=[tuple(p[:2]) for p in getattr(c, "sp_points", None) or []] if getattr(c, "sp_points_fixed", False) else [],
+                   sp_drawn_pitch=_drawn_pitch(getattr(c, "sp_points", None) or []),
                    law=getattr(c, "drawing_mode", "") == "law",
                    warm=owner_std.is_warm_large(c), kinki=owner_std.is_kinki(c), chugoku=owner_std.is_chugoku(c), kyushu=owner_std.is_kyushu(c), cold_early=owner_std.is_cold_early(c), design_date=str(getattr(c, "design_date", "") or ""), cold_six=owner_std.is_cold_six_fans(c), cold_large=owner_std.is_cold_large(c),
                    small=owner_std.small_tier(c.total_area) if owner_std.is_trial(c) else 0,
@@ -262,8 +264,20 @@ def _sp_column_grid(room: Room, r_mm: float, grid, pair=False, pitch=None):
     return best[0]
 
 
-def _wide_pitch(grid, r_mm):
-    """柱の間隔が広い（約10m）2.6m型の店の、ヘッドの間隔の上限 [mm]。ほかの店は None。"""
+def _drawn_pitch(points) -> float:
+    """意匠図に描かれたヘッドのふつうの間隔 [mm]: 近い4個までの距離の平均の、中央値。50個より少なければ 0。"""
+    P = [tuple(p[:2]) for p in points]
+    if len(P) < 50:
+        return 0.0
+    near = sorted(sum(sorted(math.dist(p, q) for j, q in enumerate(P) if j != i)[:4]) / 4 for i, p in enumerate(P))
+    return near[len(near) // 2]
+
+
+def _wide_pitch(grid, r_mm, drawn=0.0):
+    """柱の間隔が広い（約10m）2.6m型の店の、ヘッドの間隔の上限 [mm]。ほかの店は None。
+    意匠図のヘッドがそれより広い間隔で描かれている店（新唐津: 柱10.8m に3列、3.64m）は、図面の割り方を優先して上限を設けない（1店だけの根拠の決まりのため）。"""
+    if drawn > rules.SP_WIDE_PITCH * 1.1:
+        return None
     if r_mm >= rules.SP_PAIR_MAX_R * 1000 or not grid or not grid[0] or not grid[1]:
         return None
     med = max(sorted(b - a for a, b in zip(g[:-1], g[1:]))[(len(g) - 1) // 2] for g in grid if len(g) > 1)
@@ -874,7 +888,7 @@ def design_rooms(plan: Plan, opt: Options):
                                          "高感度型（r=2.6m、建物条件 hs_sprinkler）なら 2.8m × 4.1〜4.4m に広がる）。"))
             if pts is None and getattr(plan, "sp_layout", rules.SP_LAYOUT) == "column" and grid and A >= rules.SP_GRID_MIN_AREA:
                 pts = _sp_column_grid(room, r, grid, pair=opt.owner == owner_std.TRIAL and not opt.law and u == "shop" and r < rules.SP_PAIR_MAX_R * 1000,
-                                      pitch=_wide_pitch(grid, r) if opt.owner == owner_std.TRIAL and not opt.law and u in ("shop", "storage") else None)
+                                      pitch=_wide_pitch(grid, r, opt.sp_drawn_pitch) if opt.owner == owner_std.TRIAL and not opt.law and u in ("shop", "storage") else None)
                 if pts is not None:
                     pts = _fill_sp(room, r, pts)
                     on_ = getattr(room, "_sp_pair", False) and sum(1 for x in {round(p[0]) for p in pts} if any(abs(x - g) < 300 for g in grid[0])) + sum(
@@ -909,6 +923,7 @@ def design_rooms(plan: Plan, opt: Options):
     # ---- 屋内消火栓（令11条3項: ホース接続口まで水平距離25m/15m）
     if opt.hydrant:
         terms["FH"] = _place_hydrants(plan, rules.FH_RADIUS[opt.hydrant_type] * 1000)
+    _heads_inside(plan, terms)
     if opt.sprinkler and opt.law:
         _fill_sp_gaps(plan, designs, terms, drawn=bool(opt.sp_points))
     # ---- 補助散水栓（規則13条の6第4項）: SPヘッドを設けない部分をSP配管から包含
@@ -996,6 +1011,22 @@ def _assign_sp(plan, points):
         if room is not None:
             out.setdefault(room.id, []).append((x, y))
     return out
+
+
+def _heads_inside(plan, terms):
+    """斜めの外壁の近くで、柱の割り付けの点が建物の外に出たヘッドを、壁から 0.3m 内側へ寄せる（新唐津: 倉庫の斜めの壁で 0.7m 外に出て、管がつながらなかった）。"""
+    heads = [t for t in terms.get("SP", []) if t.label != "補助散水栓"]
+    outline = getattr(plan, "outline", None)
+    inner = outline.buffer(-300) if heads and outline is not None else None
+    if inner is None or inner.is_empty:
+        return 0
+    n = 0
+    for t in heads:
+        p = Point(t.x, t.y)
+        if not outline.contains(p):
+            q = nearest_points(inner, p)[0]
+            t.x, t.y, n = q.x, q.y, n + 1
+    return n
 
 
 def _fill_sp_gaps(plan, designs, terms, drawn=False):

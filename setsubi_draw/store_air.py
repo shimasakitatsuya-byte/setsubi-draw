@@ -851,7 +851,15 @@ def place(R, plan, designs, supply_fans=None, small=False, practice=False, inlet
             if cand and (best is None or len(cand) > len(best)):
                 best, (nx, ny) = cand, ((b[1] - a[1]) / ln.length, (a[0] - b[0]) / ln.length)
         mark = [Point(p[0], p[1]) for p in getattr(cond, "shop_inlets", None) or []]
-        if mark and len(mark) != n:
+        fixed = bool(mark) and bool(getattr(cond, "shop_inlets_fixed", False))
+        if fixed and any(ext.distance(p) > 900 for p in mark):
+            raise ValueError("shop_inlets の点が外壁の近くにありません")
+        if fixed and len(mark) != n:
+            n_calc, n = n, (len(mark) if practice else max(n, len(mark)))
+            R.warnings.append(f"図面の売場の給気口の印は {len(mark)} か所、計算では {n_calc} か所です。図面を優先して印の位置に置き、"
+                              + (f"合計の風量 {Q:.0f} m3/h を {n} か所で分けました。" if n == len(mark)
+                                 else f"足りない {n - len(mark)} か所を印のない外壁に足しました（法令順守版）。"))
+        elif mark and len(mark) != n:
             R.warnings.append(f"図面の売場の給気口の印は {len(mark)} か所ですが、計算では {n} か所です。位置は自動で決めました。数を確かめてください。")
         elif mark and any(ext.distance(p) > 900 for p in mark):
             raise ValueError("shop_inlets の点が外壁の近くにありません")
@@ -869,8 +877,19 @@ def place(R, plan, designs, supply_fans=None, small=False, practice=False, inlet
             nx, ny = (y1 - y0) / math.dist((x0, y0), (x1, y1)), (x0 - x1) / math.dist((x0, y0), (x1, y1))
         else:
             pref = []
-        if best:
-            far = sorted(best, key=lambda p: -min(math.dist((p.x, p.y), f[:2]) for f in fans))
+        if fixed:
+            pref = [ext.interpolate(ext.project(p)) for p in mark]
+            near = [p for p in pref if not ok(p, over=True)]
+            if near:
+                R.warnings.append(f"図面の印の給気口 {len(near)} か所は、排気口から {rules.AIR_INTAKE_CLEAR / 1000:g}m 以上離れていないか、売場の外壁から外れています。位置を設計者に確かめてください。")
+            for p in sorted(best or [], key=lambda p: -min(math.dist((p.x, p.y), f[:2]) for f in fans)):
+                if len(pref) >= n:
+                    break
+                if all(p.distance(o) >= 1500 for o in pref):
+                    pref.append(p)
+            n = len(pref)
+        if best or pref:
+            far = sorted(best or [], key=lambda p: -min(math.dist((p.x, p.y), f[:2]) for f in fans))
             sel = []
             for gap in (2500, 1500, 1000):
                 sel = []
@@ -885,6 +904,10 @@ def place(R, plan, designs, supply_fans=None, small=False, practice=False, inlet
             a = grille(Q / n, 1.25)
             c = Point(plan.outline.centroid)
             for p in sel:
+                if fixed:                # 印と足した所が別の壁になることがあるので、点ごとに外壁の面の向きを使う
+                    sg = min((LineString(k) for k in zip(cs[:-1], cs[1:])), key=lambda g: g.distance(p))
+                    (x0, y0), (x1, y1) = sg.coords
+                    nx, ny = (y1 - y0) / sg.length, (x0 - x1) / sg.length
                 q = min((Point(p.x + sx * 700 * nx, p.y + sx * 700 * ny) for sx in (1, -1)), key=lambda k: k.distance(c))
                 rid = min(shops, key=lambda r: r.poly.distance(p)).id
                 t = Terminal("OA", q.x, q.y, rid, Q / n, "給気口")
