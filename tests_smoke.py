@@ -1262,4 +1262,8 @@ assert os_.is_kyushu(_cy) and not os_.is_kyushu(dataclasses.replace(_cy, prefect
 assert [os_.ac_kw("精肉作業室", 50.9, warm=w_, date=d_) for w_, d_ in ((True, "2019-04-08"), (True, "2020-01-09"), (True, ""))] == [10.0, 12.5, 12.5]
 _in34 = [dict(a_, at=[[0, 0], [1, 1]]) for a_ in un15_(17)]
 assert len(os_.shop_ac_count(_in34, sh15_(3832.8), True, True)[0]) == 17 and len(os_.shop_ac_count(un15_(17), sh15_(3832.8), True, True)[0]) == 16      # 室内機まで描かれた店は減らさない
+# 防火区画の線が外形の入隅の角で終わり、壁の厚さ（0.2m）だけ届かない図でも、区画を分ける。角から遠い線は分けない
+_cn = Ns_(outline=__import__("shapely.geometry", fromlist=["Polygon"]).Polygon([(0, 0), (74000, 0), (74000, 71200), (41400, 71200), (41400, 78700), (0, 78700)]))
+_cp = lambda y_, x_=41200: len(_en._compartments(Ns_(outline=_cn.outline, fire_lines=[LineString([(x_, 0), (x_, y_)])])))
+assert _cp(71000) == 2 and _cp(71000, 40000) == 1 and _cp(50000) == 1
 print("OK 千代田の答え合わせ")
