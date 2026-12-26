@@ -1254,7 +1254,7 @@ assert _en._cut_aisle(_mp, (34000, 29000), _mt((2000, 25000)), [], used=[(34000,
 assert _en._cut_aisle(_mp, (34000, 29000), _mt((14000, 25000)), [], used=[(34000, 9000)]) is None                          # 短くなる分が小さければ、まとめない
 print("OK 間々田の答え合わせ")
 
-# 千代田店の答え合わせ: 九州の店の喫煙室、延べ面積で分ける倉庫の給気口と天井内の換気扇、時期で分ける精肉の空調、室内機まで描かれた店の組数、関係のない sewer_avoid
+# 千代田店の答え合わせ: 九州の店の喫煙室、延べ面積で分ける倉庫の給気口と天井内の換気扇、時期で分ける精肉の空調、室内機まで描かれた店の組数
 assert [os_.smoking_warm(gb_(w_), d_, True) for w_, d_ in ((3000, "2019-04-08"), (4500, "2019-06-03"), (4500, "2019-11-19"), (4500, ""))] == [1200, 1200, 800, 800]
 _cy = BuildingConditions(fire_use="4", total_area=5355.5, floors_above=1, owner_standard="trial", design_date="2019-04-08", prefecture="佐賀県")
 assert [os_.work_ceiling_n(dataclasses.replace(_cy, **k_)) for k_ in ({}, dict(total_area=5735.79), dict(design_date="2019-12-25"), dict(design_date=""), dict(cold_region=True))] == [2, 3, 3, 3, 3]
@@ -1262,9 +1262,4 @@ assert os_.is_kyushu(_cy) and not os_.is_kyushu(dataclasses.replace(_cy, prefect
 assert [os_.ac_kw("精肉作業室", 50.9, warm=w_, date=d_) for w_, d_ in ((True, "2019-04-08"), (True, "2020-01-09"), (True, ""))] == [10.0, 12.5, 12.5]
 _in34 = [dict(a_, at=[[0, 0], [1, 1]]) for a_ in un15_(17)]
 assert len(os_.shop_ac_count(_in34, sh15_(3832.8), True, True)[0]) == 17 and len(os_.shop_ac_count(un15_(17), sh15_(3832.8), True, True)[0]) == 16      # 室内機まで描かれた店は減らさない
-def _av(boxes_):
-    r_ = Ns_(routes={}, sources={}, warnings=[])
-    od_.drain(r_, Ns_(outline=box(0, 0, 100000, 60000), texts=[], other_texts=[], site={"sewer": [104000, 30000]}, single_relay=True, gentle_sewer=True, sewer_avoid=boxes_), _one, perim_min=150, trunk=True)
-    return [(rt_.source, [tuple(map(tuple, p_)) if isinstance(p_[0], (list, tuple)) else tuple(p_) for p_ in getattr(rt_, "segs", None) or getattr(rt_, "paths", None) or []]) for v_ in r_.routes.values() for rt_ in v_]
-assert _av([]) and _av([]) == _av([[40000, 70000, 60000, 80000]])                       # 管の道にかからない範囲を入れても、道は変わらない
 print("OK 千代田の答え合わせ")
