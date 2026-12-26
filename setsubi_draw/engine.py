@@ -273,7 +273,7 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
     opt = design.Options.from_conditions(cond, judg)
     ac_diff, shop_ac, grid_note, roof_n = [], "", "", 0
     if owner_std.is_trial(cond) and opt.ac_units:
-        opt.ac_units, ac_diff = owner_std.standard_ac(opt.ac_units, {r.name: r.area_m2 for r in plan.rooms}, opt.small, opt.warm, opt.cold_large, opt.kinki)
+        opt.ac_units, ac_diff = owner_std.standard_ac(opt.ac_units, {r.name: r.area_m2 for r in plan.rooms}, opt.small, opt.warm, opt.cold_large, opt.kinki, opt.design_date)
         opt.ac_units, shop_ac = owner_std.shop_ac_count(opt.ac_units, [r for r in plan.rooms if r.use == "shop"],
                                                         (opt.warm or opt.cold_early) and getattr(cond, "drawing_mode", "") == modes.PRACTICE, opt.warm or opt.cold_early,
                                                         bool(getattr(cond, "desiccant", None)) or any("デシカント" in t.text for t in list(plan.texts) + list(getattr(plan, "other_texts", None) or [])))

@@ -55,6 +55,7 @@ class Options:
     design_date: str = ""             # 意匠図のいちばん新しい日付（建物条件 design_date）
     cold_early: bool = False          # TRIAL の寒冷地の大きい店で、意匠図が2019年まで（owner_std.is_cold_early）
     cold_large: bool = False          # TRIAL の寒冷地の大きい店
+    kyushu: bool = False              # TRIAL の九州の大きい店（owner_std.is_kyushu）
     kinki: bool = False               # TRIAL の近畿の大きい店（owner_std.is_kinki）
     small: int = 0                    # TRIAL の小型店（延べ 3,000m2 未満）の値の組（owner_std.small_tier）。0 = 小型店でない
     store_rules: bool = True          # 物販店舗（TRIAL等）の売場の実績値を使う（売場に換気扇なし・25kWツイン）
@@ -77,7 +78,7 @@ class Options:
                    sp_exclude=tuple(getattr(c, "sp_exclude", None) or ()), sp_exclude_basis=getattr(c, "sp_exclude_basis", ""),
                    sp_points=[tuple(p[:2]) for p in getattr(c, "sp_points", None) or []] if getattr(c, "sp_points_fixed", False) else [],
                    law=getattr(c, "drawing_mode", "") == "law",
-                   warm=owner_std.is_warm_large(c), kinki=owner_std.is_kinki(c), cold_early=owner_std.is_cold_early(c), design_date=str(getattr(c, "design_date", "") or ""), cold_six=owner_std.is_cold_six_fans(c), cold_large=owner_std.is_cold_large(c),
+                   warm=owner_std.is_warm_large(c), kinki=owner_std.is_kinki(c), kyushu=owner_std.is_kyushu(c), cold_early=owner_std.is_cold_early(c), design_date=str(getattr(c, "design_date", "") or ""), cold_six=owner_std.is_cold_six_fans(c), cold_large=owner_std.is_cold_large(c),
                    small=owner_std.small_tier(c.total_area) if owner_std.is_trial(c) else 0,
                    store_transfer=c.store_transfer if getattr(c, "store_transfer", None) is not None else
                    not ((getattr(c, "cold_region", False) or (owner_std.is_trial(c) and owner_std.is_small(c.total_area))) and any(v.get("wall") for v in getattr(c, "vent_units", None) or [])),
@@ -450,8 +451,8 @@ def design_rooms(plan: Plan, opt: Options):
             ach = owner_std.ach_m3h(nm_, A, room.ceiling_h, opt.small, opt.warm or opt.cold_early)
             m2 = owner_std.m2_m3h(nm_, A) if opt.warm else None
             if hit and "喫煙" in hit[0] and opt.warm:
-                hit = (hit[0], owner_std.smoking_warm(plan.rooms, opt.design_date), hit[2],
-                       "FE 消音型の排気ファン（温暖地の大きい店。意匠図が2019年10月までの7店は 1,000〜1,200、2020年からの5店は 800）")
+                hit = (hit[0], owner_std.smoking_warm(plan.rooms, opt.design_date, opt.kyushu), hit[2],
+                       "FE 消音型の排気ファン（温暖地の大きい店。意匠図が2019年10月までの8店は 1,000〜1,200、2020年からの5店は 800）")
             elif opt.warm and any(k in nm_ for k, _ in owner_std.VENT_FIX_WARM):
                 hit = ("授乳", next(v for k, v in owner_std.VENT_FIX_WARM if k in nm_), 0, "FE 天井換気扇（箕面森町・日向日知屋・都農）")
             elif hit and "喫煙" in hit[0] and opt.cold_early:
@@ -686,7 +687,7 @@ def design_rooms(plan: Plan, opt: Options):
             unit = next(c for c in rules.INDOOR_UNIT_KW if c >= kw / n - 1e-6) if kw / n <= rules.INDOOR_UNIT_KW[-1] else rules.INDOOR_UNIT_KW[-1]
             if is_store:
                 unit = rules.SHOP_PAC_KW
-            t_kw = owner_std.ac_kw(room.name, A, opt.small, opt.warm, opt.cold_large, opt.kinki) if opt.owner == owner_std.TRIAL and not is_store else None
+            t_kw = owner_std.ac_kw(room.name, A, opt.small, opt.warm, opt.cold_large, opt.kinki, opt.design_date) if opt.owner == owner_std.TRIAL and not is_store else None
             if t_kw:
                 n, unit = 1, t_kw
                 d.warnings.append(f"空調の能力 {t_kw:g}kW は、TRIALの過去の機器表の能力÷面積から決めた目安です（負荷計算ではありません）。"

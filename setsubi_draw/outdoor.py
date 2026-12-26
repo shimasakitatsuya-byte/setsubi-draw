@@ -355,7 +355,9 @@ def drain(R, plan, outlets, grease=None, label="汚水・雑排水", sewer_depth
     # 冷凍機の基礎など、上から掘り返せない範囲を避ける（都農の答え: 建物の角の先を回って浄化槽へ入れ、冷凍機置場の下を通さない）
     around = None                          # 避ける範囲を回った道の全長 [mm]（いちばん遠い出口から放流先まで）
     if getattr(plan, "sewer_avoid", None) and site.get("sewer") and not via and not site.get("sewer_relay"):
-        got = _avoiding(plan, rg, pos, tuple(site["sewer"]), sD, lost, trunk, obst)
+        # いまの最終桝からまっすぐ行く管が避ける範囲にかからなければ、道は変えない（千代田: 関係のない範囲を入れただけで、最終桝が建物の角へ移って約36m戻った）
+        line = LineString([rg.pt(sD), site["sewer"]])
+        got = any(line.intersects(box(*x)) for x in plan.sewer_avoid) and _avoiding(plan, rg, pos, tuple(site["sewer"]), sD, lost, trunk, obst)
         if got:
             around = got[2]
             if got[0] != sD or got[1]:
