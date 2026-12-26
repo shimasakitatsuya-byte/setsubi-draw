@@ -187,6 +187,17 @@ def is_warm_early(date) -> bool:
     return "" < str(date or "") < WARM_EARLY_UNTIL
 
 
+# 温暖地の大きい店の売場の排気扇は、意匠図の古い2店だけ、客用トイレ・便房の排気の分も入れた風量になっている:
+#   玉津（2018-10-09）3,010×6 ＝ (売場4,261m2×4＋960)÷6、新唐津（2019-01-10）3,320×5 ＝ (3,906m2×4＋950)÷5。給気口の合計は排気扇だけの合計と同じ（玉津 3,610×5、新唐津 2,770×6）
+#   伊勢（2019-01-16）2,840×6 と雲南加茂（2019-01-29）2,810×6 からあとの店は、売場の面積の分だけ
+SHOP_FANS_WC_UNTIL = "2019-01-16"
+
+
+def shop_fans_take_wc(cond) -> bool:
+    """売場の排気扇の風量に、客用トイレ・便房の排気の分を足す店か。"""
+    return is_warm_large(cond) and "" < str(getattr(cond, "design_date", "") or "") < SHOP_FANS_WC_UNTIL
+
+
 def smoking_warm(rooms, date="", kyushu=False) -> int:
     """温暖地の大きい店の喫煙室の排気 [m3/h]。date は建物条件 design_date、kyushu は九州の店か（is_kyushu）。"""
     a = [r.area_m2 for r in rooms or [] if re.search("生(ごみ|ゴミ)", r.name or "")]
@@ -505,6 +516,8 @@ def shop_ac_count(units, shops, cut: bool, warm: bool, desiccant: bool = False):
         return units + add, s + (f"足りない {len(add)} 組を足し、屋外機は作業室側の外壁に置きました（三田の設備図にならう。位置は1店だけの根拠）。"
                                  "意匠図の設計者に屋外機の置き場所を伝え、負荷計算は空調の設計者に確かめてください。")
     if not cut or len(big) < want:
+        if len(big) < want and all(a.get("at") for a in big):      # 玉津: 意匠図の下地材図の四角は売場34・風除室1で、設備図は風除室の1台と売場の1台を組にした18組（36台）と、青果の前の1台。伊勢・敷戸も風除室に1台
+            s += "室内機の印は、風除室にある物も数えてください。過去の店（玉津・伊勢・敷戸）は、風除室の1台が売場の1台と組になっています。青果の前の14kWは室内機1台です。"
         return units, s + ("図の数のまま描きました。" if len(big) > want else "図の数のまま描きました。デシカント空調など、外気を処理する空調の併用がないか確かめてください。")
     side = {}
     for a in big:                       # 屋外機の並び: 同じ壁（x か y がほぼ同じ）で 4m 以内に続くもの
@@ -570,6 +583,18 @@ GT_COLD_OFFSET = 450         # 冷蔵庫・冷凍庫の壁から阻集器の芯�
 GT_LITER = (("精肉", 65), ("鮮魚", 80), ("寿司", 80), ("惣菜", 100), ("ベーカリー", 80))
 GT_NOTE = ("TRIAL の阻集器の 65・80・100 は型番の数字です。苫小牧錦岡・天理嘉幡の機器表の実容量は 50・75・100L なので、"
            "容量の計算には機種の実容量を使ってください。")
+
+
+GT_REAL_LITER = {65: 50, 80: 75, 100: 100}      # 型番の数字 → 機器表の実容量 [L]（苫小牧錦岡・天理嘉幡・千代田・大町・山鹿・嬉野・日南平野・三田・御所・新唐津・十和田東・月寒・玉津の13店）
+
+
+def gt_label(names: str, table: float = 0.0, drawn: dict | None = None) -> str:
+    """図に書く阻集器の大きさ。過去の店の型番で決めたときは、型番と実容量を並べる。図面に室ごとの容量があれば、その値だけを書く。"""
+    lit = gt_liter(names, table, drawn)
+    if lit is None:
+        return ""
+    real = None if any(k in (names or "") for k in (drawn or {})) else GT_REAL_LITER.get(lit)
+    return f"{lit}型・実容量{real}L" if real else f"{lit}L"
 
 
 def gt_liter(names: str, table: float = 0.0, drawn: dict | None = None):

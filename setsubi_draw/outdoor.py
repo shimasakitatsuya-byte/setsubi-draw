@@ -435,8 +435,16 @@ def drain(R, plan, outlets, grease=None, label="汚水・雑排水", sewer_depth
             conn = sum(math.dist(a, b) for a, b in way(rg.pt(sD))) / 1000
             depth = known - S * conn
     lmax = (depth - start) / S * 1000      # 自然流下で届く延長 [mm]
+
+    def relay_sink():
+        """中継ポンプ槽にすると決まったときの、最終桝の位置と放流先までの点。避ける範囲を回る店は、梁の下や低い地盤へ出る深い出口の分を数えずに選び直す。
+        深い分は槽の深さで受けるので、自然流下で公共桝へ届かせるための選び方のままだと、槽が公共桝から遠い側へ寄る（玉津: 荷受場の横になったが、設備図は正面側の角）。"""
+        got = around and lost and _avoiding(plan, rg, pos, tuple(site["sewer"]), near_pit, {}, trunk, obst)
+        return got[:2] if got else (near_pit, via)
+
     if not relay and known and site.get("sewer") and not septic and not drawn and getattr(plan, "single_relay", False) \
             and any(rg.fwd(s, sD)[1] + lost.get(s, 0.0) > lmax for s, _ in pos):
+        sD, via = relay_sink()
         relay, thin = _relay_point(rg, pos, sD, trunk, obst), None
     elif not relay and pos and site.get("sewer") and not septic and not drawn and getattr(plan, "single_relay", False):
         ask = getattr(plan, "sewer_pump", False)
@@ -452,7 +460,8 @@ def drain(R, plan, outlets, grease=None, label="汚水・雑排水", sewer_depth
                                  (_crossing_gap([rg.pt(sD)] + [q for _, q in way(rg.pt(sD))], c, end, S, max(perim_min or 0, rules.PERIM_MIN_STORE))
                                   for c in getattr(plan, "sewer_crossings", None) or []))
             if ask or (room < line and tight):
-                thin, sD = None if ask else max(room, 0.0), near_pit      # 圧送管は勾配が要らないので、最終桝を移さず、公共桝に近い所へ送る
+                thin = None if ask else max(room, 0.0)
+                sD, via = relay_sink()      # 圧送管は勾配が要らないので、最終桝を移さず、公共桝に近い所へ送る
                 relay = _relay_point(rg, pos, sD, trunk, obst)
     spare = _spare_holes(rg, holes or [], [s for s, _ in pos] + [sD])
 
