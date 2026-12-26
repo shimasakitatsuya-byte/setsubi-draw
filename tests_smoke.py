@@ -1202,3 +1202,31 @@ assert _yr(_d0 + 1.5, _one, pump_=True)[0] == _pt and _yr(None, _one, False, Tru
 _pt = _yr(0.6, _one + [((60000, 60000), 20)])[0]                                      # 両側から流れ込むときは、公共桝に近い端に置く
 assert len(_pt) == 1 and abs(_pt[0][1] - 30000) < 1500 and _pt[0][0] >= 100000, _pt
 print("OK 山鹿の答え合わせ")
+# 大町店の答え合わせ: 九州の3区画の店の流水検知装置、孔の指定がない店の冷ケースの系統、雨水の外周の主管
+_z3 = Ns_(rooms=[Ns_(id=i_, area_m2=a_, poly=box(i_ * 10000, 0, i_ * 10000 + 10000, 10000)) for i_, a_ in enumerate((2646, 1674, 1243, 110))])
+_g3 = lambda n_: [[Ns_(room_id=i_)] for i_ in range(n_)]
+assert len(engine._pack_zones(_z3, _g3(3))) == 2 and len(engine._pack_zones(_z3, _g3(3), own=os_.SP_OWN_ZONE)) == 3
+assert len(engine._pack_zones(_z3, _g3(4), own=os_.SP_OWN_ZONE)) == 3                 # 小さい区画は隣とまとめる
+_cb = BuildingConditions(fire_use="4", total_area=5735.79, floors_above=1, owner_standard="trial")
+assert [os_.sp_own_zone(dataclasses.replace(_cb, prefecture=p_)) for p_ in ("佐賀県", "奈良県", "")] == [1000.0, 0.0, 0.0]
+from setsubi_draw import case_drain as cd_
+_main = [(x_, 8000 * k_) for k_ in range(3) for x_ in (0, 7000, 14000)]
+_far = [(14000, 16000 + 9800)]
+assert len(cd_._join_small([_main, _far], cd_.CASE_SPLIT_RUN)) == 1                    # 離れた1か所は近くの系統へ
+assert len(cd_._join_small([_main, [(14000, 16000 + 13000)]], cd_.CASE_SPLIT_RUN)) == 2     # 12m より遠ければ別の系統
+assert len(cd_._join_small([[(8000 * i_, 0) for i_ in range(8)], [(56000 + 9800, 0)]], 30000)) == 2   # つなぐと長すぎるときも別の系統
+def _rr2(site_, **k_):
+    r_ = Ns_(warnings=[], sources={}, routes={})
+    od_.rain(r_, Ns_(outline=box(0, 0, 60000, 40000), rooms=[], texts=[], site=site_), downspouts=[(x_, 40000) for x_ in (5000, 20000, 35000, 50000)], roof_area=1600, **k_)
+    return r_, [s_ for t_ in r_.routes["RD"] for s_ in t_.segments]
+_m, _ms = _rr2({"rain": (-20000, 40000), "sewer": (90000, 0)}, main_note="*")
+assert any(b_ == (-20000, 40000) and l_.startswith(f"RD {od_.rain_size(1600)}A") for _, b_, l_ in _ms) and len(_m.routes["RD"]) == 1, _ms
+_m, _ms = _rr2({"sewer": (90000, 0)}, main_note="*")                                 # 放流先が分からない店は、公共汚水桝へつながず知らせる
+assert not any(b_ == (90000, 0) for _, b_, _ in _ms) and any("位置が分からない" in w_ for w_ in _m.warnings)
+assert len(_rr2({}, ditch=True)[0].routes["RD"]) == 4                                  # rain_route="ditch" は竪樋ごとに直結
+assert not os_.rain_direct(_cb) and os_.rain_direct(dataclasses.replace(_cb, rain_route="ditch"))
+try:
+    dataclasses.replace(_cb, rain_route="side"); raise SystemExit("rain_route の間違いを見逃した")
+except ValueError:
+    pass
+print("OK 大町の答え合わせ")

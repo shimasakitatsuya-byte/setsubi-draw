@@ -658,7 +658,8 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
     tank_room = next((r for r in plan.rooms if "受水槽" in (r.name or "")), None)
     fire_tank = any("消火水槽" in t.text for t in plan.texts + getattr(plan, "other_texts", []))
     pump_room = next((r for r in plan.rooms if "消火ポンプ" in (r.name or "")
-                      or ("ポンプ室" in (r.name or "") and fire_tank)), None)
+                      # TRIAL の「ポンプ室」は消火ポンプの室（加圧給水ポンプは受水槽のそば）。平面図に「消火水槽」の文字がない店も起点にする（大町・都農）
+                      or ("ポンプ室" in (r.name or "") and (fire_tank or owner_std.is_trial(cond)))), None)
     for sysk in PIPE_SYSTEMS:
         ts = terms.get(sysk) or []
         if not ts:
@@ -721,7 +722,7 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
                                        f"浄化槽の処理対象人員は、物販の {kn:g}人/m2 で見込みました。作業室の分を足した店もあるので、最大 約{hi} 人まで見てください"
                                        "（答えの図は 苫小牧錦岡 435人＝0.076人/m2、おいらせ 490人・宮田 450人＝0.093人/m2、桂川土居 565人＝0.104人/m2。都農だけ 260人＝0.045人/m2 と少なく、算定の方法が違う）。"
                                        + ("501人をまたぐので、水質汚濁防止法の届出が要るかは人員の決め方で変わります（要確認）。" if hi >= 501 > kn * A_s else ""))
-                                      + f"処理水は放流ポンプ（吐出 {owner_std.SEPTIC_PUMP_A}A・2台交互、屋外の圧送管は65A）で放流先へ圧送します。"
+                                      + f"処理水は放流ポンプ（吐出 {owner_std.SEPTIC_PUMP_A}A・2台交互、屋外の圧送管は{owner_std.SEPTIC_PUMP_OUT}）で放流先へ圧送します。"
                                       "人員の算定根拠は浄化槽の届出書で確認してください。")
                 if cond.septic and getattr(cond, "renovation", False):
                     n = math.ceil(kn * (cond.total_area or plan.outline.area / 1e6) / 10) * 10
@@ -827,7 +828,8 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
                 if not any(g.get("sys") == "RD" for g in getattr(cond, "given_pipes", None) or []):
                     outdoor.rain(R, plan, downspouts=_downspouts(cond, plan), septic=getattr(cond, "septic", False),
                                  how="建物条件で指定した竪樋・樋桝の位置" if getattr(cond, "downspouts", None) else getattr(plan, "downspout_how", None),
-                                 ditch=owner_std.is_trial(cond) or cond.fire_use == "4", cold=getattr(cond, "cold_region", False))
+                                 ditch=owner_std.rain_direct(cond) if owner_std.is_trial(cond) else cond.fire_use == "4",
+                                 main_note=owner_std.RAIN_MAIN_NOTE if owner_std.is_trial(cond) else "", cold=getattr(cond, "cold_region", False))
                 _ground_notes(R, cond, plan, fire_tank, tpp)
                 continue
             groups = [(_outfall_clear(plan, g), g, True) for g in _cluster(ts, rules.OUTFALL_CLUSTER * 1000)]
@@ -954,8 +956,12 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
             sp_a = sum(plan.rooms[i].area_m2 for i in {t.room_id for t in ts} if i >= 0)
             lim, parts = rules.SP_ZONE_MAX, [ts]
             if sysk == "SP" and sp_a > lim:
-                parts = _pack_zones(plan, _by_compartment(plan, ts), lim)
-                if getattr(cond, "drawing_mode", "") == modes.PRACTICE and owner_std.is_trial(cond):
+                own = owner_std.sp_own_zone(cond)
+                parts = _pack_zones(plan, _by_compartment(plan, ts), lim, own)
+                if own and len(parts) > len(_pack_zones(plan, _by_compartment(plan, ts), lim)):
+                    R.warnings.append(f"流水検知装置は、{own:,.0f}m2 以上の防火区画ごとに1個としました（九州の3区画の店は、日南平野・山鹿・大町・須恵旅石の4店とも3個）。"
+                                      "隣の区画とまとめて減らせるかは、所轄消防と決めてください。")
+                if not own and getattr(cond, "drawing_mode", "") == modes.PRACTICE and owner_std.is_trial(cond):
                     lims, want = modes.sp_zone_limits(sp_a, lim)
                     tries = ((l_, _pack_zones(plan, _by_compartment(plan, ts), l_)) for l_ in lims)
                     lim, parts = next(((l_, g_) for l_, g_ in tries if len(g_) <= want), (lim, parts))
@@ -2442,15 +2448,17 @@ def _area_compartment_note(R, cond, plan):
                           " の区画が 1,500m2 を超えています。区画を追加するか、スプリンクラー等の自動消火設備（面積の1/2を除ける）が要ります。")
 
 
-def _pack_zones(plan, groups, limit=rules.SP_ZONE_MAX):
+def _pack_zones(plan, groups, limit=rules.SP_ZONE_MAX, own=0.0):
     """防火区画ごとの組を、1個の流水検知装置の警戒区域（3,000m2）に収まる範囲でまとめ、装置の数を最も少なくする。
     花巻 機械-08 は 3区画を2系統（店舗(1)・風除室と、店舗(2)・倉庫・通路）、おいらせは 3系統。
-    大きい区画から順に、隣り合っていて面積が入る組へ足す（離れた区画をまとめると、別の区画を管が横切る。上熊本は 4系統のまま）。"""
+    大きい区画から順に、隣り合っていて面積が入る組へ足す（離れた区画をまとめると、別の区画を管が横切る。上熊本は 4系統のまま）。
+    own [m2] 以上の区画はほかとまとめず、区画ごとに1個とする（九州の店。owner_std.sp_own_zone）。"""
     area = lambda g: sum(plan.rooms[i].area_m2 for i in {t.room_id for t in g} if i >= 0)
     poly = lambda g: unary_union([plan.rooms[i].poly for i in {t.room_id for t in g} if i >= 0])
     bins = []
     for g in sorted(groups, key=lambda q: -area(q)):
-        fit = [b for b in bins if area(b) + area(g) <= limit and poly(b).distance(poly(g)) < 600]
+        alone = own and area(g) >= own
+        fit = [] if alone else [b for b in bins if area(b) + area(g) <= limit and poly(b).distance(poly(g)) < 600]
         if fit:
             max(fit, key=area).extend(g)
         else:

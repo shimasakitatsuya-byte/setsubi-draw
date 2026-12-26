@@ -188,6 +188,9 @@ class BuildingConditions:
     # 外壁から屋外の汚水管・雨水桝までの離れ [m]。0=標準（rules.PERIM_OFFSET・RAIN_OFFSET）。敷地境界が近い店で狭める（今宿 1通側は約1.0〜1.9m）
     sewer_offset: float = 0.0
     rain_offset: float = 0.0
+    # TRIALの店の雨水: "main"=外周の主管で桝をつないで放流先へ、"ditch"=竪樋ごとに桝を経て近くの側溝へ直結、""=標準（main。owner_std.rain_direct）
+    #   放流先は site_points["rain"]（複数なら [[x, y], [x, y]]）。
+    rain_route: str = ""
     # 設計GLより低い荷受場・トラックヤード [{"name": "荷受場", "box": [x0, y0, x1, y1], "gl": -0.85}]（平面図座標 mm、gl は床の高さ m）。
     #   屋外の汚水管がその床下を通るとき、管底の深さが足りるかを点検する（下関長府 A-09 GL-850）。
     #   box は床が実際に低い所だけにする。建物の外壁沿いの通路・荷受ステージ（FL-50 など）を含めると、そこを通る管を誤って浅いと数える（桂川土居）
@@ -299,6 +302,8 @@ class BuildingConditions:
         for x in self.sewer_avoid:
             if len(x) != 4 or not (x[0] < x[2] and x[1] < x[3]):
                 raise ValueError("sewer_avoid は [[x0, y0, x1, y1], ...] の形で、左下・右上の順に入れてください")
+        if self.rain_route not in ("", "main", "ditch"):
+            raise ValueError('rain_route は "main"（外周の主管でまとめる）か "ditch"（竪樋ごとに側溝へ直結）です')
         if ("trackyard_pit" in self.site_points) != ("trackyard_ditch" in self.site_points):
             raise ValueError("site_points の trackyard_pit（排水ピット）と trackyard_ditch（側溝）は、両方を入れてください")
         if "trackyard_pump" in self.site_points and "trackyard_ditch" in self.site_points:
