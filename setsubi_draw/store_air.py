@@ -478,11 +478,11 @@ def _has_desiccant(plan, cond, marked):
 
 
 def _store_spots(plan, cond, avoid=()):
-    """倉庫の外壁の給気口（ふつう4か所、店の時期と倉庫の広さで3か所）の仮の位置。売場と同じ面の壁を優先し、発電機と排気口（avoid）から離す。"""
+    """倉庫の外壁の給気口（ふつう4か所、店の時期と延べ面積で3か所）の仮の位置。売場と同じ面の壁を優先し、発電機と排気口（avoid）から離す。"""
     st = max((r for r in plan.rooms if r.use == "storage"), key=lambda r: r.area_m2, default=None)
     if st is None or st.area_m2 < 100:
         return []
-    n = owner_std.store_inlet_n(st.area_m2, getattr(cond, "design_date", ""), modes.STORE_INLET_N)
+    n = owner_std.store_inlet_n(getattr(cond, "total_area", 0), getattr(cond, "design_date", ""), modes.STORE_INLET_N)
     ext, need = plan.outline.exterior, STORE_INLET_START * 2 + STORE_INLET_PITCH * (n - 1)
     shops = [r for r in plan.rooms if r.use == "shop"]
     W = _walls(plan)
@@ -521,13 +521,13 @@ def store_inlet_list(plan, designs, cond):
     if not getattr(plan, "store_auto", False):
         return list(cond.store_inlets or [])
     q = sum(d.exhaust_m3h for d in designs if d.room.use != "shop" and not re.search("客用|便房|福祉", d.room.name or ""))
-    q += owner_std.WORK_CEILING_EA_WARM * owner_std.WORK_CEILING_N
+    q += math.prod(owner_std.work_ceiling(cond, plan.rooms, True))
     spots = _store_spots(plan, cond)
     unit = math.ceil(q / max(len(spots), 1) / 10) * 10
     return [[x, y, unit] for x, y in spots]
 
 
-def trim_shop_exhaust(plan, designs, warnings, small=False, cold=False, store_in=0.0, early=False, dated=False):
+def trim_shop_exhaust(plan, designs, warnings, small=False, cold=False, store_in=0.0, early=False, dated=False, cond=None):
     """落としどころ版: 意匠図の売場の有圧換気扇の印が3か所以上あっても、寒冷地と小型店の設備図では2台になる（おいらせ・苫小牧錦岡とも 6か所→2台）。
     温暖地の大きい店は減らない（名古屋秋葉 6台。印が5台の富田林・日向日知屋は6台。足すのは warm_layout）。store_in は倉庫の給気口の合計 [m3/h]。
     early は意匠図が2019年10月までの寒冷地の店（滝沢: 意匠図・設備図とも6台、2,720×6）で、温暖地の大きい店と同じ式にする。
@@ -556,7 +556,7 @@ def trim_shop_exhaust(plan, designs, warnings, small=False, cold=False, store_in
                for w, h in (v["hood"] if isinstance(v["hood"][0], (list, tuple)) else [v["hood"]]))        # 惣菜のフードは同量を給気する
     # 天井内の換気扇の分も給気口の合計に入っている（おいらせ 2,160・花巻 2,100 はこの式で合う。苫小牧錦岡だけは 3,700 と大きい）
     #   倉庫の給気口がある店は、惣菜のフードにも給気ファンがないので、フードの分は引かずに倉庫の給気口の分を引く
-    rest = sum(d.exhaust_m3h for d in designs) - sum(v["m3h"] for v in old) - (store_in or hood) + (0 if small else owner_std.work_ceiling_ea(not cold) * owner_std.WORK_CEILING_N)
+    rest = sum(d.exhaust_m3h for d in designs) - sum(v["m3h"] for v in old) - (store_in or hood) + (0 if small else math.prod(owner_std.work_ceiling(cond, plan.rooms, not cold)))
     q = min(modes.SHOP_FAN_MAX, max(old[0]["m3h"], math.ceil((n * unit - rest) / len(keep) / 10) * 10))
     more = sum(1 for v in old if v.get("added"))          # 印に足りない分として足した換気扇（warm_layout）
     q_w = None if (cold and not early) or small else modes.warm_shop_air(sum(d.room.area_m2 for d in shops))
@@ -617,7 +617,7 @@ def _store_inlets(R, plan, designs, pts):
 
 def place(R, plan, designs, supply_fans=None, small=False, practice=False, inlet_avoid=None, store_inlets=None, warm=False, cond=None, early=False):
     """パス・売場の給気口・天井内換気・エアー搬送ファンを R に加える。"""
-    c_ea = owner_std.work_ceiling_ea(warm)
+    c_n, c_ea = owner_std.work_ceiling(cond, plan.rooms, warm)
     put = lambda p, s: R.sources.setdefault((round(p.x), round(p.y)), []).append(s)
     ext = plan.outline.exterior
     if getattr(plan, "store_auto", False) and store_inlets:      # 排気の経路が決まった後で、排気口から離れた所に選び直す
@@ -717,20 +717,29 @@ def place(R, plan, designs, supply_fans=None, small=False, practice=False, inlet
     given = [] if small or desic else [ext.interpolate(ext.project(Point(p[0], p[1]))) for p in getattr(cond, "work_ceiling_fans", None) or []]
     hot += [(p.x, p.y) for p in given]          # 図面に印がある位置（関片倉 A-10）
     front = front_test(plan) if works else None
+    only_front = []               # 正面にしか面しない作業室の壁。ほかに置く所がないときだけ使う（敷戸の2台は、通路(2)と生ごみ庫の側面の外壁）
     for r in [] if small or given else works:
         cand = wall_points(r)
-        cand = [c for c in cand if not front(c)] or cand          # 正面にも側面にも面する角の作業室（青果）は、側面の外壁に置く（三田の答えは作業室側の外壁だけ）
-        if cand and len(hot) < owner_std.WORK_CEILING_N:
+        only_front += [c for c in cand if front(c)]
+        cand = [c for c in cand if not front(c) and gap(c, hot) >= 5000]          # 正面にも側面にも面する角の作業室（青果）は、側面の外壁に置く（三田の答えは作業室側の外壁だけ）
+        if cand and len(hot) < c_n:
             p = max(cand, key=lambda c: gap(c, busy + hot))
             hot.append((p.x, p.y))
-    if hot and not small:
-        near = [p for d in designs if (d.room.use == "corridor" and "風除" not in (d.room.name or "")) or "段ボール" in (d.room.name or "") for p in wall_points(d.room)
+    if works and not small:
+        near = [p for d in designs if (d.room.use == "corridor" and "風除" not in (d.room.name or "")) or re.search("段ボール|生ごみ|生ゴミ", d.room.name or "") for p in wall_points(d.room)
                 if min(w.poly.distance(p) for w in works) < 4000]
-        while not given and len(hot) < owner_std.WORK_CEILING_N:
+        near = [p for p in near if not front(p)] or near
+        while not given and len(hot) < c_n:
             near = [p for p in near if gap(p, hot) >= 5000]
             if not near:
                 break
             p = max(near, key=lambda c: gap(c, busy + hot))
+            hot.append((p.x, p.y))
+        while not given and len(hot) < c_n:
+            only_front = [p for p in only_front if gap(p, hot) >= 5000]
+            if not only_front:
+                break
+            p = max(only_front, key=lambda c: gap(c, busy + hot))
             hot.append((p.x, p.y))
     for x, y in hot:
         put(Point(x, y), f"EA 作業室天井内 有圧換気扇 {ea.get((x, y), c_ea)}m3/h（温度で運転）")
@@ -747,7 +756,7 @@ def place(R, plan, designs, supply_fans=None, small=False, practice=False, inlet
         if s:
             put(s[1], f"パス {g}×{g} {c_ea}m3/h×{k}（{max(st, key=lambda r: r.area_m2).name}→通路の天井内）")
         R.warnings.append(f"作業室の天井内の熱を抜く有圧換気扇を {k} 台（{c_ea} m3/h・25℃で運転・24時間換気対応）、作業室の外壁に置きました"
-                          "（TRIAL標準。おいらせ・花巻 1,920×3、富田林・天理嘉幡 2,080×3、関片倉は同じ型番で 2,540×3。ほかの店は 草津矢橋 1,000×4、郡山八山田 2,600×4、宮田 870×1、名古屋秋葉 480〜780×7）。"
+                          "（TRIAL標準。おいらせ・花巻 1,920×3、富田林・天理嘉幡 2,080×3、関片倉は同じ型番で 2,540×3。意匠図が2019年10月までで延べ5,500m2未満の店は2台が多い: 千代田 2,080×2、嬉野 2,180×2、箕面森町 2,390×2、敷戸 1,460×2。ほかの店は 草津矢橋 1,000×4、郡山八山田 2,600×4、宮田 870×1、名古屋秋葉 480〜780×7）。"
                           + (f"空気は倉庫の壁の制気口（{g}×{g}・フィルター付き {k} か所）から通路の天井内を通して吸います。" if s else ""))
     # ---- 売場の給気口
     fans = [(v["x"], v["y"], v["m3h"]) for d in designs if d.room.use == "shop" for v in getattr(d, "vent_units", None) or [] if v.get("wall")]

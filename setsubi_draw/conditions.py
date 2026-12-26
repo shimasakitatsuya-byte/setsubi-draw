@@ -191,10 +191,18 @@ class BuildingConditions:
     # TRIALの店の雨水: "main"=外周の主管で桝をつないで放流先へ、"ditch"=竪樋ごとに桝を経て近くの側溝へ直結、""=標準（main。owner_std.rain_direct）
     #   放流先は site_points["rain"]（複数なら [[x, y], [x, y]]）。
     rain_route: str = ""
+    # 外周の主管を使う店でも、この範囲 [[x0, y0, x1, y1], ...] にある竪樋は、すぐ外の側溝へ直結する（敷戸: 左の境界ぞいに落蓋側溝がある壁だけ直結で、ほかの壁は主管）
+    rain_ditch_boxes: list = field(default_factory=list)
     # 設計GLより低い荷受場・トラックヤード [{"name": "荷受場", "box": [x0, y0, x1, y1], "gl": -0.85}]（平面図座標 mm、gl は床の高さ m）。
     #   屋外の汚水管がその床下を通るとき、管底の深さが足りるかを点検する（下関長府 A-09 GL-850）。
     #   box は床が実際に低い所だけにする。建物の外壁沿いの通路・荷受ステージ（FL-50 など）を含めると、そこを通る管を誤って浅いと数える（桂川土居）
     low_yards: list = field(default_factory=list)
+    # 設計GLより低い屋外の地盤 [{"name": "左の外周", "box": [x0, y0, x1, y1], "gl": -0.9}]。配置図の計画高（GL-900 など）から読む。
+    #   ここへ出る汚水管は、その地盤から起点の深さをとる（敷戸 機械-03 の桝1は、地盤 GL-0.90m で管底 GL-1.33m）。入れないと、管と桝が地面より上に出る
+    low_grounds: list = field(default_factory=list)
+    # 柱の基礎・杭頭 [[x, y, 半径 mm], ...]（平面図座標 mm。杭伏図・基礎伏図）: 床下の排水管と外壁の出口を、この円から離して引く。
+    #   1柱1杭で杭頭に鋼管を巻く店は、柱の真下に管が通せない（雲南加茂 S-11・S-13: 半径325〜350、GL-0.35〜-1.32m）。残った当たりは点検に出す
+    pile_caps: list = field(default_factory=list)
     site_assumed: str = ""             # site_points の位置が仮定のときの根拠（図には「仮」と書く）
     # 図面の指定のグリース阻集器の容量 [L]（関連工事区分表・特記。今宿 A-02 は 50L）。0=TRIALの実績の表
     gt_liter: float = 0.0
@@ -258,6 +266,7 @@ class BuildingConditions:
     # 放流先までの屋外の汚水管を通さない範囲 [[x0, y0, x1, y1], ...]（平面図座標 mm）: 冷凍機置場の基礎、キュービクル、車路の勾配部分など、掘り返せない所
     sewer_avoid: list = field(default_factory=list)
     # sewer_depth が図の値ではなく仮定なら True。落としどころ版で、中継ポンプ槽にする余裕の線が変わる（rules.RELAY_MARGIN_ASSUMED）。None = site_assumed の文から判断
+    #   放流先の人孔のふたの高さが測量図にあり、その地盤から約1.2m の浅い深さに仮定したときは False にする（敷戸: 仮定 GL-2.80m、答え GL-2.59m で自然流下。余裕 約0.4m）
     sewer_depth_assumed: bool | None = None
     sewer_pump: bool = False           # True = 公共桝に自然流下で届く計算でも、汚水を中継ポンプ槽に集めて圧送する（槽の位置はソフトが決める）
     # 量水器から建物までの給水引込み管 [A]（配置図・給水計画に口径があればその値。0=標準の50A）。量水器の口径とは別の値
@@ -298,9 +307,16 @@ class BuildingConditions:
     spec_pages: list = field(default_factory=list)
 
     def __post_init__(self):
+        if any(len(p) != 3 or p[2] <= 0 for p in self.pile_caps):
+            raise ValueError("pile_caps は [[x, y, 半径 mm], ...] の形で入れてください")
         for y in self.low_yards:
             if len(y.get("box") or []) != 4 or not -5 < y.get("gl", 0) < 0:
                 raise ValueError('low_yards は {"name": "荷受場", "box": [x0, y0, x1, y1], "gl": -0.85} の形で、gl は設計GLからの高さをメートル（下が負）で入れてください')
+        for y in self.low_grounds:
+            if len(y.get("box") or []) != 4 or not -5 < y.get("gl", 0) < 0:
+                raise ValueError('low_grounds は {"name": "左の外周", "box": [x0, y0, x1, y1], "gl": -0.9} の形で、gl は設計GLからの高さをメートル（下が負）で入れてください')
+        if any(len(x) != 4 for x in self.rain_ditch_boxes):
+            raise ValueError("rain_ditch_boxes は [[x0, y0, x1, y1], ...] の形で入れてください")
         for x in self.sewer_avoid:
             if len(x) != 4 or not (x[0] < x[2] and x[1] < x[3]):
                 raise ValueError("sewer_avoid は [[x0, y0, x1, y1], ...] の形で、左下・右上の順に入れてください")
