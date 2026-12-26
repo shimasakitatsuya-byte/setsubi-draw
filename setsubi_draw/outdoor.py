@@ -350,6 +350,7 @@ def drain(R, plan, outlets, grease=None, label="汚水・雑排水", sewer_depth
     for a_, d_ in deep or []:
         k_ = rg.proj(a_)
         lost[k_] = max(lost.get(k_, 0.0), (d_ - start) / S * 1000, 0.0)
+    R.sewer_deep = [(rg.pt(k_), start + S * v_ / 1000) for k_, v_ in lost.items() if v_ > 0]      # 自動の点検で、荷受場を通る管の深さに数える
     obst = [(t.x, t.y) for t in list(plan.texts) + list(getattr(plan, "other_texts", []))
             if any(k in t.text for k in ("隣地境界", "冷凍機置場", "室外機置場", "キュービクル"))]
     # 冷凍機の基礎など、上から掘り返せない範囲を避ける（都農の答え: 建物の角の先を回って浄化槽へ入れ、冷凍機置場の下を通さない）

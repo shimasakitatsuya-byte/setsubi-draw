@@ -81,8 +81,11 @@ class Grid:
         return (self.x0 + (c[0] + .5) * self.res, self.y0 + (c[1] + .5) * self.res)
 
     def outside_cells_near(self, c, maxr=400):
-        """c から最も近い建物外セル（外壁貫通位置）の集合"""
-        out = np.argwhere(self.cost == OUTSIDE)
+        """c から最も近い建物外セル（外壁貫通位置）の集合。建物に接するセルだけを選ぶ
+        （外壁から離れたセルは四方が屋外で、そこからは建物の中へ入れない）"""
+        o = np.pad(self.cost == OUTSIDE, 1, constant_values=True)
+        touch = ~(o[:-2, 1:-1] & o[2:, 1:-1] & o[1:-1, :-2] & o[1:-1, 2:])
+        out = np.argwhere(o[1:-1, 1:-1] & touch)
         d = np.abs(out[:, 0] - c[0]) + np.abs(out[:, 1] - c[1])
         return {tuple(p) for p in out[d <= d.min() + 0]}
 

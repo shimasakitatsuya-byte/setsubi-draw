@@ -373,6 +373,9 @@ yd12_ = [{"name": "荷受場", "box": [10000, 25000, 20000, 35000], "gl": -0.85}
 (n12_, v12_, q12_, d12_), = sc_._low_yard_sewers(R12_(0.5), yd12_)
 assert (n12_, round(v12_, 3), round(q12_, 3), round(d12_, 3)) == ("荷受場", 0.9, 1.55, 60.0), (v12_, q12_, d12_)
 assert not sc_._low_yard_sewers(R12_(0.5), [dict(yd12_[0], box=[10000, 0, 20000, 10000])]) and not sc_._low_yard_sewers(R12_(0.5), [])
+# 梁の下を通した深い出口（GL-1.31m）が荷受場の上流にあれば、その深さから数える（10m 先で 1.31+0.10+0.30）
+sd12_ = R12_(0.5); sd12_.sewer_deep = [((0, 0), 1.31)]
+assert abs(sc_._low_yard_sewers(sd12_, yd12_)[0][1] - 1.71) < 0.005 and abs(sc_._low_yard_sewers(R12_(0.5), yd12_)[0][1] - 0.9) < 0.005
 try:
     BuildingConditions(low_yards=[{"box": [0, 0, 1, 1], "gl": -850}])
     raise AssertionError("low_yards の単位の誤りを見逃した")
@@ -537,6 +540,7 @@ assert [nz15_(*a_) for a_ in ((1708.71, 1436.72, 2647.35), (1567, 1337, 2694), (
 assert [mo_.warm_shop_air(a_) for a_ in (4261.2, 4208.8, 5992.8, 1487.0)] == [2850, 2810, None, None]
 # 下関長府の答え合わせ: 排気扇の式は売場2,912m2（1,950×6）と桂川土居（2,730×6）でも合う。売場の25kWの組数、流水検知装置の数
 assert [mo_.warm_shop_air(a_) for a_ in (2912.17, 4085.475)] == [1950, 2730]
+assert mo_.warm_shop_air(2448.227) == 1640      # 敷戸（延べ3,000m2以上で売場2,500m2未満）
 from shapely.geometry import box as bx15_
 sh15_ = lambda a_: [Ns_(name="店舗(1)", area_m2=a_, poly=bx15_(0, 0, 50000, 50000))]
 un15_ = lambda n_, x_=51000: [{"room": "店舗(1)", "x": x_, "y": 1200 * i_, "kw": 25, "design_model": True} for i_ in range(n_)]
@@ -1202,3 +1206,9 @@ assert _yr(_d0 + 1.5, _one, pump_=True)[0] == _pt and _yr(None, _one, False, Tru
 _pt = _yr(0.6, _one + [((60000, 60000), 20)])[0]                                      # 両側から流れ込むときは、公共桝に近い端に置く
 assert len(_pt) == 1 and abs(_pt[0][1] - 30000) < 1500 and _pt[0][0] >= 100000, _pt
 print("OK 山鹿の答え合わせ")
+
+# ---------------- 敷戸: 屋外機が外壁から少し離れていても、冷媒管の起点は建物に接するセルになる ----------------
+_sk = _rt.Grid(NS_(outline=box(0, 0, 8000, 6000), rooms=[NS_(id=0, use="workroom", poly=box(100, 100, 7900, 5900))], beam_lines=[], fire_lines=[]))
+_sr = _sk.outside_cells_near(_sk.cell(-330, 3000))
+assert all(_sk.cost[c_[0] + 1, c_[1]] != _sk.cost[c_] for c_ in _sr) and not _rt.build_tree(_sk, _sr, [NS_(x=4000, y=3000)])[2], _sr
+print("OK 敷戸の作図で見つけた直し")

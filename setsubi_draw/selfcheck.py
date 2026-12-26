@@ -113,6 +113,11 @@ def _low_yard_sewers(R, yards):
                 order.append((p, q, d, L, lab))
                 todo.append((q, d + L))
     drop = {key(p): (v - start) / S * 1000 for p, v in getattr(R, "sewer_drops", None) or []}      # 落差桝で落とした深さ（起点からの延長に直す）
+    # 冷ケースの梁下通しなど、起点より深い出口（敷戸の法令順守版: 数えないと、足りている深さを浅いと判定した）
+    for p, v in getattr(R, "sewer_deep", None) or []:
+        k = min(seen, key=lambda q: math.dist(p, q))
+        if math.dist(p, k) < 1500:
+            drop[k] = max(drop.get(k, 0.0), (v - start) / S * 1000)
     up = {}                                # 点 → そこより上流のいちばん長い管の延長 [mm]
     for p, q, d, L, lab in reversed(order):
         up[p] = max(up.get(p, 0.0), max(up.get(q, 0.0), drop.get(q, 0.0)) + L)
