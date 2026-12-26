@@ -1290,3 +1290,29 @@ for bad_ in ({"low_grounds": [{"box": [0, 0, 1, 1], "gl": 0.9}]}, {"rain_ditch_b
     except ValueError:
         pass
 print("OK 敷戸の答え合わせ")
+
+# 雲南加茂店の作図: 床下の排水は柱の杭頭を避ける。雨水の主管は、反対に回れるならトラックヤードを横切らない
+_ur = [Room(id=0, poly=box(0, 0, 20000, 10000), name="倉庫", use="storage")]
+_up = Ns_(outline=box(0, 0, 20000, 10000), rooms=_ur, beam_lines=[], fire_lines=[], pile_caps=[(10000, 5000, 325)])
+_ug = _rt.Grid(_up)
+_ut = lambda: _rt.shortest(_ug, _ug.cell(5000, 5000), {_ug.cell(15000, 5000)})
+_uh = lambda path_: min(math.dist(_ug.xy(c_), (10000, 5000)) for c_ in path_)
+assert _uh(_ut()) < 325                                                                 # 排水のほかは、柱の真下も通る
+_ug.cap_pen = 60.0
+assert _uh(_ut()) >= 325 + ru16_.CAP_GAP
+from setsubi_draw import selfcheck as sc_
+_us = lambda y_: [Ns_(segments=[((5000, y_), (15000, y_), "D 100A 1/100")])]
+assert sc_.cap_hits(_us(5000), [(10000, 5000, 325)]) == [(10000, 5000)] and not sc_.cap_hits(_us(5400), [(10000, 5000, 325)])
+_uc = _en._outfall_clear(Ns_(rooms=[], outline=box(0, 0, 20000, 10000), fire_lines=[], pile_caps=[(10000, 0, 325)]), [Ns_(x=10000, y=1000)])
+assert math.dist(_uc, (10000, 0)) >= 325 + ru16_.CAP_EXIT_GAP and _uc[1] == 0
+try:
+    dataclasses.replace(_cb, pile_caps=[[0, 0]]); raise SystemExit("pile_caps の間違いを見逃した")
+except ValueError:
+    pass
+_uring = od_.Ring(od_.ring_of(Ns_(outline=box(0, 0, 60000, 40000)), 1.8))
+_us0, _ut0 = _uring.proj((60000, 30000)), _uring.proj((30000, 0))
+_uy = [{"name": "荷受場", "box": [60500, 5000, 70000, 15000], "gl": -0.85}]
+assert od_.rain_way(_uring, _us0, _ut0, []) == _uring.fwd(_us0, _ut0)
+assert od_.rain_way(_uring, _us0, _ut0, _uy)[0] != _uring.fwd(_us0, _ut0)[0]              # 近い向きは荷受場を横切るので、反対へ回す
+assert od_.rain_way(_uring, _us0, _ut0, _uy + [{"name": "左", "box": [-9000, 5000, -500, 15000], "gl": -0.85}]) == _uring.fwd(_us0, _ut0)     # どちらも横切るなら近い方
+print("OK 雲南加茂の作図")

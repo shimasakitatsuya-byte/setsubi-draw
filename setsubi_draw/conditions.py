@@ -200,6 +200,9 @@ class BuildingConditions:
     # 設計GLより低い屋外の地盤 [{"name": "左の外周", "box": [x0, y0, x1, y1], "gl": -0.9}]。配置図の計画高（GL-900 など）から読む。
     #   ここへ出る汚水管は、その地盤から起点の深さをとる（敷戸 機械-03 の桝1は、地盤 GL-0.90m で管底 GL-1.33m）。入れないと、管と桝が地面より上に出る
     low_grounds: list = field(default_factory=list)
+    # 柱の基礎・杭頭 [[x, y, 半径 mm], ...]（平面図座標 mm。杭伏図・基礎伏図）: 床下の排水管と外壁の出口を、この円から離して引く。
+    #   1柱1杭で杭頭に鋼管を巻く店は、柱の真下に管が通せない（雲南加茂 S-11・S-13: 半径325〜350、GL-0.35〜-1.32m）。残った当たりは点検に出す
+    pile_caps: list = field(default_factory=list)
     site_assumed: str = ""             # site_points の位置が仮定のときの根拠（図には「仮」と書く）
     # 図面の指定のグリース阻集器の容量 [L]（関連工事区分表・特記。今宿 A-02 は 50L）。0=TRIALの実績の表
     gt_liter: float = 0.0
@@ -304,6 +307,8 @@ class BuildingConditions:
     spec_pages: list = field(default_factory=list)
 
     def __post_init__(self):
+        if any(len(p) != 3 or p[2] <= 0 for p in self.pile_caps):
+            raise ValueError("pile_caps は [[x, y, 半径 mm], ...] の形で入れてください")
         for y in self.low_yards:
             if len(y.get("box") or []) != 4 or not -5 < y.get("gl", 0) < 0:
                 raise ValueError('low_yards は {"name": "荷受場", "box": [x0, y0, x1, y1], "gl": -0.85} の形で、gl は設計GLからの高さをメートル（下が負）で入れてください')

@@ -104,6 +104,22 @@ class Ring:
         return (s - x) % L <= (s - t) % L + 1e-6
 
 
+def on_cap(caps, p, gap=0.0):
+    """点 p が柱の基礎・杭頭 caps [(x, y, 半径)] の円から gap [mm] 以内にあるか。"""
+    return any(math.dist(p, c[:2]) < c[2] + gap for c in caps)
+
+
+def rain_way(rg, s, t, yards):
+    """雨水の主管を竪樋 s から放流先 t へ回す向きと距離（Ring.fwd と同じ形）。設計GLより低い荷受場を横切る向きは、反対に回れるなら使わない
+    （雲南加茂: 裏の右端の竪樋1本が、GL-0.85m のトラックヤードを浅い管で横切っていた）。"""
+    f = (t - s) % rg.L
+    ways = [(True, f), (False, rg.L - f)]
+    if yards:
+        hit = lambda w: any(LineString(q).intersects(box(*y["box"])) for y in yards for q in [rg.arc_pts(s, t, w[0])] if len(q) > 1)
+        ways = [w for w in ways if not hit(w)] or ways
+    return min(ways, key=lambda w: w[1])
+
+
 def _pits_on(rg, a, b, fwd, size, gap_m=0.0):
     """弧 a→b に置く中間桝（管径×120以内。gap_m があればその間隔以内）と屈曲点の桝。"""
     d = ((b - a) % rg.L) if fwd else ((a - b) % rg.L)
@@ -1103,9 +1119,10 @@ def rain(R, plan, downspouts=None, roof_area=None, outfall=None, septic=False, h
     outs = [tuple(o) for o in outfall] if outfall and isinstance(outfall[0], (tuple, list)) else ([tuple(outfall)] if outfall else [None])
     if len(outs) > 1:
         so = [rg.proj(o) for o in outs]
+        yards = getattr(plan, "low_yards", None) or []
         grp = {i: [] for i in range(len(outs))}
         for p, q in zip(downspouts, pos_all):
-            grp[min(range(len(outs)), key=lambda i: rg.fwd(q[0], so[i])[1])].append((p, q))
+            grp[min(range(len(outs)), key=lambda i: rain_way(rg, q[0], so[i], yards)[1])].append((p, q))
         groups = [(outs[i], v) for i, v in grp.items() if v]
     else:
         groups = [(outs[0], list(zip(downspouts, pos_all)))]
@@ -1117,7 +1134,7 @@ def rain(R, plan, downspouts=None, roof_area=None, outfall=None, septic=False, h
         else:
             sD = min((s for s, _ in pos), key=lambda c: sum(rg.fwd(s, c)[1] for s, _ in pos))
         segs, pits = [], []
-        dirs = [(s, ws, *rg.fwd(s, sD)) for s, ws in pos]
+        dirs = [(s, ws, *rain_way(rg, s, sD, getattr(plan, "low_yards", None) or [])) for s, ws in pos]
         brk = sorted({s for s, _ in pos} | {sD} | set(rg.verts))
         brk = brk + [brk[0] + rg.L]
         for a_, b_ in zip(brk[:-1], brk[1:]):

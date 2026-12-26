@@ -13,6 +13,7 @@ import numpy as np
 from shapely import contains_xy
 from shapely.ops import unary_union
 
+from . import rules
 from .model import Plan
 
 DIRS = [(1, 0), (0, 1), (-1, 0), (0, -1)]
@@ -52,6 +53,11 @@ class Grid:
             if r.use == "cold":
                 self.cold |= self.room_of == r.id
         self.cold_pen = 0.0
+        # 柱の基礎・杭頭（床下埋設の排水だけが避ける）
+        self.cap = np.zeros((self.nx, self.ny), dtype=bool)
+        for x, y, r in getattr(plan, "pile_caps", None) or []:
+            self.cap |= np.hypot(X - x, Y - y) < r + rules.CAP_GAP
+        self.cap_pen = 0.0
 
     def _line_mask(self, lines, X, Y):
         m = np.zeros((self.nx, self.ny), dtype=bool)
@@ -94,7 +100,7 @@ class Grid:
         if v == OUTSIDE:
             return 1.0 if allow_outside else None
         extra = self.occ[c] + (self.beam_pen if self.beam[c] else 0) + (self.fire_pen if self.fire[c] else 0) \
-            + (self.cold_pen if self.cold[c] else 0)
+            + (self.cold_pen if self.cold[c] else 0) + (self.cap_pen if self.cap[c] else 0)
         if v == WALL:
             return 25.0 + extra      # 壁貫通
         return v + extra
