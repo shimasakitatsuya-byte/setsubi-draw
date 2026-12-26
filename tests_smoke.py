@@ -1366,3 +1366,23 @@ _sp = [(x_ * 3640, y_ * 3640) for x_ in range(8) for y_ in range(8)]
 assert ds_sk_._wide_pitch(_sg, 2600) == 3000 and ds_sk_._wide_pitch(_sg, 2600, ds_sk_._drawn_pitch(_sp)) is None
 assert ds_sk_._drawn_pitch(_sp[:20]) == 0 and ds_sk_._wide_pitch(_sg, 2600, 2700) == 3000
 print("OK 新唐津の作図")
+
+# 新唐津店の答え合わせ: 図面に書いてある流水検知装置の系統数、空調ドレンの出口の集約、中継ポンプ槽のある店の冷ケースの出口、寿司作業室の空調
+from setsubi_draw import engine as en_sk_, case_drain as cd_sk_, owner_std as os_sk_
+_tx = lambda s_: Ns_(text=s_, x=0, y=0)
+_pl = Ns_(texts=[], other_texts=[_tx("末端試験弁（４系統）")], rooms=[Ns_(name=n_) for n_ in ("店舗(2)", "風除室", "客用トイレ(男)", "倉庫")])
+assert en_sk_.sp_systems(Ns_(), _pl)[0] == 4 and en_sk_.sp_systems(Ns_(sp_systems=2), _pl)[0] == 2 and en_sk_.sp_systems(Ns_(), Ns_(texts=[_tx("末端試験弁")])) == (0, "")
+_sh = lambda *n_: [Tm_sk_("SP", 0, 0, i_, 1, "SPヘッド") for i_, k_ in enumerate(n_) for _ in range(k_)]
+_pp = en_sk_._split_front(_pl, [_sh(5, 2, 1), _sh(0, 0, 0, 4)], 3)
+assert [len(g_) for g_ in _pp] == [5, 4, 3] and {t_.room_id for t_ in _pp[2]} == {1, 2}
+assert len(en_sk_._split_front(_pl, [_sh(5, 2, 1), _sh(0, 0, 0, 4)], 2)) == 2                # 数が足りていれば分けない
+_go = en_sk_._gather_outlets([((x_ * 1000, 0), [0] * n_) for x_, n_ in ((0, 1), (5, 4), (30, 2), (45, 3), (100, 5), (200, 1))])
+assert sorted((p_[0], len(g_)) for p_, g_ in _go) == [(5000, 5), (45000, 5), (100000, 5), (200000, 1)], _go
+assert len(en_sk_._gather_outlets([((x_ * 50000, 0), [0]) for x_ in range(7)])) == 7           # 40mより離れた出口は、勾配が取れないのでまとめない
+_bx = lambda *b_: box(*[v_ * 1000 for v_ in b_])
+_cp = lambda site_: Ns_(outline=_bx(0, 0, 70, 60), texts=[], other_texts=[], site=site_, rooms=[
+    Ns_(name="店舗", use="shop", poly=_bx(0, 0, 50, 50)), Ns_(name="通路", use="corridor", poly=_bx(50, 0, 70, 50)), Ns_(name="倉庫", use="storage", poly=_bx(0, 50, 70, 60))])
+_cr = lambda site_: cd_sk_.route(Ns_(routes={}, sources={}, warnings=[]), _cp(site_), [(x_ * 1000, 40000) for x_ in (36, 40, 44)], main_min=100)[0][0]
+assert _cr({"sewer": (20000, 65000)})[1] == 60000 and _cr({"sewer": (20000, 65000), "sewer_relay": (72000, 40000)})[0] == 70000      # 槽のある側の外壁へ出す
+assert [os_sk_.ac_kw("寿司作業室", a_, warm=True) for a_ in (20.5, 17.0, 16.2)] == [5.6, 4.0, 3.6]
+print("OK 新唐津の答え合わせ")

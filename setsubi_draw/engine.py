@@ -978,6 +978,14 @@ def run_floor(path: str, cond: BuildingConditions | None = None, floor: FloorInf
                     lims, want = modes.sp_zone_limits(sp_a, lim)
                     tries = ((l_, _pack_zones(plan, _by_compartment(plan, ts), l_)) for l_ in lims)
                     lim, parts = next(((l_, g_) for l_, g_ in tries if len(g_) <= want), (lim, parts))
+            want_, src_ = sp_systems(cond, plan) if sysk == "SP" else (0, "")
+            if want_ > len(parts):
+                n0 = len(parts)
+                parts = _split_front(plan, parts, want_)
+                R.warnings.append(f"流水検知装置は、{src_}に合わせて {want_} 系統としました（面積と防火区画だけなら {n0} 系統。風除室と客用便所まわりを1系統に分けた）。" if len(parts) == want_ else
+                                  f"流水検知装置は {len(parts)} 系統で描きましたが、{src_}では {want_} 系統です。分け方を図面で確かめてください（要確認）。")
+            elif want_ and want_ < len(parts):
+                R.warnings.append(f"流水検知装置は、面積と防火区画から {len(parts)} 系統で描きましたが、{src_}では {want_} 系統です。まとめ方を図面で確かめてください（要確認）。")
             for k, g in enumerate(parts):
                 # 1系統の中でも、管は防火区画ごとに引く（枝管ごとに区画の壁を貫通させない）
                 sub = _by_compartment(plan, g) if len(parts) > 1 else [g]
@@ -1647,9 +1655,12 @@ def _under_beam(R, cond, outs):
 def _case_gentle(R, cond):
     """落としどころ版の TRIAL の店: 冷ケースの横主管が 1/100 では床下の高さに収まらず、owner_std.CASE_GENTLE の勾配なら全部の系統が収まるとき、
     その勾配にして孔（起点の深さ）のまま外へ出す。1系統でも収まらなければ何もしない（梁の下を通す）。
+    図面に汚水の中継ポンプ槽があり、基礎梁の孔の指定がない店は、外の桝を深くできるので 1/100 のままにする（新唐津 機械-04: 冷ケースを受ける桝は GL-1.02m と -1.30m）。
     梁下通し（_under_beam）で外へ出す系統は、起点を浅く保つ理由がないので 1/100 のままにする（御所の答えの桝は管底 GL-0.70〜-1.25m）。"""
     from . import selfcheck
     if not owner_std.is_trial(cond) or getattr(cond, "drawing_mode", "") != modes.PRACTICE:
+        return
+    if (getattr(cond, "site_points", None) or {}).get("sewer_relay") and not getattr(cond, "beam_sleeves", None):
         return
     beam = [a for *_, a in (getattr(R, "under_beam", None) or {}).get("need", [])]
     long_ = [q for q in selfcheck.case_deep(R, cond) if all(math.dist(q[0], a) >= 1 for a in beam)]
@@ -2401,7 +2412,27 @@ def _ac_drain_outlets(cond, plan, ts):
                     see.append((math.dist(p, (e.x, e.y)), (e.x, e.y)))
             p = min(see)[1] if see else p
         out.append((p, g))
-    return out
+    return out if pits or not owner_std.is_trial(cond) else _gather_outlets(out)
+
+
+AC_DRAIN_OUTLETS = 4         # TRIAL の空調ドレンの出口の数の目安
+AC_DRAIN_REACH = 40000       # 出口どうしをまとめる距離の上限 [mm]。勾配1/100 で 0.4m 下がる（東水巻は約47mで「勾配の確保が困難」と図に注記）
+
+
+def _gather_outlets(outs):
+    """空調ドレンの出口 [(外壁の点, 末端)] を、近いものどうしから順にまとめて、4か所までに減らす。まとめた出口は、末端の多い方の位置に置く。
+    設備図は、売場の天井内に 50A の主管を通して少ない出口へ集める（千代田 3か所、新唐津・下関長府・雲南加茂 4か所、日向日知屋 5か所。
+    まとめる前の図は 7〜9か所）。遠くて下がりが大きくなる出口はまとめない。"""
+    outs = [(p, list(g)) for p, g in outs]
+    dist = lambda i, j: abs(outs[i][0][0] - outs[j][0][0]) + abs(outs[i][0][1] - outs[j][0][1])
+    while len(outs) > AC_DRAIN_OUTLETS:
+        d, i, j = min((dist(i, j), i, j) for i in range(len(outs)) for j in range(i + 1, len(outs)))
+        if d > AC_DRAIN_REACH:
+            break
+        a, b = outs[i], outs[j]
+        outs[i] = ((a if len(a[1]) >= len(b[1]) else b)[0], a[1] + b[1])
+        outs.pop(j)
+    return outs
 
 
 def _by_wall(plan, ts, gap):
@@ -2542,6 +2573,36 @@ def _area_compartment_note(R, cond, plan):
     else:
         R.warnings.append("面積区画（令112条1項）: 防火区画の中で " + "・".join(f"{a:,.0f}m2" for a in big) +
                           " の区画が 1,500m2 を超えています。区画を追加するか、スプリンクラー等の自動消火設備（面積の1/2を除ける）が要ります。")
+
+
+SP_SYSTEMS_RE = r"末端試験(?:弁|装置)[^0-9０-９]{0,6}([0-9０-９]+)\s*系統"
+SP_FRONT = "風除室|客用|便房|トイレ前|授乳"          # 風除室の系統に入れる室（売場の正面側に並ぶ室）
+
+
+def sp_systems(cond, plan):
+    """図面に書いてあるスプリンクラーの系統（流水検知装置）の数と、その根拠。建物条件 sp_systems、なければ平面図の「末端試験弁（４系統）」の文字。なければ (0, "")。
+    新唐津は面積と防火区画から3系統だったが、A-09 の文字と設備図は4系統（倉庫・通路／店舗(2)／店舗(1)／風除室）。"""
+    import unicodedata
+    n = int(getattr(cond, "sp_systems", 0) or 0)
+    if n:
+        return n, "建物条件の指定"
+    for t in list(plan.texts) + list(getattr(plan, "other_texts", None) or []):
+        m = re.search(SP_SYSTEMS_RE, t.text)
+        if m:
+            return int(unicodedata.normalize("NFKC", m.group(1))), f"平面図の「{t.text.strip()}」"
+    return 0, ""
+
+
+def _split_front(plan, parts, want):
+    """系統の数が図面より少ないとき、風除室と、それに並ぶ正面側の室のヘッドを1系統に分ける。分けても足りなければ、それ以上は分けない。"""
+    out = [list(g) for g in parts]
+    nm = lambda t: plan.rooms[t.room_id].name or "" if t.room_id >= 0 else ""
+    for g in sorted(out, key=len, reverse=True):
+        front = [t for t in g if re.search(SP_FRONT, nm(t))]
+        if len(out) < want and any("風除室" in nm(t) for t in front) and len(front) < len(g):
+            g[:] = [t for t in g if not any(t is f for f in front)]
+            out.append(front)
+    return out
 
 
 def _pack_zones(plan, groups, limit=rules.SP_ZONE_MAX, own=0.0):

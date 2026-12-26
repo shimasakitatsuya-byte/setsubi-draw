@@ -304,7 +304,8 @@ def route(R, plan, pts, sleeves=None, riser_fl=None, main_min=None, proposed=Fal
         far = min(g, key=lambda p: ext.distance(Point(p)))
         q = ext.interpolate(ext.project(Point(far)))
         wall, bend = (q.x, q.y), None
-        sew = (getattr(plan, "site", None) or {}).get("sewer")
+        site = getattr(plan, "site", None) or {}
+        sew = site.get("sewer_relay") or site.get("sewer")      # 中継ポンプ槽のある店は、外周の管は公共桝ではなく槽へ流れる（新唐津 機械-04: 2系統とも槽のある作業室側の外壁へまっすぐ出る）
         if sew:
             Lr = ext.length
             ss = ext.project(Point(sew))
