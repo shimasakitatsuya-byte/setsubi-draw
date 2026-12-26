@@ -1356,19 +1356,6 @@ assert sa_un_._two_ceiling_fans(_ka, _kr2, _kf, _kc([(80000, 21000)]))[1] in [(8
 assert sa_un_._two_ceiling_fans(_ka[:5], _kr2, _kf, _kc([])) == []                                               # 壁が短ければ、これまでの置き方
 print("OK 雲南加茂の答え合わせ")
 
-# 新唐津店の作図: 斜めの外壁の外へ出たヘッドを内側へ寄せる。図面の印の給気口は、計算の数と違っても印の位置に置く（指定した店だけ）
-from setsubi_draw import design as ds_sk_
-from setsubi_draw.model import Terminal as Tm_sk_
-_so = __import__("shapely.geometry", fromlist=["Polygon"]).Polygon([(0, 0), (20000, 0), (20000, 10000), (0, 14000)])
-_st = {"SP": [Tm_sk_("SP", 10000, 12600, 0, 1, "SPヘッド"), Tm_sk_("SP", 5000, 5000, 0, 1, "SPヘッド"), Tm_sk_("SP", 10000, 13000, 0, 1, "補助散水栓")]}
-assert ds_sk_._heads_inside(Ns_(outline=_so), _st) == 1
-assert _so.buffer(-290).contains(_Pt(_st["SP"][0].x, _st["SP"][0].y)) and (_st["SP"][1].x, _st["SP"][1].y) == (5000, 5000) and _st["SP"][2].y == 13000
-_sg = ([i_ * 10800 for i_ in range(6)], [i_ * 10800 for i_ in range(6)])
-_sp = [(x_ * 3640, y_ * 3640) for x_ in range(8) for y_ in range(8)]
-assert ds_sk_._wide_pitch(_sg, 2600) == 3000 and ds_sk_._wide_pitch(_sg, 2600, ds_sk_._drawn_pitch(_sp)) is None
-assert ds_sk_._drawn_pitch(_sp[:20]) == 0 and ds_sk_._wide_pitch(_sg, 2600, 2700) == 3000
-print("OK 新唐津の作図")
-
 # 以前の店の描き直し（33店）: 汚水の出口の壁、桝の間隔、塀の回り込み、遠い受水槽の水抜き、公共桝までの余裕が小さい店の流し方
 from shapely.geometry import Polygon as Pg_ij_
 _ib = box(0, 0, 60000, 60000)                                                    # 正面 = 下の壁、裏 = 上の壁、右奥が倉庫
@@ -1390,3 +1377,16 @@ _ipu = lambda r_: any("中継ポンプ槽" in n_ for v_ in r_.sources.values() f
 assert not _ipu(_ir2([])) and any("余裕は約" in w_ for w_ in _ir2([]).warnings)      # 余裕0.1m前後でも、交わる物がなければ自然流下（岩出市西野・敷戸）
 assert _ipu(_ir2(_isw(0.5))) and not _ipu(_ir2(_isw(0.2)))                         # 側溝の下のすき間が 0.3m に足りなければ中継ポンプ槽（橿原豊田）
 print("OK 以前の店の描き直し")
+
+# 新唐津店の作図: 斜めの外壁の外へ出たヘッドを内側へ寄せる。図面の印の給気口は、計算の数と違っても印の位置に置く（指定した店だけ）
+from setsubi_draw import design as ds_sk_
+from setsubi_draw.model import Terminal as Tm_sk_
+_so = __import__("shapely.geometry", fromlist=["Polygon"]).Polygon([(0, 0), (20000, 0), (20000, 10000), (0, 14000)])
+_st = {"SP": [Tm_sk_("SP", 10000, 12600, 0, 1, "SPヘッド"), Tm_sk_("SP", 5000, 5000, 0, 1, "SPヘッド"), Tm_sk_("SP", 10000, 13000, 0, 1, "補助散水栓")]}
+assert ds_sk_._heads_inside(Ns_(outline=_so), _st) == 1
+assert _so.buffer(-290).contains(_Pt(_st["SP"][0].x, _st["SP"][0].y)) and (_st["SP"][1].x, _st["SP"][1].y) == (5000, 5000) and _st["SP"][2].y == 13000
+_sg = ([i_ * 10800 for i_ in range(6)], [i_ * 10800 for i_ in range(6)])
+_sp = [(x_ * 3640, y_ * 3640) for x_ in range(8) for y_ in range(8)]
+assert ds_sk_._wide_pitch(_sg, 2600) == 3000 and ds_sk_._wide_pitch(_sg, 2600, ds_sk_._drawn_pitch(_sp)) is None
+assert ds_sk_._drawn_pitch(_sp[:20]) == 0 and ds_sk_._wide_pitch(_sg, 2600, 2700) == 3000
+print("OK 新唐津の作図")
