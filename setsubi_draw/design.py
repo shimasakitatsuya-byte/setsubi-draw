@@ -59,7 +59,7 @@ class Options:
     kyushu: bool = False              # TRIAL の九州の大きい店（owner_std.is_kyushu）
     kinki: bool = False               # TRIAL の近畿の大きい店（owner_std.is_kinki）
     chugoku: bool = False             # TRIAL の中国地方の大きい店（owner_std.is_chugoku）
-    tokai: bool = False               # TRIAL の愛知・三重の大きい店（owner_std.is_tokai）
+    tokai: bool = False               # TRIAL の愛知・三重（古い店は岐阜も）の大きい店（owner_std.is_tokai）
     small: int = 0                    # TRIAL の小型店（延べ 3,000m2 未満）の値の組（owner_std.small_tier）。0 = 小型店でない
     store_rules: bool = True          # 物販店舗（TRIAL等）の売場の実績値を使う（売場に換気扇なし・25kWツイン）
 

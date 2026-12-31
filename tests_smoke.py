@@ -1464,3 +1464,17 @@ def _yt(deep_, avoid_=((60000, -30000, 70000, -20000),)):
     return [k_ for k_, v_ in r_.sources.items() if any("中継ポンプ槽" in n_ for n_ in v_)]
 assert _yt([]) == _yt([((100000, 30000), 2.4)]) and len(_yt([])) == 1, (_yt([]), _yt([((100000, 30000), 2.4)]))      # 低い地盤へ深く出る出口があっても、ポンプ槽は公共桝に近い角のまま
 print("OK 玉津の答え合わせ")
+
+# 岐南八剣店の答え合わせ: 2019年1月までの店の天井内の換気扇と喫煙室、岐阜の惣菜、休憩室と青果作業室の空調、水源の1.2倍の知らせ
+_gn = BuildingConditions(fire_use="4", total_area=5091.65, floors_above=1, owner_standard="trial", design_date="2018-09-12", prefecture="岐阜県")
+_gr = [Ns_(use="workroom", area_m2=405.0, name="惣菜作業室"), Ns_(use="storage", area_m2=681, name="倉庫")]
+assert os_.work_ceiling(_gn, _gr, True) == (2, 2130)                                                                     # 答え 2,080×2
+assert os_.work_ceiling(dataclasses.replace(_gn, work_ceiling_fans=[[0, 0]] * 3), _gr, True) == (3, 1420)                # 図に印がある店は、その数で割る
+assert os_.work_ceiling(dataclasses.replace(_gn, total_area=5634.66, design_date="2019-01-16"), [Ns_(use="workroom", area_m2=555, name="惣菜作業室")], True) == (3, 1950)     # 伊勢 1,860×3
+assert os_.work_ceiling(dataclasses.replace(_gn, design_date="2019-02-01"), _gr, True) == (2, 1690)                      # 2月からは前の決まりのまま
+assert [os_.smoking_warm(gb_(3000), d_) for d_ in ("2018-09-12", "2019-01-16", "2019-01-29", "")] == [1200, 1200, 1100, 1100]
+assert [os_.is_tokai(dataclasses.replace(_gn, design_date=d_)) for d_ in ("2018-09-12", "2019-11-19", "")] == [True, False, False]       # 関片倉（2019-11）は 14kW
+assert [os_.ac_kw("休憩室", a_, warm=True) for a_ in (36.4, 40.0, 46.0, 54.5, 79.9)] == [7.1, 7.1, 10.0, 10.0, 14.0]
+assert [os_.ac_kw("青果作業室", a_, warm=True) for a_ in (34.8, 44.0, 57.0, 98.5)] == [10.0, 10.0, 12.5, 20.0] and os_.ac_kw("青果作業室", 34.5, 2) == 7.1
+assert os_.water_12(_gn) and not os_.water_12(dataclasses.replace(_gn, prefecture="奈良県")) and not os_.water_12(dataclasses.replace(_gn, owner_standard=""))
+print("OK 岐南八剣の答え合わせ")
