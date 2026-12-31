@@ -5,7 +5,7 @@ import math
 import re
 from collections import Counter
 
-from . import modes, rules, sizing
+from . import modes, owner_std, rules, sizing
 from .engine import Result
 
 # 系統ごとの作図オフセット（同一経路の重なり回避）[mm]
@@ -547,6 +547,8 @@ def report_lines(res: Result, cond) -> list:
               f" × 1.6 m³ = {nh * 1.6:.1f} m³ 以上",
               f"- 加圧送水装置: {nh} 個 × 90 L/min = {nh * 90} L/min 以上（規則14条1項11号）。"
               "揚程は配管摩擦損失＋落差＋ヘッド放水圧0.1MPaで別途算定"]
+        if owner_std.water_12(cond):
+            L += [f"- {owner_std.WATER_12_NOTE}"]
         if nh > n_law:
             L += [f"- 条文の個数は {n_law} 個です。落としどころ版は、過去の店の機器表（宮田・おいらせ・富田林）に合わせて {nh} 個としました（条文より多い側）"]
         elif hs and nh < modes.SP_HEADS_MIN and big and (getattr(cond, "owner_standard", "") or "").lower() == "trial":
