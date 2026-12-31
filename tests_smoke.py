@@ -1245,7 +1245,7 @@ print("OK 大町の答え合わせ")
 
 # 間々田店の答え合わせ: 意匠図の時期で分ける喫煙室と倉庫の給気口、深さを仮定した公共桝のポンプの線、通路の床排水の分け方
 assert [os_.smoking_warm(gb_(w_), d_) for w_, d_ in ((4500, "2019-03-18"), (4500, "2019-10-31"), (4500, "2019-11-19"), (4500, ""), (3000, "2019-10-29"), (3000, "2019-12-25"), (3000, "2020-03-30"))] == [1000, 1000, 800, 800, 1100, 1100, 800]
-assert [os_.store_inlet_n(a_, d_, 4) for a_, d_ in ((5454.66, "2019-03-18"), (5735.79, "2019-05-06"), (5454.66, "2020-01-09"), (5454.66, ""), (0, "2019-03-18"))] == [3, 4, 4, 4, 4]
+assert [os_.store_inlet_n(a_, d_, 4) for a_, d_ in ((5454.66, "2019-03-18"), (5735.79, "2019-05-06"), (5454.66, "2020-01-09"), (5454.66, ""), (0, "2019-03-18"))] == [3, 3, 4, 4, 3]      # 2019年7月までは面積によらず3か所（伊勢・玉津・三田・山鹿）
 assert [_en._depth_assumed(Ns_(sewer_depth=s_, site_assumed=t_, sewer_depth_assumed=g_)) for s_, t_, g_ in
         ((2.6, "公共汚水桝を仮定した。管底 GL-2.60m も仮定。", None), (2.6, "公共汚水桝の位置は仮定。", None), (0, "管底は仮定", None), (2.6, "人孔のふたの測量値から、管底 GL-2.60m と仮定", False), (2.6, "管底 GL-2.60m も仮定", False), (2.6, "", True))] == [True, False, False, False, True, True]
 def _yg(depth_):
@@ -1319,6 +1319,22 @@ assert od_.rain_way(_uring, _us0, _ut0, []) == _uring.fwd(_us0, _ut0)
 assert od_.rain_way(_uring, _us0, _ut0, _uy)[0] != _uring.fwd(_us0, _ut0)[0]              # 近い向きは荷受場を横切るので、反対へ回す
 assert od_.rain_way(_uring, _us0, _ut0, _uy + [{"name": "左", "box": [-9000, 5000, -500, 15000], "gl": -0.85}]) == _uring.fwd(_us0, _ut0)     # どちらも横切るなら近い方
 print("OK 雲南加茂の作図")
+
+# 伊勢店の答え合わせ: 倉庫の給気口の数、事務室と惣菜の空調、冷ケースの系統の分け方、屋外機を避けるポンプ槽
+from setsubi_draw import case_drain as cd_is_
+assert [os_.store_inlet_n(5634.66, d_, 4) for d_ in ("2019-01-16", "2019-08-13", "")] == [3, 4, 4]
+assert [os_.ac_kw("事務室", a_, warm=True, date=d_) for a_, d_ in ((36.45, "2019-01-16"), (36.45, "2019-06-03"), (48.9, "2019-01-10"), (16.4, "2019-03-11"))] == [5.6, 7.1, 10.0, 4.0]
+assert os_.ac_kw("事務室", 35.6, warm=True, chugoku=True, date="2019-01-29") == 12.5 and os_.ac_kw("惣菜作業室", 53, warm=True, tokai=True) == 12.5
+assert os_.is_tokai(dataclasses.replace(warm_, prefecture="三重県")) and not os_.is_tokai(dataclasses.replace(warm_, prefecture="奈良県"))
+_ig = [(20000, y_ * 1000) for y_ in (0, 5, 10, 25, 30, 35)]
+assert len(cd_is_.split_long(_ig, [(-13000, 0)], [(20000, 90000)])) == 1 and len(cd_is_.split_long(_ig, [(-43000, 0)], [(20000, 90000)])) == 2      # 75m以下なら、室の排水が使った孔を取り合ってまで分けない（箕面森町の91mは分ける）
+def _ip(units_):
+    r_ = Ns_(routes={}, sources={}, warnings=[])
+    od_.drain(r_, Ns_(outline=box(0, 0, 100000, 60000), texts=[], other_texts=[], site={"sewer": [104000, 64000]}, single_relay=True, ground_units=units_),
+              [((0, 50000), 10), ((0, 20000), 10), ((30000, 0), 10), ((60000, 0), 10)], sewer_depth=0.8, perim_min=150, trunk=True)
+    return next(k_ for k_, v_ in r_.sources.items() if any("中継ポンプ槽" in n_ for n_ in v_))
+assert _ip([])[0] > 50000 and _ip([(101000, 5000 + 1500 * i_) for i_ in range(8)])[0] < 5000       # 右の壁に屋外機が並べば、槽は左の裏の側に置く
+print("OK 伊勢の答え合わせ")
 
 # 千代田店の答え合わせ: 九州の店の喫煙室、延べ面積で分ける倉庫の給気口と天井内の換気扇、時期で分ける精肉の空調、室内機まで描かれた店の組数
 assert [os_.smoking_warm(gb_(w_), d_, True) for w_, d_ in ((3000, "2019-04-08"), (4500, "2019-06-03"), (4500, "2019-11-19"), (4500, ""))] == [1200, 1200, 800, 800]

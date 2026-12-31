@@ -203,6 +203,9 @@ def smoking_warm(rooms, date="", kyushu=False) -> int:
 #   はじめは倉庫の面積500m2未満で分けていたが、倉庫663m2の千代田も3か所だったので、延べ面積に改めた。御所（5,006m2、2019年12月）は3か所・3台
 EARLY_COMPACT_M2 = 5500.0
 STORE_INLET_FEW = 3
+# 意匠図が2019年7月までの店は、延べ面積が5,500m2以上でも3か所が多い: 玉津5,627m2・伊勢5,634m2・三田5,681m2・山鹿5,735m2（5,500m2未満の雲南加茂・敷戸・間々田・千代田も3か所）。
+#   大町（2019-05、5,736m2）と新唐津（2019-01）の6か所だけ合わない。8月からは橿原豊田・日南平野が4か所なので、上の面積の決まりのままにする
+STORE_INLET_FEW_UNTIL = "2019-08"
 WORK_CEILING_FEW = 2
 WORK_CEILING_SPAN = (12.5, 18.0, 15.0)      # 2台の店の、2台の間隔の範囲と目安 [m]（7店の答え 12.9〜17.8）
 WORK_CEILING_FRONT = 8.0              # 1台目は、側面の外壁のいちばん正面寄りからこの範囲に置く [m]
@@ -214,7 +217,7 @@ def is_early_compact(total_m2, date) -> bool:
 
 def store_inlet_n(total_m2: float, date, usual: int) -> int:
     """倉庫の外壁の給気口の数。total_m2 は延べ面積。"""
-    return STORE_INLET_FEW if is_early_compact(total_m2, date) else usual
+    return STORE_INLET_FEW if is_early_compact(total_m2, date) or "" < str(date or "") < STORE_INLET_FEW_UNTIL else usual
 
 
 def work_ceiling_n(cond) -> int:
@@ -415,12 +418,18 @@ AC_SUSHI = (16.6, 3.6)           # (この面積未満 [m2], 能力 [kW])。こ�
 AC_SUSHI_WIDE = (20.0, 5.6)      # (この面積以上 [m2], 能力 [kW]): 新唐津 20.5m2 は 5.6kW。17m2 の 4.0kW と同じ m2 あたりなら 4.8kW で、機種の並びの1つ上（温暖地の1店だけの根拠。寒冷地の苫小牧錦岡は 23.6m2 でも 4.0kW）
 AC_OFFICE_WARM = 7.1
 AC_OFFICE_WARM_TINY = (20.0, 4.0)         # (この面積未満 [m2], 能力 [kW]): 敷戸 16.4m2 は 4.0kW（1店だけの根拠）。7.1kW の店の事務室は 24.7m2 以上
+# 意匠図が2019年4月までの店の事務室: 玉津 34.8m2・千代田 34.3m2・伊勢 36.5m2 は 5.6kW（0.16kW/m2）。2019年5月からの大町・山鹿・嬉野・日南平野は 7.1kW。
+#   40m2 以上は面積で決める（新唐津 48.9m2 は 10kW）
+AC_OFFICE_EARLY = ("2019-05", 40.0, 5.6)      # (意匠図の日付がこれより前, この面積未満 [m2], 能力 [kW])
 AC_OFFICE_ICE = 14.0             # 氷蓄熱マルチの店の事務室（富田林・天理嘉幡・御所・橿原豊田。桜井粟殿は氷蓄熱で 12.5kW）
 # 近畿の大きい店（大阪・奈良の5店）は、事務室が全部氷蓄熱マルチで、惣菜作業室も他の地域（14kW）と違う。
 #   富田林・天理嘉幡・御所・橿原豊田の4店が 事務14・惣菜12.5、桜井粟殿だけ 事務12.5・惣菜14。ほかの地域で氷蓄熱なのは下関長府（7.1kW）だけ
 #   惣菜の12.5kWは名古屋秋葉・都農にもあり、近畿だけの値ではない。ほかの地域は14kWの店が多い（4店）ので14kWのまま
 KINKI = ("滋賀", "京都", "大阪", "兵庫", "奈良", "和歌山")
 AC_KINKI = (("惣菜", 12.5), ("事務", AC_OFFICE_ICE))
+# 東海の2店（名古屋秋葉・伊勢）も惣菜は 12.5kW（伊勢はビルトインダクト型）。事務室は氷蓄熱ではないので、惣菜だけ近畿と同じにする
+TOKAI = ("愛知", "三重")
+AC_SOZAI_TOKAI = 12.5
 # 中国地方の2店（下関長府 28m2 7.1kW・雲南加茂 35.6m2 12.5kW）も事務室が氷蓄熱マルチ。九州・関東・北の店にはない → 30m2 以上の事務室は 12.5kW（能力は雲南加茂1店の根拠）
 CHUGOKU = ("鳥取", "島根", "岡山", "広島", "山口")
 AC_OFFICE_CHUGOKU = (30.0, 12.5)          # (この面積以上 [m2], 能力 [kW])
@@ -446,6 +455,11 @@ def is_chugoku(cond) -> bool:
     return is_warm_large(cond) and str(getattr(cond, "prefecture", "") or "").startswith(CHUGOKU)
 
 
+def is_tokai(cond) -> bool:
+    """建物条件 prefecture が愛知県・三重県の、TRIAL の温暖地の大きい店か。"""
+    return is_warm_large(cond) and str(getattr(cond, "prefecture", "") or "").startswith(TOKAI)
+
+
 # 流水検知装置: 防火区画が3つある店のうち、九州の5店（日南平野・山鹿・大町・須恵旅石・千代田）は区画ごとに1個で3個。
 #   ほかの地方は、隣り合う区画を3,000m2前後までまとめて2個（富田林・橿原豊田・十和田東・花巻・苫小牧錦岡。おいらせだけ3個）。
 #   九州でも区画が2つの店は2個（桂川土居・日向日知屋・都農）。嬉野は2区画で3個（この決まりでは当たらない）。3,000m2 は消防本部の審査基準の目安で、地方で違うとみられる（推定）
@@ -463,13 +477,13 @@ def sp_own_zone(cond) -> float:
     return SP_OWN_ZONE if is_kyushu(cond) else 0.0
 
 
-def standard_ac(units, area_of, small: int = 0, warm: bool = False, cold: bool = False, kinki: bool = False, date="", chugoku: bool = False):
+def standard_ac(units, area_of, small: int = 0, warm: bool = False, cold: bool = False, kinki: bool = False, date="", chugoku: bool = False, tokai: bool = False):
     """意匠図の型番から読んだ能力（ac_units の design_model）を、過去の機器表の値に直す。戻り値 (直した一覧, [(室名, 型番のkW, 直したkW)])。
     苫小牧錦岡 A-10 は精肉・鮮魚・青果・事務・休憩とも 14kW の型番だったが、設備図の機器表は 7.1〜12.5kW で、過去の店の「能力÷面積」と合った。
     売場は型番のとおり（25kW・14kW）で、直さない。"""
     out, diff = [], []
     for a in units:
-        kw = ac_kw(a["room"], area_of.get(a["room"], 0), small, warm, cold, kinki, date, chugoku) if a.get("design_model") and area_of.get(a["room"]) else None
+        kw = ac_kw(a["room"], area_of.get(a["room"], 0), small, warm, cold, kinki, date, chugoku, tokai) if a.get("design_model") and area_of.get(a["room"]) else None
         if kw and kw != a["kw"]:
             diff.append((a["room"], a["kw"], kw))
             a = dict(a, kw=kw, label=f"{kw:g}kW 級（意匠図の型番 {a['label']}）")
@@ -528,11 +542,13 @@ def side_vent(name: str) -> bool:
     return any(k in (name or "") for k in SIDE_VENT_ROOMS) and "テナント" not in (name or "")
 
 
-def ac_kw(name: str, area_m2: float, small: int = 0, warm: bool = False, cold: bool = False, kinki: bool = False, date="", chugoku: bool = False):
+def ac_kw(name: str, area_m2: float, small: int = 0, warm: bool = False, cold: bool = False, kinki: bool = False, date="", chugoku: bool = False, tokai: bool = False):
     """TRIAL の室の空調能力の目安 [kW]。能力の並びのうち、面積から出した値に最も近いもの。表にない室は None。"""
     n = name or ""
     if kinki and "テナント" not in n and any(k in n for k, _ in AC_KINKI):
         return next(kw for k, kw in AC_KINKI if k in n)
+    if tokai and "惣菜" in n:
+        return AC_SOZAI_TOKAI
     if warm and not small and re.search("生ごみ|生ゴミ", n) and area_m2:
         kw = next((kw for a, kw in AC_GARBAGE_WARM if area_m2 < a), None)
         if kw:
@@ -551,6 +567,8 @@ def ac_kw(name: str, area_m2: float, small: int = 0, warm: bool = False, cold: b
         return AC_OFFICE_WARM_TINY[1]
     if warm and chugoku and "事務" in n and "テナント" not in n and area_m2 >= AC_OFFICE_CHUGOKU[0]:
         return AC_OFFICE_CHUGOKU[1]
+    if warm and "事務" in n and "テナント" not in n and "" < str(date or "") < AC_OFFICE_EARLY[0] and 0 < area_m2 < AC_OFFICE_EARLY[1]:
+        return AC_OFFICE_EARLY[2]
     if warm and "精肉" in n and is_warm_early(date):
         return AC_SEINIKU_EARLY
     lo = AC_OFFICE_WARM if warm and "事務" in n and "テナント" not in n else next((v for k, v in AC_MIN if k in n), 0)
