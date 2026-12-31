@@ -57,9 +57,10 @@ class Options:
     cold_early: bool = False          # TRIAL の寒冷地の大きい店で、意匠図が2019年まで（owner_std.is_cold_early）
     cold_large: bool = False          # TRIAL の寒冷地の大きい店
     kyushu: bool = False              # TRIAL の九州の大きい店（owner_std.is_kyushu）
+    hyogo: bool = False               # TRIAL の兵庫県の大きい店（owner_std.is_hyogo）
     kinki: bool = False               # TRIAL の近畿の大きい店（owner_std.is_kinki）
     chugoku: bool = False             # TRIAL の中国地方の大きい店（owner_std.is_chugoku）
-    tokai: bool = False               # TRIAL の愛知・三重の大きい店（owner_std.is_tokai）
+    tokai: bool = False               # TRIAL の愛知・三重（古い店は岐阜も）の大きい店（owner_std.is_tokai）
     small: int = 0                    # TRIAL の小型店（延べ 3,000m2 未満）の値の組（owner_std.small_tier）。0 = 小型店でない
     store_rules: bool = True          # 物販店舗（TRIAL等）の売場の実績値を使う（売場に換気扇なし・25kWツイン）
 
@@ -82,7 +83,7 @@ class Options:
                    sp_points=[tuple(p[:2]) for p in getattr(c, "sp_points", None) or []] if getattr(c, "sp_points_fixed", False) else [],
                    sp_drawn_pitch=_drawn_pitch(getattr(c, "sp_points", None) or []),
                    law=getattr(c, "drawing_mode", "") == "law",
-                   warm=owner_std.is_warm_large(c), kinki=owner_std.is_kinki(c), chugoku=owner_std.is_chugoku(c), tokai=owner_std.is_tokai(c), kyushu=owner_std.is_kyushu(c), cold_early=owner_std.is_cold_early(c), design_date=str(getattr(c, "design_date", "") or ""), cold_six=owner_std.is_cold_six_fans(c), cold_large=owner_std.is_cold_large(c),
+                   warm=owner_std.is_warm_large(c), kinki=owner_std.is_kinki(c), hyogo=owner_std.is_hyogo(c), chugoku=owner_std.is_chugoku(c), tokai=owner_std.is_tokai(c), kyushu=owner_std.is_kyushu(c), cold_early=owner_std.is_cold_early(c), design_date=str(getattr(c, "design_date", "") or ""), cold_six=owner_std.is_cold_six_fans(c), cold_large=owner_std.is_cold_large(c),
                    small=owner_std.small_tier(c.total_area) if owner_std.is_trial(c) else 0,
                    store_transfer=c.store_transfer if getattr(c, "store_transfer", None) is not None else
                    not ((getattr(c, "cold_region", False) or (owner_std.is_trial(c) and owner_std.is_small(c.total_area))) and any(v.get("wall") for v in getattr(c, "vent_units", None) or [])),
@@ -215,13 +216,14 @@ def _axis_pos(lines, lo, hi, smax):
     return [p for p in pos if lo - smax / 2 <= p <= hi + smax / 2]
 
 
-def _sp_column_grid(room: Room, r_mm: float, grid, pair=False, pitch=None):
+def _sp_column_grid(room: Room, r_mm: float, grid, pair=False, pitch=None, warm=False):
     """柱（通り芯）に合わせたSP配置: スパンを等分して梁（通り芯上）を避けた区画の中央に置く。
     列間隔 sx・行間隔 sy は長方形配置で sx²+sy² ≦ (2r)²（対角の中心から各ヘッドまで r 以内）。
     スパンの割り方を走査してヘッド数が最も少ないものを選ぶ
     （北見: 柱割5.4m → 2.7m×2.7m、岩出: 7.5m/15m → 3.75m×3.6m 前後）。
     pair: 片方の向きで、2スパンをまとめて等分する割り方も試す（7.5m×2 を5等分 = 3.0m。桂川土居・嬉野の設備図）。
     まとめたスパンの中の通り芯の上に来る列があるが、もう片方の向きは1スパンごとに割るので、柱には当たらない。
+    warm: 温暖地の大きい店。通り芯が5.4m間隔の店も、2スパン（10.8m）を3等分する割り方を試す（養父・岐南八剣の設備図）。
     pitch: 列と行の間隔の上限 [mm]（月寒の設備図）。"""
     if not grid or not grid[0] or not grid[1]:
         return None
@@ -236,11 +238,13 @@ def _sp_column_grid(room: Room, r_mm: float, grid, pair=False, pitch=None):
     def maxgap(pos):
         return max((b - a for a, b in zip(pos[:-1], pos[1:])), default=0.0)
 
+    near = [rules.SP_PAIR_SPAN] + ([rules.SP_PAIR_SPAN_WARM] if warm else [])
+
     def layouts(lines):
         """通り芯の並びと、2スパンずつまとめた並び（始まりを1スパンずらした物も）。"""
         yield lines
         spans = sorted(b - a for a, b in zip(lines[:-1], lines[1:]))
-        if pair and len(lines) >= 4 and rules.SP_PAIR_SPAN[0] <= spans[len(spans) // 2] <= rules.SP_PAIR_SPAN[1]:
+        if pair and len(lines) >= 4 and any(a <= spans[len(spans) // 2] <= b for a, b in near):
             for i in (0, 1):
                 yield sorted({lines[0], *lines[i::2], lines[-1]})
 
@@ -257,6 +261,8 @@ def _sp_column_grid(room: Room, r_mm: float, grid, pair=False, pitch=None):
                 continue
             xs, ys = (p1, p2) if first == 0 else (p2, p1)
             pts = [(x, y) for x in xs for y in ys if area.contains(Point(x, y))]
+            if warm and lines is not grid[first] and not all(room.poly.distance(Point(p)) < 1 for p in pts):
+                continue                     # 防火シャッターの線をはさんだ隣の売場の側へ出る割り方は使わない（養父: 流水検知装置の系統が分けられない）
             if pts and (best is None or len(pts) < len(best[0])):
                 best = (pts, xs, ys, lines is not grid[first])
     if best is None:
@@ -708,12 +714,12 @@ def design_rooms(plan: Plan, opt: Options):
             unit = next(c for c in rules.INDOOR_UNIT_KW if c >= kw / n - 1e-6) if kw / n <= rules.INDOOR_UNIT_KW[-1] else rules.INDOOR_UNIT_KW[-1]
             if is_store:
                 unit = rules.SHOP_PAC_KW
-            t_kw = owner_std.ac_kw(room.name, A, opt.small, opt.warm, opt.cold_large, opt.kinki, opt.design_date, opt.chugoku, opt.tokai) if opt.owner == owner_std.TRIAL and not is_store else None
+            t_kw = owner_std.ac_kw(room.name, A, opt.small, opt.warm, opt.cold_large, opt.kinki, opt.design_date, opt.chugoku, opt.tokai, opt.hyogo, opt.kyushu) if opt.owner == owner_std.TRIAL and not is_store else None
             if t_kw:
                 n, unit = 1, t_kw
                 d.warnings.append(f"空調の能力 {t_kw:g}kW は、TRIALの過去の機器表の能力÷面積から決めた目安です（負荷計算ではありません）。"
                                   + (f"事務室に氷蓄熱マルチを使う店は {owner_std.AC_OFFICE_ICE:g}kW でした（富田林・天理嘉幡・御所・橿原豊田）。所在地が近畿なら建物条件 prefecture を入れてください。" if opt.warm and t_kw == owner_std.AC_OFFICE_WARM and "事務" in (room.name or "") else "")
-                                  + ("近畿の大きい店（富田林・天理嘉幡・御所・橿原豊田）の設備図の値です。桜井粟殿は違う値（事務12.5・惣菜14kW）だったので、空調の設計者に確かめてください。" if opt.kinki and re.search("事務|惣菜", room.name or "") and "テナント" not in (room.name or "") else "")
+                                  + ("兵庫の2店（三田・養父）の設備図の値です（事務12.5kWは氷蓄熱、惣菜14kWは冷房専用のスポット）。" if opt.hyogo and re.search("事務|惣菜", room.name or "") and "テナント" not in (room.name or "") else "近畿の大きい店（富田林・天理嘉幡・御所・橿原豊田）の設備図の値です。桜井粟殿は違う値（事務12.5・惣菜14kW）だったので、空調の設計者に確かめてください。" if opt.kinki and re.search("事務|惣菜", room.name or "") and "テナント" not in (room.name or "") else "")
                                   + ("中国地方の大きい店（下関長府・雲南加茂）は事務室が氷蓄熱マルチでした（12.5kW は雲南加茂の値）。空調の設計者に確かめてください。" if opt.chugoku and re.search("事務", room.name or "") and "テナント" not in (room.name or "") else ""))
             au = [a for a in opt.ac_units if a["room"] == room.name]
             if opt.owner == owner_std.TRIAL and not au and owner_std.no_ac(room.name):
@@ -894,12 +900,13 @@ def design_rooms(plan: Plan, opt: Options):
                                          "高感度型（r=2.6m、建物条件 hs_sprinkler）なら 2.8m × 4.1〜4.4m に広がる）。"))
             if pts is None and getattr(plan, "sp_layout", rules.SP_LAYOUT) == "column" and grid and A >= rules.SP_GRID_MIN_AREA:
                 pts = _sp_column_grid(room, r, grid, pair=opt.owner == owner_std.TRIAL and not opt.law and u == "shop" and r < rules.SP_PAIR_MAX_R * 1000,
-                                      pitch=_wide_pitch(grid, r, opt.sp_drawn_pitch) if opt.owner == owner_std.TRIAL and not opt.law and u in ("shop", "storage") else None)
+                                      pitch=_wide_pitch(grid, r, opt.sp_drawn_pitch) if opt.owner == owner_std.TRIAL and not opt.law and u in ("shop", "storage") else None,
+                                      warm=opt.warm)
                 if pts is not None:
                     pts = _fill_sp(room, r, pts)
                     on_ = getattr(room, "_sp_pair", False) and sum(1 for x in {round(p[0]) for p in pts} if any(abs(x - g) < 300 for g in grid[0])) + sum(
                         1 for y in {round(p[1]) for p in pts} if any(abs(y - g) < 300 for g in grid[1]))
-                    d.warnings.append(f"SPヘッドは柱の通り芯に合わせ、" + (f"2スパンをまとめて等分しました（桂川土居・嬉野の設備図と同じ割り方。通り芯の近くに来る列が {on_} 列あるので、梁とヘッドの離れを確かめてください）"
+                    d.warnings.append(f"SPヘッドは柱の通り芯に合わせ、" + (f"2スパンをまとめて等分しました（柱7.5mの桂川土居・嬉野、通り芯5.4mの養父・岐南八剣の設備図と同じ割り方。通り芯の近くに来る列が {on_} 列あるので、梁とヘッドの離れを確かめてください）"
                                       if on_ else "スパンを等分して梁を避けた位置に並べました")
                                       + f"（{len(pts)}個、列 {max(np.diff(room._sp_grid[0]), default=0) / 1000:.2f}m × "
                                       f"行 {max(np.diff(room._sp_grid[1]), default=0) / 1000:.2f}m 以下、対角の半分が散水半径 {r / 1000:.1f}m 以内）。")

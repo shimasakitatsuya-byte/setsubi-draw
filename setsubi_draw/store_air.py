@@ -366,6 +366,9 @@ def _end_inlets(corner, end, fans, boxes, front=False):
     return None
 
 
+AC_HOT_GAP = 1500      # 端の壁しか売場に面しない店で、給気口を屋外機の芯から離す寸法 [mm] ★
+
+
 def warm_layout(plan, cond, opt, mode):
     """温暖地の大きい店で、意匠図に売場の換気扇の印がないとき、過去の2店（富田林・天理嘉幡）と同じ並びで排気扇を置く。
     落としどころ版では、倉庫の外壁の給気口も自動で付ける。戻り値は警告の一覧。
@@ -386,6 +389,7 @@ def warm_layout(plan, cond, opt, mode):
         return out + ["落としどころ版: 外気を取り入れるデシカント空調があるため、売場の給気口は1か所とし、倉庫の給気口・作業室の天井内の換気扇・売場から倉庫への送風機は置きませんでした"
                       "（須恵旅石の竣工図。途中の図では給気口5・倉庫4・天井内3だったが、竣工で中止になった。1店だけの根拠なので、換気の機器表で確かめてください）。"]
     e = _shop_end(plan) if q else None
+    only_end = opt.warm and q and not e and _shop_end(plan, alone=True)      # 裏の壁が全部倉庫と事務室の店（養父）: 端の壁だけが売場に面する
     if e and e[0].length >= 45000 and e[1].length >= 14000:
         end, side, corner, _ = e
         if not marked:
@@ -407,6 +411,18 @@ def warm_layout(plan, cond, opt, mode):
         if not plan.warm_inlets:
             past_mid = all(side.interpolate(0.5, normalized=True).distance(r.poly) >= 600 for r in shops)      # 裏の壁の真ん中が倉庫
             plan.warm_inlets = _end_inlets(corner, end, fans, getattr(cond, "shop_inlet_avoid", None) or [], front=past_mid)
+    elif only_end and only_end[0].length >= 45000:
+        end, _, corner, _ = only_end
+        if not marked:
+            for p in _more_end_fans(corner, end, [], modes.WARM_FANS):
+                r = min(shops, key=lambda r_: r_.poly.distance(Point(p)))
+                opt.vent_units = list(opt.vent_units) + [{"room": r.name, "x": p[0], "y": p[1], "m3h": q, "label": "有圧換気扇（位置・台数は仮定）",
+                                                          "wall": True, "design_model": True, "unmarked": True}]
+            out.append(f"意匠図に売場の換気扇の印がなく、裏の壁に売場の外壁もないため、作業室と反対の端の壁に {modes.WARM_FANS} 台を仮に置きました（各 {q} m3/h。養父の設備図と同じ並び。1店だけの根拠）。")
+        fans = [(v["x"], v["y"]) for v in opt.vent_units if v.get("wall") and v["room"] in names]
+        if not plan.warm_inlets:      # 屋外機の熱い風を吸わないよう、屋外機の前も避ける
+            hot = [(x - AC_HOT_GAP, y - AC_HOT_GAP, x + AC_HOT_GAP, y + AC_HOT_GAP) for x, y in getattr(plan, "ground_units", None) or []]
+            plan.warm_inlets = _end_inlets(corner, end, fans, (getattr(cond, "shop_inlet_avoid", None) or []) + hot, front=True)
     elif q and not marked:
         out.append("意匠図に売場の換気扇の印がなく、売場の端の壁の形が過去の店と違うため、仮の位置を決められません。建物条件 vent_units に入れてください。")
     # 寒冷地の店は、倉庫の専用の給気口を設けない（滝沢・花巻・おいらせ・苫小牧錦岡）

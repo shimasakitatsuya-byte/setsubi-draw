@@ -1464,3 +1464,43 @@ def _yt(deep_, avoid_=((60000, -30000, 70000, -20000),)):
     return [k_ for k_, v_ in r_.sources.items() if any("中継ポンプ槽" in n_ for n_ in v_)]
 assert _yt([]) == _yt([((100000, 30000), 2.4)]) and len(_yt([])) == 1, (_yt([]), _yt([((100000, 30000), 2.4)]))      # 低い地盤へ深く出る出口があっても、ポンプ槽は公共桝に近い角のまま
 print("OK 玉津の答え合わせ")
+
+# 養父店の答え合わせ: 売場の排気扇に客用トイレの分を足すのは九州の店だけ、兵庫と古い店の空調、売場の組数、通り芯5.4mのヘッド、冷ケースの管と柱の基礎
+from setsubi_draw import design as de_yb_
+assert not os_.shop_fans_take_wc(dataclasses.replace(_tc, design_date="2018-09-27", prefecture="兵庫県")) and os_.shop_fans_take_wc(dataclasses.replace(_tc, prefecture=""))       # 養父 2,610×6
+_yb = dict(warm=True, date="2018-09-27")
+assert [os_.ac_kw(n_, a_, kinki=True, hyogo=True, **_yb) for n_, a_ in (("惣菜作業室", 48.7), ("事務室", 25.7), ("精肉作業室", 52.1), ("寿司作業室", 15.5))] == [14.0, 12.5, 12.5, 3.6]
+assert [os_.ac_kw(n_, a_, **_yb) for n_, a_ in (("精肉作業室", 44.6), ("寿司作業室", 17.7), ("寿司作業室", 17.2))] == [10.0, 4.0, 3.6]                  # 岐南八剣・伊勢
+assert os_.ac_kw("精肉作業室", 50.0, warm=True, date="2018-10-09", kyushu=True) == 10.0 and os_.ac_kw("精肉作業室", 50.0, warm=True, date="2019-01-29") == 10.0   # 玉津・雲南加茂
+assert os_.is_hyogo(dataclasses.replace(_tc, prefecture="兵庫県")) and not os_.is_hyogo(dataclasses.replace(_tc, prefecture="大阪府"))
+for a_, n_, d_ in ((3903.6, 17, "2018-09-27"), (3905.9, 17, "2019-01-10"), (2448.2, 11, "2019-03-11"), (3677.8, 16, "2018-09-12"), (4258.2, 18, "2019-01-16"), (3808.0, 16, "2019-08-02"), (4150.0, 17, "2019-10-17")):
+    assert len(os_.shop_ac_count(un15_(10), sh15_(a_), True, True, False, d_)[0]) == n_, (a_, n_)
+_yr = Ns_(poly=box(0, 0, 27000, 32400))
+_yg = ([i_ * 5400 for i_ in range(6)], [i_ * 5400 for i_ in range(7)])
+_y1, _y2 = (len(de_yb_._sp_column_grid(_yr, 2600, _yg, pair=True, warm=w_)) for w_ in (False, True))
+assert _y1 == 120 and _y2 < 100, (_y1, _y2)
+_ys = Ns_(poly=box(0, 0, 27000, 32400))                                   # 隣の売場の側へ出る割り方は使わない
+assert all(_ys.poly.contains(Point(p_)) for p_ in de_yb_._sp_column_grid(_ys, 2600, _yg, pair=True, warm=True))
+def _yc(caps_):
+    p_ = _cp({"sewer": (20000, 65000), "sewer_relay": (72000, 40000)})
+    p_.pile_caps = caps_
+    return cd_sk_.route(Ns_(routes={}, sources={}, warnings=[]), p_, [(x_ * 1000, 40000) for x_ in (36, 40, 44)], main_min=100)[0][0]
+_w0 = _yc([])
+_w1 = _yc([(70000, _w0[1], 700)])
+assert _w0[0] == _w1[0] == 70000 and 1100 <= abs(_w1[1] - _w0[1]) <= 1300, (_w0, _w1)      # 外壁の柱の基礎の幅＋0.4m だけ、平行にずらす
+assert cd_sk_._l((0, 0), (10000, 5000), box(-9000, -9000, 19000, 19000), [(5000, 0, 500)]) == [((0, 0), (0, 5000)), ((0, 5000), (10000, 5000))]      # 室内の柱に当たらない折り方
+print("OK 養父の答え合わせ")
+
+# 岐南八剣店の答え合わせ: 2019年1月までの店の天井内の換気扇と喫煙室、岐阜の惣菜、休憩室と青果作業室の空調、水源の1.2倍の知らせ
+_gn = BuildingConditions(fire_use="4", total_area=5091.65, floors_above=1, owner_standard="trial", design_date="2018-09-12", prefecture="岐阜県")
+_gr = [Ns_(use="workroom", area_m2=405.0, name="惣菜作業室"), Ns_(use="storage", area_m2=681, name="倉庫")]
+assert os_.work_ceiling(_gn, _gr, True) == (2, 2130)                                                                     # 答え 2,080×2
+assert os_.work_ceiling(dataclasses.replace(_gn, work_ceiling_fans=[[0, 0]] * 3), _gr, True) == (3, 1420)                # 図に印がある店は、その数で割る
+assert os_.work_ceiling(dataclasses.replace(_gn, total_area=5634.66, design_date="2019-01-16"), [Ns_(use="workroom", area_m2=555, name="惣菜作業室")], True) == (3, 1950)     # 伊勢 1,860×3
+assert os_.work_ceiling(dataclasses.replace(_gn, design_date="2019-02-01"), _gr, True) == (2, 1690)                      # 2月からは前の決まりのまま
+assert [os_.smoking_warm(gb_(3000), d_) for d_ in ("2018-09-12", "2019-01-16", "2019-01-29", "")] == [1200, 1200, 1100, 1100]
+assert [os_.is_tokai(dataclasses.replace(_gn, design_date=d_)) for d_ in ("2018-09-12", "2019-11-19", "")] == [True, False, False]       # 関片倉（2019-11）は 14kW
+assert [os_.ac_kw("休憩室", a_, warm=True) for a_ in (36.4, 40.0, 46.0, 54.5, 79.9)] == [7.1, 7.1, 10.0, 10.0, 14.0]
+assert [os_.ac_kw("青果作業室", a_, warm=True) for a_ in (34.8, 44.0, 57.0, 98.5)] == [10.0, 10.0, 12.5, 20.0] and os_.ac_kw("青果作業室", 34.5, 2) == 7.1
+assert os_.water_12(_gn) and not os_.water_12(dataclasses.replace(_gn, prefecture="奈良県")) and not os_.water_12(dataclasses.replace(_gn, owner_standard=""))
+print("OK 岐南八剣の答え合わせ")
