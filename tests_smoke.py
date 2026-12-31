@@ -1464,3 +1464,29 @@ def _yt(deep_, avoid_=((60000, -30000, 70000, -20000),)):
     return [k_ for k_, v_ in r_.sources.items() if any("中継ポンプ槽" in n_ for n_ in v_)]
 assert _yt([]) == _yt([((100000, 30000), 2.4)]) and len(_yt([])) == 1, (_yt([]), _yt([((100000, 30000), 2.4)]))      # 低い地盤へ深く出る出口があっても、ポンプ槽は公共桝に近い角のまま
 print("OK 玉津の答え合わせ")
+
+# 養父店の答え合わせ: 売場の排気扇に客用トイレの分を足すのは九州の店だけ、兵庫と古い店の空調、売場の組数、通り芯5.4mのヘッド、冷ケースの管と柱の基礎
+from setsubi_draw import design as de_yb_
+assert not os_.shop_fans_take_wc(dataclasses.replace(_tc, design_date="2018-09-27", prefecture="兵庫県")) and os_.shop_fans_take_wc(dataclasses.replace(_tc, prefecture=""))       # 養父 2,610×6
+_yb = dict(warm=True, date="2018-09-27")
+assert [os_.ac_kw(n_, a_, kinki=True, hyogo=True, **_yb) for n_, a_ in (("惣菜作業室", 48.7), ("事務室", 25.7), ("精肉作業室", 52.1), ("寿司作業室", 15.5))] == [14.0, 12.5, 12.5, 3.6]
+assert [os_.ac_kw(n_, a_, **_yb) for n_, a_ in (("精肉作業室", 44.6), ("寿司作業室", 17.7), ("寿司作業室", 17.2))] == [10.0, 4.0, 3.6]                  # 岐南八剣・伊勢
+assert os_.ac_kw("精肉作業室", 50.0, warm=True, date="2018-10-09", kyushu=True) == 10.0 and os_.ac_kw("精肉作業室", 50.0, warm=True, date="2019-01-29") == 10.0   # 玉津・雲南加茂
+assert os_.is_hyogo(dataclasses.replace(_tc, prefecture="兵庫県")) and not os_.is_hyogo(dataclasses.replace(_tc, prefecture="大阪府"))
+for a_, n_, d_ in ((3903.6, 17, "2018-09-27"), (3905.9, 17, "2019-01-10"), (2448.2, 11, "2019-03-11"), (3677.8, 16, "2018-09-12"), (4258.2, 18, "2019-01-16"), (3808.0, 16, "2019-08-02"), (4150.0, 17, "2019-10-17")):
+    assert len(os_.shop_ac_count(un15_(10), sh15_(a_), True, True, False, d_)[0]) == n_, (a_, n_)
+_yr = Ns_(poly=box(0, 0, 27000, 32400))
+_yg = ([i_ * 5400 for i_ in range(6)], [i_ * 5400 for i_ in range(7)])
+_y1, _y2 = (len(de_yb_._sp_column_grid(_yr, 2600, _yg, pair=True, warm=w_)) for w_ in (False, True))
+assert _y1 == 120 and _y2 < 100, (_y1, _y2)
+_ys = Ns_(poly=box(0, 0, 27000, 32400))                                   # 隣の売場の側へ出る割り方は使わない
+assert all(_ys.poly.contains(Point(p_)) for p_ in de_yb_._sp_column_grid(_ys, 2600, _yg, pair=True, warm=True))
+def _yc(caps_):
+    p_ = _cp({"sewer": (20000, 65000), "sewer_relay": (72000, 40000)})
+    p_.pile_caps = caps_
+    return cd_sk_.route(Ns_(routes={}, sources={}, warnings=[]), p_, [(x_ * 1000, 40000) for x_ in (36, 40, 44)], main_min=100)[0][0]
+_w0 = _yc([])
+_w1 = _yc([(70000, _w0[1], 700)])
+assert _w0[0] == _w1[0] == 70000 and 1100 <= abs(_w1[1] - _w0[1]) <= 1300, (_w0, _w1)      # 外壁の柱の基礎の幅＋0.4m だけ、平行にずらす
+assert cd_sk_._l((0, 0), (10000, 5000), box(-9000, -9000, 19000, 19000), [(5000, 0, 500)]) == [((0, 0), (0, 5000)), ((0, 5000), (10000, 5000))]      # 室内の柱に当たらない折り方
+print("OK 養父の答え合わせ")

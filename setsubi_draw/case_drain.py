@@ -103,13 +103,19 @@ def _cluster(pts, dmax):
     return groups
 
 
-def _l(a, b, inside=None):
-    """床下の管は通り芯に沿わせる（直角に折る）。建物の外形 inside があれば、外へ出ない折り方を選ぶ（都農: L字の建物で、管がトラックヤードの下へ出た）。"""
+def _l(a, b, inside=None, caps=()):
+    """床下の管は通り芯に沿わせる（直角に折る）。建物の外形 inside があれば、外へ出ない折り方を選ぶ（都農: L字の建物で、管がトラックヤードの下へ出た）。
+    柱の基礎・杭頭 caps があれば、その次に、当たる数の少ない折り方を選ぶ。"""
     if abs(a[0] - b[0]) < 1 or abs(a[1] - b[1]) < 1:
         return [(a, b)]
     ms = [(b[0], a[1]), (a[0], b[1])]
-    m = min(ms, key=lambda m: round(_outside([a, m, b], inside))) if inside is not None else ms[0]
+    m = min(ms, key=lambda m: (round(_outside([a, m, b], inside)), _cap_hits([a, m, b], caps))) if inside is not None else ms[0]
     return [(a, m), (m, b)]
+
+
+def _cap_hits(pts, caps):
+    """折れ線が当たる柱の基礎・杭頭 [(x, y, 半径)] の数。"""
+    return sum(LineString(pts).distance(Point(c[:2])) < c[2] + rules.CAP_GAP for c in caps)
 
 
 def _outside(pts, inside):
@@ -123,6 +129,8 @@ EXIT_REACH = 4000        # 排水点の並びの端から、出口をずらし�
 EXIT_BACK_MIN = 3000     # 売場から外壁までに通る倉庫・通路・作業室の長さの下限 [mm]。これより短い外壁は売場に面した外壁とみて使わない
 EXIT_RUN_W = 1.5         # 床下の長さの重み。屋外の管は桝で掃除できるが、床下の管は掘り返せないので、床下を短くする方を重く見る
 EXIT_ROOM_W = 2.0        # 作業室・冷蔵庫・便所などの床下を横切る長さの重み（倉庫と通路の床下は数えない）
+CAP_SLIDE = 3000         # 柱の基礎を避けるために、出口をずらしてよい範囲 [mm] ★
+CAP_SLIDE_STEP = 100     # そのときに試す間隔 [mm]
 OUT_W = 100.0            # 床下の管が建物の外形の外（トラックヤードなど）へ出る長さの重み。ほかに道がないとき以外は選ばない
 BACK_USES = ("workroom", "storage", "corridor", "cold", "kitchen")
 CROSS_USES = ("workroom", "cold", "kitchen", "machine", "elec", "rest", "office", "toilet")
@@ -178,7 +186,27 @@ def back_exit(plan, g, ring_d):
                     c = EXIT_RUN_W * (run[p] + math.dist(p, m) + ln.length) + EXIT_ROOM_W * ln.intersection(cross).length + ring_d(w)
                     if best is None or c < best[0]:
                         best = (c, p, m, w)
-    return best and best[1:]
+    return best and _off_caps(plan, best[1:], shop, cross, ext)
+
+
+def _off_caps(plan, hit, shop, cross, ext):
+    """横主管の出口か、曲がりから外壁までの管が柱の基礎・杭頭（建物条件 pile_caps）に当たるとき、管を平行にずらす。戻り値は back_exit と同じ形。
+    養父の図は通り芯の真上を通り、外壁の基礎2か所と室内の柱に当たっていた。答えは2系統とも、通り芯から 0.7m 売場側へずらして出している。
+    作業室などの床下 cross を横切る長さが増える向きへはずらさない（ほかの室の排水がある）。空いた所がなければ元のまま返し、計算書の点検で知らせる。"""
+    from .outdoor import on_cap
+    caps = getattr(plan, "pile_caps", None) or []
+    p, m, w = hit
+    if not caps or not on_cap(caps, w, rules.CAP_EXIT_GAP) and not _cap_hits([m, w], caps):
+        return hit
+    k = 1 if abs(m[1] - w[1]) < 1 else 0                 # ずらす向き（横向きの管なら y）
+    under = lambda a, b: LineString([a, b]).intersection(cross).length
+    found, most = [], under(m, w) + 1
+    for i in range(1, int(CAP_SLIDE // CAP_SLIDE_STEP) + 1):
+        for d in (i * CAP_SLIDE_STEP, -i * CAP_SLIDE_STEP):
+            m2, w2 = (tuple(v + d * (j == k) for j, v in enumerate(q)) for q in (m, w))
+            if ext.distance(Point(w2)) < 1 and shop.contains(Point(m2)) and under(m2, w2) <= most and not on_cap(caps, w2, rules.CAP_EXIT_GAP):
+                found.append((_cap_hits([m2, w2], caps), i, m2, w2))
+    return (p, *min(found, key=lambda f: f[:2])[2:]) if found else hit
 
 
 CASE_SPLIT_RUN = 60000   # 床下の横主管がこれより長い組は、別々の孔へ出す2系統に分ける [mm]（1/100 で 0.6m の落差）
@@ -277,6 +305,7 @@ def route(R, plan, pts, sleeves=None, riser_fl=None, main_min=None, proposed=Fal
     sleeves（構造図の基礎梁貫通孔）があれば、外壁の出口はその孔に限る（ドリームホープ館: 冷ケースの横主管は
     1通り・B通りの孔から屋外の桝へ。孔の外の桝はトラップ付き）。"""
     ext, inside = plan.outline.exterior, plan.outline.buffer(300)
+    caps = [tuple(c) for c in getattr(plan, "pile_caps", None) or []]
     outs = []
     vp = main_min or rules.CASE_DRAIN_MIN      # main_min: 主管の最小（TRIAL 100A。立上りは施主標準の印があるので重ねて描かない）
     slv = [tuple(p) for p in (sleeves or [])]
@@ -345,11 +374,11 @@ def route(R, plan, pts, sleeves=None, riser_fl=None, main_min=None, proposed=Fal
         while rest:
             p, c = min(((p, c) for p in rest for c in done), key=lambda pc: math.dist(*pc))
             sz, sl = sizing.drain_size(rules.CASE_DRAIN_DFU, vp if len(g) > 1 else rules.CASE_DRAIN_MIN)
-            segs += [(a, b, f"D 冷ケース {sz}A {sl} 床下") for a, b in _l(p, c, inside)]
+            segs += [(a, b, f"D 冷ケース {sz}A {sl} 床下") for a, b in _l(p, c, inside, caps)]
             done.append(p); rest.remove(p)
         tot = rules.CASE_DRAIN_DFU * len(g)
         sz, sl = sizing.drain_size(tot, vp)
-        segs += [(a, b, f"D 冷ケース {sz}A {sl} 床下") for a, b in ([(a, b) for a, b in ((far, bend), (bend, wall)) if math.dist(a, b) > 1] if bend else _l(far, wall, inside))]
+        segs += [(a, b, f"D 冷ケース {sz}A {sl} 床下") for a, b in ([(a, b) for a, b in ((far, bend), (bend, wall)) if math.dist(a, b) > 1] if bend else _l(far, wall, inside, caps))]
         R.routes.setdefault("D", []).append(Route("D", wall, [], segs))
         lab = f"冷ケース排水立上り VP65A FL+{riser_fl}（ピット内）" if riser_fl else "冷ケース排水（ピット内）"
         for p in g if not main_min else []:

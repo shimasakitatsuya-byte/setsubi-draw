@@ -208,12 +208,23 @@ def is_warm_early(date) -> bool:
 # 温暖地の大きい店の売場の排気扇は、意匠図の古い2店だけ、客用トイレ・便房の排気の分も入れた風量になっている:
 #   玉津（2018-10-09）3,010×6 ＝ (売場4,261m2×4＋960)÷6、新唐津（2019-01-10）3,320×5 ＝ (3,906m2×4＋950)÷5。給気口の合計は排気扇だけの合計と同じ（玉津 3,610×5、新唐津 2,770×6）
 #   伊勢（2019-01-16）2,840×6 と雲南加茂（2019-01-29）2,810×6 からあとの店は、売場の面積の分だけ
+#   養父（兵庫、2018-09-27）2,610×6 は玉津より古いのに、売場の面積の分だけ。足している2店はどちらも九州なので、所在地が九州の外なら足さない
 SHOP_FANS_WC_UNTIL = "2019-01-16"
 
 
 def shop_fans_take_wc(cond) -> bool:
     """売場の排気扇の風量に、客用トイレ・便房の排気の分を足す店か。"""
-    return is_warm_large(cond) and "" < str(getattr(cond, "design_date", "") or "") < SHOP_FANS_WC_UNTIL
+    return is_warm_large(cond) and "" < str(getattr(cond, "design_date", "") or "") < SHOP_FANS_WC_UNTIL and (is_kyushu(cond) or not getattr(cond, "prefecture", ""))
+
+
+# 九州の外の、意匠図がいちばん古い3店: 養父（2018-09-27）と伊勢（2019-01-16）は 精肉 12.5kW（52.1・48.4m2）・寿司 3.6kW（15.5・17.2m2）、岐南八剣（2018-09-12）は 精肉44.6m2 10kW・寿司17.7m2 4.0kW → 面積の境を付ける。
+#   次に古い雲南加茂（2019-01-29）は 10kW・4.0kW。同じころの九州の2店（玉津・新唐津）は 精肉が2店とも 10kW なので、九州には当てない
+OLD_OUTSIDE_KYUSHU_UNTIL = "2019-01-17"
+AC_OLD = (("精肉", 46.0, 99.0, 12.5), ("寿司", 0.0, 17.5, 3.6))      # (室, この面積以上 [m2], この面積未満 [m2], 能力 [kW])
+
+
+def is_old_outside_kyushu(date, kyushu: bool) -> bool:
+    return not kyushu and "" < str(date or "") < OLD_OUTSIDE_KYUSHU_UNTIL
 
 
 def smoking_warm(rooms, date="", kyushu=False) -> int:
@@ -462,6 +473,9 @@ AC_OFFICE_ICE = 14.0             # 氷蓄熱マルチの店の事務室（富田
 #   惣菜の12.5kWは名古屋秋葉・都農にもあり、近畿だけの値ではない。ほかの地域は14kWの店が多い（4店）ので14kWのまま
 KINKI = ("滋賀", "京都", "大阪", "兵庫", "奈良", "和歌山")
 AC_KINKI = (("惣菜", 12.5), ("事務", AC_OFFICE_ICE))
+# 近畿のうち兵庫の2店（三田・養父）は、どちらも 事務12.5（氷蓄熱）・惣菜14（冷房専用のスポット）
+HYOGO = "兵庫"
+AC_HYOGO = (("惣菜", 14.0), ("事務", 12.5))
 # 東海の2店（名古屋秋葉・伊勢）も惣菜は 12.5kW（伊勢はビルトインダクト型）。事務室は氷蓄熱ではないので、惣菜だけ近畿と同じにする
 TOKAI = ("愛知", "三重")
 AC_SOZAI_TOKAI = 12.5
@@ -483,6 +497,11 @@ def no_ac(name: str) -> bool:
 def is_kinki(cond) -> bool:
     """建物条件 prefecture が近畿の、TRIAL の大きい店か。"""
     return is_warm_large(cond) and str(getattr(cond, "prefecture", "") or "").startswith(KINKI)
+
+
+def is_hyogo(cond) -> bool:
+    """建物条件 prefecture が兵庫県の、TRIAL の温暖地の大きい店か。"""
+    return is_warm_large(cond) and str(getattr(cond, "prefecture", "") or "").startswith(HYOGO)
 
 
 def is_chugoku(cond) -> bool:
@@ -512,13 +531,13 @@ def sp_own_zone(cond) -> float:
     return SP_OWN_ZONE if is_kyushu(cond) else 0.0
 
 
-def standard_ac(units, area_of, small: int = 0, warm: bool = False, cold: bool = False, kinki: bool = False, date="", chugoku: bool = False, tokai: bool = False):
+def standard_ac(units, area_of, small: int = 0, warm: bool = False, cold: bool = False, kinki: bool = False, date="", chugoku: bool = False, tokai: bool = False, hyogo: bool = False, kyushu: bool = False):
     """意匠図の型番から読んだ能力（ac_units の design_model）を、過去の機器表の値に直す。戻り値 (直した一覧, [(室名, 型番のkW, 直したkW)])。
     苫小牧錦岡 A-10 は精肉・鮮魚・青果・事務・休憩とも 14kW の型番だったが、設備図の機器表は 7.1〜12.5kW で、過去の店の「能力÷面積」と合った。
     売場は型番のとおり（25kW・14kW）で、直さない。"""
     out, diff = [], []
     for a in units:
-        kw = ac_kw(a["room"], area_of.get(a["room"], 0), small, warm, cold, kinki, date, chugoku, tokai) if a.get("design_model") and area_of.get(a["room"]) else None
+        kw = ac_kw(a["room"], area_of.get(a["room"], 0), small, warm, cold, kinki, date, chugoku, tokai, hyogo, kyushu) if a.get("design_model") and area_of.get(a["room"]) else None
         if kw and kw != a["kw"]:
             diff.append((a["room"], a["kw"], kw))
             a = dict(a, kw=kw, label=f"{kw:g}kW 級（意匠図の型番 {a['label']}）")
@@ -531,9 +550,12 @@ def standard_ac(units, area_of, small: int = 0, warm: bool = False, cold: bool =
 #   意匠図の型番の数は、下関長府だけ16組で、設備図の12組と違った（ほかの4店は同じ）。三田 4,262m2 は印が16組、設備図は式と同じ18組。雲南加茂 4,203m2 は印が16組、設備図は17組（式は 17.65 で18組。ほぼ同じ広さの富田林・日南平野・都農・橿原豊田は18組なので、式は変えない）。須恵旅石（デシカント空調の併用）と上熊本（28組）には合わない
 SHOP_AC_KW_M2 = 0.105
 SHOP_AC_KW = 25.0
+# 意匠図が2019年7月までの店は、四捨五入でなく切り上げると合う: 養父 3,904m2・新唐津 3,906m2・千代田 3,833m2 が17組、敷戸 2,448m2 が11組、岐南八剣 3,678m2 が16組（四捨五入だと16・16・16・10・15組）。
+#   玉津・伊勢・三田・大町・山鹿・雲南加茂は、どちらでも18組（雲南加茂の答えは17組）。8月からの嬉野 4,150m2 17組は切り上げでは合わない
+SHOP_AC_CEIL_UNTIL = STORE_INLET_FEW_UNTIL
 
 
-def shop_ac_count(units, shops, cut: bool, warm: bool, desiccant: bool = False):
+def shop_ac_count(units, shops, cut: bool, warm: bool, desiccant: bool = False, date=""):
     """意匠図の型番から読んだ売場の25kWの組数を、面積から出した組数と比べる。戻り値 (直した一覧, 説明の文)。
     落としどころ版（cut）で図の方が多ければ、売場に面していない壁の分から外す（下関長府は作業室側の壁の3組がなくなり、残りは最も多い並びから1組減った）。
     図の方が少なければ足し、屋外機は作業室側の外壁に置く（三田: 印は16組、設備図は18組で、2組が作業室側の壁）。
@@ -541,7 +563,8 @@ def shop_ac_count(units, shops, cut: bool, warm: bool, desiccant: bool = False):
     from shapely.geometry import Point
     names = {r.name for r in shops}
     big = [a for a in units if a["room"] in names and a.get("design_model") and a["kw"] >= 20]
-    want = round(sum(r.area_m2 for r in shops) * SHOP_AC_KW_M2 / SHOP_AC_KW)
+    want = sum(r.area_m2 for r in shops) * SHOP_AC_KW_M2 / SHOP_AC_KW
+    want = math.ceil(want - 0.01) if "" < str(date or "") < SHOP_AC_CEIL_UNTIL else round(want)
     if not warm or not big or len(big) == want or (len(big) > want and all(a.get("at") for a in big)):      # 室内機の位置まで全部描かれた店は減らさない（千代田: 式は16組、図も答えも17組）
         return units, ""
     s = (f"売場の25kWの空調は、意匠図の型番では {len(big)} 組ですが、過去の温暖地の大きい店（下関長府・関片倉・桂川土居・富田林・天理嘉幡）の設備図と同じ"
@@ -579,9 +602,15 @@ def side_vent(name: str) -> bool:
     return any(k in (name or "") for k in SIDE_VENT_ROOMS) and "テナント" not in (name or "")
 
 
-def ac_kw(name: str, area_m2: float, small: int = 0, warm: bool = False, cold: bool = False, kinki: bool = False, date="", chugoku: bool = False, tokai: bool = False):
+def ac_kw(name: str, area_m2: float, small: int = 0, warm: bool = False, cold: bool = False, kinki: bool = False, date="", chugoku: bool = False, tokai: bool = False, hyogo: bool = False, kyushu: bool = False):
     """TRIAL の室の空調能力の目安 [kW]。能力の並びのうち、面積から出した値に最も近いもの。表にない室は None。"""
     n = name or ""
+    if hyogo and "テナント" not in n and any(k in n for k, _ in AC_HYOGO):
+        return next(kw for k, kw in AC_HYOGO if k in n)
+    if warm and not small and is_old_outside_kyushu(date, kyushu):
+        kw = next((kw for k, a, b, kw in AC_OLD if k in n and a <= area_m2 < b and area_m2 > 0), None)
+        if kw:
+            return kw
     if kinki and "テナント" not in n and any(k in n for k, _ in AC_KINKI):
         return next(kw for k, kw in AC_KINKI if k in n)
     if tokai and "惣菜" in n:
