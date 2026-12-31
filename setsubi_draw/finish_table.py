@@ -89,9 +89,24 @@ def _height(t: str):
     return (v, False) if 1.5 <= v <= 20 else None
 
 
+STRAY = 5.0        # 文字の集まりの幅の何倍まで離れた文字を、表の続きと見るか
+
+
+def _drop_stray(T):
+    """図の枠から遠く離れた所に残った文字（消し忘れの部品など）を除く。1つでもあると図の幅が何倍にも見え、縮尺のかかった図と取り違える（玉津・伊勢・新唐津・札幌屯田）。"""
+    def span(v):
+        v = sorted(v)
+        lo, hi = v[len(v) // 10], v[-1 - len(v) // 10]
+        return lo - STRAY * (hi - lo), hi + STRAY * (hi - lo)
+
+    (x0, x1), (y0, y1) = span([t[0] for t in T]), span([t[1] for t in T])
+    return [t for t in T if x0 <= t[0] <= x1 and y0 <= t[1] <= y1]
+
+
 def parse_texts(texts) -> FinishTable:
     """texts: [(x, y, 文字)]（y は上向き）。見出しごとに表ブロックを読む。"""
     T = [(x, y, s) for x, y, s in texts if s and s.strip()]
+    T = _drop_stray(T) if len(T) >= 10 else T
     scaled = False
     if T:                                               # 縮尺のかかった図（月寒 A-10: 幅 76m 相当）は、紙の大きさ（A3 の幅）に直してから読む
         w = max(x for x, _, _ in T) - min(x for x, _, _ in T)
